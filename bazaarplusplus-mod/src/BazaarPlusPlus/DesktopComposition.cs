@@ -1,4 +1,5 @@
 #nullable enable
+using BazaarPlusPlus.Core.Cards.LiveCards;
 using BazaarPlusPlus.Core.Config;
 using BazaarPlusPlus.Core.Events;
 using BazaarPlusPlus.Core.GameState;
@@ -6,6 +7,7 @@ using BazaarPlusPlus.Core.Runtime;
 using BazaarPlusPlus.Game.BilingualItemNames;
 using BazaarPlusPlus.Game.BundlePipeline;
 using BazaarPlusPlus.Game.ChineseTranslations;
+using BazaarPlusPlus.Game.ChoiceGuide;
 using BazaarPlusPlus.Game.CollectionPanel;
 using BazaarPlusPlus.Game.CombatReplay;
 using BazaarPlusPlus.Game.CombatReplay.Video;
@@ -39,6 +41,7 @@ using BazaarPlusPlus.GameInterop;
 using BazaarPlusPlus.GameInterop.CardPreview;
 using BazaarPlusPlus.GameInterop.DayTiers;
 using BazaarPlusPlus.GameInterop.Encounter;
+using BazaarPlusPlus.GameInterop.LiveCards;
 using BazaarPlusPlus.GameInterop.RunLifecycle;
 using BazaarPlusPlus.GameInterop.RunSnapshot;
 using BazaarPlusPlus.GameInterop.StaticCards;
@@ -46,6 +49,7 @@ using BazaarPlusPlus.GameInterop.Tooltips;
 using BazaarPlusPlus.GameInterop.VoiceSubtitles;
 using BazaarPlusPlus.Host;
 using BazaarPlusPlus.Infrastructure;
+using BazaarPlusPlus.Infrastructure.Logging;
 using BazaarPlusPlus.Infrastructure.RemoteEmbeddedCatalog;
 using BazaarPlusPlus.ModApi.Clients;
 using BazaarPlusPlus.Patches;
@@ -256,6 +260,15 @@ internal sealed class DesktopComposition : IDisposable
         _settingsDockRegistry.Register(
             new SampleExportSettingsDockEntry(_services.Paths.RequireDataRoot())
         );
+        _settingsDockRegistry.Register(
+            new ChoiceGuideSettingsDockEntry(
+                _services.Paths.RequireDataRoot(),
+                new DesktopChoiceGuideInputProvider(
+                    _buildRecommendationRepository,
+                    _services.RunSnapshot
+                )
+            )
+        );
 
         _mountables.Register(new UploadPumpMount());
         _mountables.Register(
@@ -383,5 +396,40 @@ internal sealed class DesktopComposition : IDisposable
         _endOfRunCaptureWorkflow.Dispose();
         _encounterPreviewPlans.Dispose();
         _buildRecommendationCatalog.Dispose();
+    }
+}
+
+/// <summary>
+/// Reads choice-guide input directly from BPP's internal data collection at click time:
+/// the same live-card reader LiveBuildPanel.Open uses, the recommendation repository, and
+/// the run snapshot probe. No screenshot, image recognition, or panel-render capture.
+/// </summary>
+internal sealed class DesktopChoiceGuideInputProvider : IChoiceGuideInputProvider
+{
+    private readonly BuildRecommendationRepository _recommendations;
+    private readonly IRunSnapshotProbe _runSnapshot;
+
+    public DesktopChoiceGuideInputProvider(
+        BuildRecommendationRepository recommendations,
+        IRunSnapshotProbe runSnapshot
+    )
+    {
+        _recommendations =
+            recommendations ?? throw new ArgumentNullException(nameof(recommendations));
+        _runSnapshot = runSnapshot ?? throw new ArgumentNullException(nameof(runSnapshot));
+    }
+
+    public ChoiceGuideInput? TryGetInput()
+    {
+        var outcome = LiveCardSnapshotRead.Read(
+            LiveCardSnapshotReader.Walk,
+            new BppLogEvent(
+                BppLogFeatureScope.Settings,
+                "settings.choice_guide_export.live_snapshot.degraded",
+                storm: ["section", "reason_code"]
+            ),
+            LiveCardSnapshotLogValues.SnakeCase
+        );
+        return ChoiceGuideInput.FromLiveState(outcome.Snapshot, _recommendations, _runSnapshot);
     }
 }
