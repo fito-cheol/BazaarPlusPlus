@@ -10,6 +10,7 @@ public static class PathConstants
     private const string BundleOutboxDirectoryName = "BundleOutbox";
     private const string CombatReplayVideoDirectoryName = "CombatReplayVideos";
     private const string FavoriteBattlesDirectoryName = "FavoriteBattles";
+    private const string ExportsDirectoryName = "Exports";
 
     public static string RunLogDatabase(string dataRoot) =>
         Combine(dataRoot, RunLogDatabaseFileName);
@@ -29,6 +30,8 @@ public static class PathConstants
     // Replay retention skips favorite copies, which are removed with the favorite.
     public static string FavoriteBattles(string dataRoot) =>
         Combine(dataRoot, FavoriteBattlesDirectoryName);
+
+    public static string Exports(string dataRoot) => Combine(dataRoot, ExportsDirectoryName);
 
     private static string Combine(string dataRoot, string child)
     {

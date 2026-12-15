@@ -10,3 +10,4 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("SavedReplayPlayback.Tests")]
 [assembly: InternalsVisibleTo("ReplayPayloadMaintenance.Tests")]
 [assembly: InternalsVisibleTo("RuntimeIntegration.Tests")]
+[assembly: InternalsVisibleTo("SettingsDockCore.Tests")]

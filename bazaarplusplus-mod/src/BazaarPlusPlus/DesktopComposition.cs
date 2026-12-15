@@ -29,6 +29,7 @@ using BazaarPlusPlus.Game.PostCombatImpact;
 using BazaarPlusPlus.Game.PvpBattles.Persistence;
 using BazaarPlusPlus.Game.RunLifecycle;
 using BazaarPlusPlus.Game.RunLogging;
+using BazaarPlusPlus.Game.SampleExport;
 using BazaarPlusPlus.Game.Screenshots;
 using BazaarPlusPlus.Game.Settings;
 using BazaarPlusPlus.Game.Supporters;
@@ -252,6 +253,9 @@ internal sealed class DesktopComposition : IDisposable
             GraphicsUpscalingSettingsDockEntry.RegisterAll(_settingsDockRegistry);
         _settingsDockRegistry.Register(AnimatedHeroPortraitsSettingsDockEntry.Create());
         _settingsDockRegistry.Register(ClassicHeroSelectionSettingsDockEntry.Create());
+        _settingsDockRegistry.Register(
+            new SampleExportSettingsDockEntry(_services.Paths.RequireDataRoot())
+        );
 
         _mountables.Register(new UploadPumpMount());
         _mountables.Register(
