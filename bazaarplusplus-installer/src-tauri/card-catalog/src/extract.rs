@@ -466,9 +466,82 @@ where
     Ok(done_rx.into_iter().collect())
 }
 
-fn aa_bundles(data_dir: &Path, predicate: impl Fn(&str) -> bool) -> Result<Vec<PathBuf>> {
+/// `card_x_assets_all_<32 hex>.bundle` → `card_x_assets_all.bundle`: Addressables may append a content hash.
+fn bundle_name(file_name: &str) -> String {
+    let Some(stem) = file_name.strip_suffix(".bundle") else {
+        return file_name.to_owned();
+    };
+    match stem.rsplit_once('_') {
+        Some((base, hash)) if hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            format!("{base}.bundle")
+        }
+        _ => file_name.to_owned(),
+    }
+}
+
+/// Unity's download cache for this game (`LocalLow/Unity/<company>_<product>`), named by `app.info`.
+fn unity_cache_dir(data_dir: &Path) -> Option<PathBuf> {
+    let info = std::fs::read_to_string(data_dir.join("app.info")).ok()?;
+    let mut lines = info.lines().map(str::trim);
+    let (company, product) = (lines.next()?, lines.next()?);
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    let dir = Path::new(&home)
+        .join("AppData/LocalLow/Unity")
+        .join(format!("{company}_{product}"));
+    dir.is_dir().then_some(dir)
+}
+
+/// Bundles downloaded by the game (Tempo Launcher installs ship few under `StreamingAssets/aa`).
+/// Unity caches each as `<cache>/<name hash>/<content hash>/__data`; the catalog's bundle key
+/// `<name>_<content hash>.bundle` carries the same content hash, which names the file.
+fn cached_bundles(data_dir: &Path, out: &mut BTreeMap<String, PathBuf>) {
+    let Some(cache) = unity_cache_dir(data_dir) else {
+        return;
+    };
+    let Ok(catalog) = std::fs::read(data_dir.join("StreamingAssets/aa/catalog.bin")) else {
+        return;
+    };
+    let by_hash: HashMap<String, String> = addressables::bundle_keys(&catalog)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|key| {
+            let (_, hash) = key.strip_suffix(".bundle")?.rsplit_once('_')?;
+            Some((hash.to_owned(), bundle_name(&key)))
+        })
+        .collect();
+    for entry in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+        for version in std::fs::read_dir(entry.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let data = version.path().join("__data");
+            let hash = version.file_name().to_string_lossy().into_owned();
+            if let (Some(name), true) = (by_hash.get(&hash), data.is_file()) {
+                out.entry(name.clone()).or_insert(data);
+            }
+        }
+    }
+}
+
+/// Every game bundle by its build name: `StreamingAssets/aa` first, then Unity's download cache.
+type BundleIndex = Rc<BTreeMap<String, PathBuf>>;
+
+fn bundle_index(data_dir: &Path) -> Result<BundleIndex> {
+    thread_local! {
+        static INDEX: std::cell::RefCell<Option<(PathBuf, BundleIndex)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    if let Some(index) = INDEX.with_borrow(|cached| {
+        cached
+            .as_ref()
+            .filter(|(dir, _)| dir == data_dir)
+            .map(|(_, index)| index.clone())
+    }) {
+        return Ok(index);
+    }
     let aa = data_dir.join("StreamingAssets").join("aa");
-    let mut out = Vec::new();
+    let mut out = BTreeMap::new();
     for entry in std::fs::read_dir(&aa).with_context(|| aa.display().to_string())? {
         let dir = entry?.path();
         if !dir.is_dir() {
@@ -480,11 +553,21 @@ fn aa_bundles(data_dir: &Path, predicate: impl Fn(&str) -> bool) -> Result<Vec<P
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if predicate(&name) {
-                out.push(path);
-            }
+            out.insert(bundle_name(&name), path);
         }
     }
+    cached_bundles(data_dir, &mut out);
+    let index = Rc::new(out);
+    INDEX.with_borrow_mut(|cached| *cached = Some((data_dir.to_path_buf(), index.clone())));
+    Ok(index)
+}
+
+fn aa_bundles(data_dir: &Path, predicate: impl Fn(&str) -> bool) -> Result<Vec<PathBuf>> {
+    let mut out: Vec<PathBuf> = bundle_index(data_dir)?
+        .iter()
+        .filter(|(name, _)| predicate(name))
+        .map(|(_, path)| path.clone())
+        .collect();
     out.sort();
     Ok(out)
 }
@@ -499,7 +582,7 @@ fn bundles(data_dir: &Path) -> Result<Vec<PathBuf>> {
             || name == "defaultlocalgroup_assets_assets_shaders_wip_vanessa_octopus_flat_octopus.png.bundle"
     })?;
     if out.is_empty() {
-        bail!("no card or skill bundles under StreamingAssets/aa");
+        bail!("no card or skill bundles under StreamingAssets/aa or Unity's download cache");
     }
     Ok(out)
 }
@@ -1147,10 +1230,12 @@ pub fn extract(inputs: &Inputs<'_>) -> Result<Summary> {
         let exporter = (|| -> Result<MaterialExporter> {
             let mut extra = Vec::new();
             for name in ["shaders_cards", "textures_fx"] {
-                let bundle = bundle_paths[0].with_file_name(format!("{name}_assets_all.bundle"));
-                if !bundle.is_file() {
+                let Some(bundle) = bundle_index(inputs.data_dir)?
+                    .get(&format!("{name}_assets_all.bundle"))
+                    .cloned()
+                else {
                     bail!("{name}_assets_all.bundle not found");
-                }
+                };
                 extra.extend(env.add(&bundle)?);
             }
             containers(&env, &extra, &mut objects)?;
@@ -2173,6 +2258,22 @@ fn card_index(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_names_drop_the_addressables_content_hash() {
+        assert_eq!(
+            bundle_name("card_vanessa_assets_all_2caee6c43a45d381b91c9beb12120e1b.bundle"),
+            "card_vanessa_assets_all.bundle"
+        );
+        assert_eq!(
+            bundle_name("skills_assets_all.bundle"),
+            "skills_assets_all.bundle"
+        );
+        assert_eq!(
+            bundle_name("card_x_assets_all_short.bundle"),
+            "card_x_assets_all_short.bundle"
+        );
+    }
 
     #[test]
     fn exported_keys_match_the_catalog_contract() {

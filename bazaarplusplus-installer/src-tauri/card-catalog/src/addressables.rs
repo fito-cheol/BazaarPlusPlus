@@ -103,3 +103,34 @@ pub fn paths(bytes: &[u8]) -> Result<HashMap<String, String>> {
     }
     Ok(out)
 }
+
+/// Every location's primary key that names an asset bundle (`card_x_assets_all_<hash>.bundle`).
+pub fn bundle_keys(bytes: &[u8]) -> Result<Vec<String>> {
+    let head = |i: usize| {
+        bytes
+            .get(i..i + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let (Some(magic), Some(version), Some(keys)) = (head(0), head(4), head(8)) else {
+        bail!("truncated Addressables catalog");
+    };
+    if magic != 0x0DE3_8942 || !(1..=2).contains(&version) {
+        bail!("not an Addressables binary catalog");
+    }
+    let catalog = Catalog { b: bytes, version };
+    let mut out = Vec::new();
+    for pair in catalog.offsets(keys).unwrap_or_default().as_chunks::<2>().0 {
+        for location in catalog.offsets(pair[1]).unwrap_or_default() {
+            if let Some(key) = catalog
+                .u32(location)
+                .and_then(|primary| catalog.string(primary, Some('/')))
+                .filter(|key| key.ends_with(".bundle"))
+            {
+                out.push(key);
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
