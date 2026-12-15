@@ -1,0 +1,97 @@
+# 개인용 Windows 오버레이 설치 키트
+
+공식 BazaarPlusPlus 릴리스는 비공개 게임 어셈블리 스냅샷 자격 증명, 서명 키,
+R2 업로드가 필요해서 포크에서는 공식 설치 파일과 같은 형태를 만들 수 없습니다.
+대신 이 키트는 다음 방식으로 동작합니다.
+
+1. 공식 BazaarPlusPlus를 먼저 설치합니다.
+2. 내 PC에 설치된 게임의 `Managed` 어셈블리를 이용해 포크 데스크톱 모드를 빌드합니다.
+3. `BepInEx\plugins`의 관리 DLL 4개만 포크 빌드로 교체합니다.
+   교체 전 파일은 백업하고, 언제든 공식 DLL로 복원할 수 있습니다.
+
+zip에는 게임 어셈블리나 샘플/런 데이터가 들어가지 않습니다.
+
+## 준비물
+
+- Windows PC에 설치된 The Bazaar (Steam 또는 Tempo Launcher)
+- 공식 BazaarPlusPlus 설치 완료: <https://bazaarplusplus.com/download>
+  설치 후 게임을 한 번 실행해 메인 메뉴에서 BPP 버튼이 보이는지 확인하고,
+  게임을 완전히 종료하세요.
+- .NET 10 SDK 이상: <https://dotnet.microsoft.com/download>
+- 이 포크 저장소의 로컬 클론
+- 첫 빌드 시 NuGet 복원을 위한 인터넷 연결
+
+## 1. 오버레이 zip 빌드
+
+포크 저장소 루트에서 PowerShell로 실행합니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\personal\build-windows-overlay.ps1
+```
+
+게임 폴더 자동 감지가 실패하면 직접 지정합니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\personal\build-windows-overlay.ps1 -GamePath "D:\Steam\steamapps\common\The Bazaar"
+```
+
+옵션:
+
+- `-Configuration Release` (기본값)
+- `-OutputPath "$env:USERPROFILE\Desktop\bpp-personal-overlay.zip"`
+
+빌드가 끝나면 `bpp-personal-overlay-<날짜>.zip`이 생성됩니다.
+zip 안에는 `payload/BepInEx/plugins/*.dll`, `install-overlay.ps1`,
+`uninstall-overlay.ps1`, `README.txt`, `manifest.json`(파일 해시와 소스 커밋)이 들어 있습니다.
+
+## 2. 설치
+
+1. zip을 폴더에 전부 압축 해제합니다.
+2. 게임이 완전히 종료된 상태인지 확인합니다.
+3. 압축 해제한 폴더에서 실행합니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install-overlay.ps1
+```
+
+자동 감지가 실패하면 `-GamePath`로 게임 폴더를 지정하세요.
+
+설치 스크립트는:
+
+- 공식 BPP가 설치돼 있는지 확인하고, 없으면 설치를 거부합니다.
+- 게임 실행 중이면 중단합니다.
+- 교체할 DLL을 `BazaarPlusPlusV6\PersonalOverlayBackup\<timestamp>\`에 백업합니다.
+  (Tempo 설치는 데이터 루트가 `game\BazaarPlusPlusV6`입니다.)
+- 포크 DLL 4개를 복사하고 설치 기록(`install-record.json`)을 남깁니다.
+
+관리자 권한은 기본적으로 필요 없습니다. 게임 폴더가 현재 사용자에게 쓰기 불가한
+위치(예: 일부 Program Files 설치)라면 PowerShell을 관리자 권한으로 실행하세요.
+
+## 3. 복원 (공식 DLL로 되돌리기)
+
+게임을 종료한 뒤 실행합니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\uninstall-overlay.ps1
+```
+
+가장 최근 백업을 복원하며, 설치 기록의 해시와 백업 파일이 일치하는지 검증합니다.
+특정 백업을 복원하려면 `-BackupPath "<백업 폴더>"`를 지정하세요.
+
+## 주의 사항
+
+- **서명되지 않은 스크립트**: 이 키트는 개인용이라 코드 서명이 없습니다.
+  Windows SmartScreen이나 실행 정책 경고가 뜰 수 있습니다.
+  위 명령처럼 `-ExecutionPolicy Bypass`로 해당 실행에만 정책을 우회하세요.
+  출처를 모르는 zip은 실행하지 마세요. 직접 빌드한 zip만 사용하는 것을 권장합니다.
+- **공식 자동 업데이트가 덮어쓸 수 있습니다**: BPP 자체 업데이트가 적용되면
+  포크 DLL이 공식 DLL로 교체될 수 있습니다. 포크 기능이 사라지면
+  `install-overlay.ps1`을 다시 실행하세요. 게임 자체가 업데이트된 경우에는
+  먼저 zip을 다시 빌드하는 편이 안전합니다.
+- **게임 버전 호환성**: 빌드는 내 PC 게임의 어셈블리 기준으로 만들어집니다.
+  게임이 크게 업데이트되면 빌드나 실행이 실패할 수 있으며, 그때는 포크를
+  최신 원본에 맞게 갱신한 뒤 다시 빌드해야 합니다.
+- **Android 미포함**: 이 키트는 Windows 데스크톱 전용입니다.
+  Android는 별도 APK 빌드/서명이 필요해 아직 포함하지 않았습니다.
+- 샘플 데이터는 이 키트와 무관합니다. 내보낸 샘플 ZIP은 공개 저장소에
+  올리지 말고 Private 저장소에만 보관하세요.
