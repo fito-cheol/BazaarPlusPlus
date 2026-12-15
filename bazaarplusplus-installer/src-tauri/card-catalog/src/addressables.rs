@@ -104,8 +104,8 @@ pub fn paths(bytes: &[u8]) -> Result<HashMap<String, String>> {
     Ok(out)
 }
 
-/// Every location's primary key that names an asset bundle (`card_x_assets_all_<hash>.bundle`).
-pub fn bundle_keys(bytes: &[u8]) -> Result<Vec<String>> {
+/// Every asset bundle location: primary key (`card_x_assets_all_<hash>.bundle`) and internal id (its URL or path).
+pub fn bundle_locations(bytes: &[u8]) -> Result<Vec<(String, String)>> {
     let head = |i: usize| {
         bytes
             .get(i..i + 4)
@@ -121,13 +121,18 @@ pub fn bundle_keys(bytes: &[u8]) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for pair in catalog.offsets(keys).unwrap_or_default().as_chunks::<2>().0 {
         for location in catalog.offsets(pair[1]).unwrap_or_default() {
-            if let Some(key) = catalog
+            let Some(key) = catalog
                 .u32(location)
                 .and_then(|primary| catalog.string(primary, Some('/')))
                 .filter(|key| key.ends_with(".bundle"))
-            {
-                out.push(key);
-            }
+            else {
+                continue;
+            };
+            let id = catalog
+                .u32(location + 4)
+                .and_then(|internal| catalog.string(internal, Some('/')))
+                .unwrap_or_default();
+            out.push((key, id));
         }
     }
     out.sort();

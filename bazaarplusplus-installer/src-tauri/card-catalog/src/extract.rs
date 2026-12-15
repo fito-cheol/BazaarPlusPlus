@@ -501,10 +501,10 @@ fn cached_bundles(data_dir: &Path, out: &mut BTreeMap<String, PathBuf>) {
     let Ok(catalog) = std::fs::read(data_dir.join("StreamingAssets/aa/catalog.bin")) else {
         return;
     };
-    let by_hash: HashMap<String, String> = addressables::bundle_keys(&catalog)
+    let by_hash: HashMap<String, String> = addressables::bundle_locations(&catalog)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|key| {
+        .filter_map(|(key, _)| {
             let (_, hash) = key.strip_suffix(".bundle")?.rsplit_once('_')?;
             Some((hash.to_owned(), bundle_name(&key)))
         })
@@ -594,11 +594,66 @@ fn encounter_bundles(data_dir: &Path) -> Result<Vec<PathBuf>> {
     })
 }
 
-fn hero_bundles(data_dir: &Path) -> Result<Vec<PathBuf>> {
-    aa_bundles(data_dir, |name| {
-        HERO_FIXED_BUNDLES.contains(&name)
-            || (name.starts_with(HERO_BUTTON_PREFIX) && name.ends_with(".png.bundle"))
-    })
+fn is_hero_bundle(name: &str) -> bool {
+    HERO_FIXED_BUNDLES.contains(&name)
+        || (name.starts_with(HERO_BUTTON_PREFIX) && name.ends_with(".png.bundle"))
+}
+
+/// Hero bundles the game never downloaded (the current hero select does not load them),
+/// fetched from the catalog's remote URL into `download_dir`, named by their hashed key.
+fn download_missing(
+    data_dir: &Path,
+    download_dir: &Path,
+    wanted: impl Fn(&str) -> bool,
+) -> Vec<PathBuf> {
+    let Ok(catalog) = std::fs::read(data_dir.join("StreamingAssets/aa/catalog.bin")) else {
+        return Vec::new();
+    };
+    let known = bundle_index(data_dir)
+        .map(|index| (*index).clone())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    let mut client = None;
+    for (key, url) in addressables::bundle_locations(&catalog).unwrap_or_default() {
+        let name = bundle_name(&key);
+        if !wanted(&name) || known.contains_key(&name) || !url.starts_with("https://") {
+            continue;
+        }
+        let path = download_dir.join(&key);
+        if !path.is_file() {
+            let client = client.get_or_insert_with(|| {
+                let _ = rustls::crypto::ring::default_provider().install_default();
+                reqwest::blocking::Client::builder()
+                    .timeout(std::time::Duration::from_secs(60))
+                    .build()
+            });
+            let fetched = (|| -> Result<()> {
+                let client = client.as_ref().map_err(|e| anyhow!("{e}"))?;
+                let body = client.get(&url).send()?.error_for_status()?.bytes()?;
+                if !body.starts_with(b"UnityFS\0") {
+                    bail!("not a UnityFS bundle");
+                }
+                std::fs::create_dir_all(download_dir)?;
+                let partial = path.with_extension("part");
+                std::fs::write(&partial, &body)?;
+                std::fs::rename(&partial, &path)?;
+                Ok(())
+            })();
+            if let Err(error) = fetched {
+                eprintln!("skip bundle {url}: {error:#}");
+                continue;
+            }
+        }
+        out.push(path);
+    }
+    out
+}
+
+fn hero_bundles(data_dir: &Path, download_dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = aa_bundles(data_dir, is_hero_bundle)?;
+    out.extend(download_missing(data_dir, download_dir, is_hero_bundle));
+    out.sort();
+    Ok(out)
 }
 
 fn card_chrome_bundles(data_dir: &Path) -> Result<Vec<PathBuf>> {
@@ -1601,7 +1656,7 @@ pub fn extract(inputs: &Inputs<'_>) -> Result<Summary> {
     let mut heroes: BTreeMap<String, HeroIcons> = BTreeMap::new();
     let mut icons: BTreeMap<String, String> = BTreeMap::new();
     {
-        let h_bundles = hero_bundles(inputs.data_dir)?;
+        let h_bundles = hero_bundles(inputs.data_dir, &inputs.out_dir.join("bundles"))?;
         if !h_bundles.is_empty() {
             let mut env = Env::new();
             let mut files = Vec::new();
