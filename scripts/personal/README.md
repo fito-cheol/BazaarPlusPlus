@@ -21,6 +21,27 @@ zip에는 게임 어셈블리나 샘플/런 데이터가 들어가지 않습니�
 - 이 포크 저장소의 로컬 클론
 - 첫 빌드 시 NuGet 복원을 위한 인터넷 연결
 
+## 0. 최신 포크로 한 번에 업데이트 (권장)
+
+포크에 새 커밋이 올라오거나 공식 BPP가 업데이트된 뒤에는 이 명령 하나만 실행합니다.
+게임과 BazaarPlusPlus 설치기(트레이 아이콘 포함)를 먼저 종료하세요.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\personal\update-from-github.ps1
+```
+
+하는 일:
+
+1. 현재 브랜치를 `git pull --ff-only`로 받습니다. 로컬에만 있는 커밋이나 수정이 있으면 멈춥니다.
+2. 오버레이 zip을 빌드해 바로 설치합니다(1·2절과 같은 백업이 남습니다).
+3. `bazaarplusplus-installer/`가 지난 적용 이후 바뀌었을 때만 설치기를 다시 빌드해
+   `%LOCALAPPDATA%\BazaarPlusPlus\bppinstaller.exe`를 바꿉니다.
+   처음 바꿀 때 공식 설치기를 `bppinstaller.official.exe`로 남깁니다.
+   설치기 빌드에는 Rust, VS C++ Build Tools, bun이 필요합니다. 없으면 `-SkipInstaller`를 붙입니다.
+4. 적용한 커밋을 `%LOCALAPPDATA%\BazaarPlusPlus\personal-update.json`에 기록합니다.
+
+옵션: `-GamePath "<게임 폴더>"`, `-Installer`(설치기 강제 재빌드), `-SkipInstaller`, `-SkipPull`.
+
 ## 1. 오버레이 zip 빌드
 
 포크 저장소 루트에서 PowerShell로 실행합니다.

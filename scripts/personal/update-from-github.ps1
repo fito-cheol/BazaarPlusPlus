@@ -1,0 +1,110 @@
+<#
+.SYNOPSIS
+    Pull the fork's latest commits and apply them to this PC in one step.
+
+.DESCRIPTION
+    1. Stops if the game or the BazaarPlusPlus installer is running.
+    2. Fast-forwards the current branch from origin (never merges or rebases).
+    3. Builds the personal overlay zip and installs it (DLL backup is kept by install-overlay.ps1).
+    4. Rebuilds and swaps bppinstaller.exe only when files under bazaarplusplus-installer/
+       changed since the last applied commit (or with -Installer). The official exe is
+       kept once as bppinstaller.official.exe.
+    5. Records the applied commit in %LOCALAPPDATA%\BazaarPlusPlus\personal-update.json.
+
+    Run it again after any push to the fork, and after an official BPP update
+    (which replaces the overlay DLLs and the installer exe).
+#>
+[CmdletBinding()]
+param(
+    [string]$GamePath,
+    [switch]$Installer,
+    [switch]$SkipInstaller,
+    [switch]$SkipPull
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$bppDir = Join-Path $env:LOCALAPPDATA 'BazaarPlusPlus'
+$statePath = Join-Path $bppDir 'personal-update.json'
+$installerExe = Join-Path $bppDir 'bppinstaller.exe'
+
+function Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan }
+
+foreach ($name in @('TheBazaar', 'bppinstaller')) {
+    if (Get-Process -Name $name -ErrorAction SilentlyContinue) {
+        throw "$name is running. Close it (the installer lives in the tray) and run this again."
+    }
+}
+
+$state = if (Test-Path -LiteralPath $statePath) { Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json } else { $null }
+
+Push-Location $repo
+try {
+    if (-not $SkipPull) {
+        Step 'Pulling the latest commits from origin'
+        if (git status --porcelain --untracked-files=no) { throw 'Tracked files have local changes. Commit or stash them first.' }
+        git pull --ff-only
+        if ($LASTEXITCODE) { throw 'git pull --ff-only failed: the local branch has commits origin does not. Push or rebase them first.' }
+    }
+    $commit = (git rev-parse HEAD).Trim()
+    Write-Host "    commit $commit"
+
+    Step 'Building and installing the overlay DLLs'
+    $work = Join-Path ([IO.Path]::GetTempPath()) "bpp-update-$($commit.Substring(0, 8))"
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $zip = Join-Path $work 'overlay.zip'
+    $buildArgs = @{ OutputPath = $zip }
+    if ($GamePath) { $buildArgs.GamePath = $GamePath }
+    & (Join-Path $PSScriptRoot 'build-windows-overlay.ps1') @buildArgs
+    Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $work 'x')
+    $installArgs = @{}
+    if ($GamePath) { $installArgs.GamePath = $GamePath }
+    & (Join-Path $work 'x\install-overlay.ps1') @installArgs
+
+    $installerBuilt = $false
+    if (-not $SkipInstaller) {
+        $changed = $Installer -or -not $state -or -not $state.installerCommit
+        if (-not $changed) {
+            git diff --quiet $state.installerCommit $commit -- bazaarplusplus-installer
+            $changed = [bool]$LASTEXITCODE
+        }
+        if ($changed) {
+            Step 'Building the installer (bazaarplusplus-installer changed)'
+            $env:Path = "$env:USERPROFILE\.cargo\bin;$env:APPDATA\npm;$env:Path"
+            Push-Location (Join-Path $repo 'bazaarplusplus-installer')
+            try {
+                bun install --frozen-lockfile
+                if ($LASTEXITCODE) { throw 'bun install failed.' }
+                bun run build:frontend
+                if ($LASTEXITCODE) { throw 'Frontend build failed.' }
+                $env:TAURI_CONFIG = '{"bundle":{"resources":[]}}'
+                cargo build --release --manifest-path src-tauri/Cargo.toml --bin bppinstaller --features tauri/custom-protocol
+                if ($LASTEXITCODE) { throw 'cargo build failed.' }
+            } finally { Remove-Item Env:TAURI_CONFIG -ErrorAction SilentlyContinue; Pop-Location }
+
+            $official = Join-Path $bppDir 'bppinstaller.official.exe'
+            if (-not (Get-ChildItem -Path $bppDir -Filter 'bppinstaller.official*.exe' -ErrorAction SilentlyContinue) -and -not ($state -and $state.installerCommit)) {
+                Copy-Item -LiteralPath $installerExe -Destination $official
+                Write-Host "    official installer kept at $official"
+            }
+            Copy-Item -LiteralPath (Join-Path $repo 'bazaarplusplus-installer\src-tauri\target\release\bppinstaller.exe') -Destination $installerExe -Force
+            $installerBuilt = $true
+        } else {
+            Write-Host '    installer unchanged since the last update, skipped'
+        }
+    }
+
+    $installerCommit = if ($installerBuilt) { $commit } elseif ($state) { $state.installerCommit } else { $null }
+    [ordered]@{
+        commit          = $commit
+        installerCommit = $installerCommit
+        appliedAt       = (Get-Date).ToString('o')
+    } | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8
+    Remove-Item -LiteralPath $work -Recurse -Force
+    Step "Done: $($commit.Substring(0, 8)) applied (installer rebuilt: $installerBuilt)"
+} finally {
+    Pop-Location
+}
