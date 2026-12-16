@@ -7,8 +7,12 @@ namespace BazaarPlusPlus.Game.EncounterPreview;
 internal sealed class DesktopEncounterPreviewReads(
     EncounterPreviewPlanPublisher publisher,
     IEncounterPreviewGameRuntime runtime
-) : IEncounterPreviewReads
+) : IEncounterPreviewReads, IEncounterSkillCatalogReads
 {
+    private readonly EncounterSkillCatalogBuilder _skills = new(runtime);
+
+    public IReadOnlyList<EncounterSkillCatalogEntry> ReadSkillCatalog() => _skills.Read();
+
     public bool IsInCombat => runtime.IsInCombat;
 
     public IEncounterPreviewPlans? TryGetPlans(out EncounterPreviewAvailability unavailable) =>

@@ -1,6 +1,7 @@
 #nullable enable
 using BazaarPlusPlus.Core.Cards;
 using BazaarPlusPlus.Core.Config;
+using BazaarPlusPlus.Core.GameState;
 
 namespace BazaarPlusPlus.Game.EncounterPreview;
 
@@ -116,19 +117,55 @@ public sealed class EncounterPreviewModule(BppSettings settings, IEncounterPrevi
             if (snapshot.TryGetTemplate(id, out var template))
                 templates.Add(_reads.Present(template));
 
+        var hero = _reads.ReadCurrentHero();
+        var inventory = _reads.ReadInventory();
         var option = EncounterEventDetailResolver.TryResolve(
             plan,
             new EncounterPreviewSnapshot([plan], templates),
-            _reads.ReadCurrentHero(),
-            _reads.ReadInventory(),
+            hero,
+            inventory,
             day,
             plans.LiveValues
         );
         if (option == null || (!option.HasChoiceDetails && !option.HasOutcomeGroups))
             return Result(EncounterPreviewAvailability.Unsupported);
-        return Presentation(
-            EncounterPreviewTextFormatter.Build(option, _reads.ColorKeywords, table)
+        var text = EncounterPreviewTextFormatter.Build(option, _reads.ColorKeywords, table);
+        var skillLists = SkillCandidateBlocks(
+            option,
+            (_reads as IEncounterSkillCatalogReads)?.ReadSkillCatalog()
+                ?? Array.Empty<EncounterSkillCatalogEntry>(),
+            hero,
+            inventory,
+            table
         );
+        return Presentation(string.IsNullOrEmpty(skillLists) ? text : $"{text}\n{skillLists}");
+    }
+
+    private static string SkillCandidateBlocks(
+        EncounterOption option,
+        IReadOnlyList<EncounterSkillCatalogEntry> skills,
+        CardHero? hero,
+        EncounterInventory? inventory,
+        GameDataDayTierTable? table
+    )
+    {
+        if (skills.Count == 0 || !option.HasChoiceDetails)
+            return string.Empty;
+        var blocks = new List<string>();
+        foreach (var choice in option.ChoiceDetails)
+        {
+            if (
+                !choice.IsEligible || choice.RewardFilter is not { CardType: CardType.Skill } filter
+            )
+                continue;
+            var block = EncounterSkillCandidateText.Build(
+                choice.DisplayName,
+                EncounterSkillCandidates.Compute(filter, skills, hero, inventory, table)
+            );
+            if (!string.IsNullOrEmpty(block))
+                blocks.Add(block);
+        }
+        return string.Join("\n", blocks);
     }
 
     private static EncounterPreviewResult ResolveStep(

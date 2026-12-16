@@ -29,6 +29,8 @@ public sealed class EncounterInventory
         _cards = cards;
     }
 
+    public IReadOnlyList<EncounterInventoryCard> Cards => _cards;
+
     public int CountMatchingTemplates(IReadOnlyList<Guid> anyOfIds)
     {
         var count = 0;
