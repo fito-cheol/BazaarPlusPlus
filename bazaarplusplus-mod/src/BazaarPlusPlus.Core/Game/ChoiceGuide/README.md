@@ -19,3 +19,11 @@ calibrated next-PvP win probabilities. Missing corpus data is exported as `null`
 Flow: use the settings dock action "Export choice guide (training)". The JSON lands in
 `BazaarPlusPlusV6/ChoiceGuide/` with template IDs and run basics only — no account IDs
 or names.
+
+The export also writes `archetype-guide-*.html` next to the JSON and embeds an
+`archetype_guide` section in the JSON: Season 20 builds grouped by hero ->
+archetype axis (e.g. Mak Relic/Burn/Poison, Weapon/Crit/Flying/Lifesteal;
+The Dragons Slow/Tempo, Burn/Instrument) -> builds, with shared items on each
+axis highlighted and early-pick priority listed. Item tiles are styled names
+only (no external images). Practice/review only; live ranked advice stays
+disabled.

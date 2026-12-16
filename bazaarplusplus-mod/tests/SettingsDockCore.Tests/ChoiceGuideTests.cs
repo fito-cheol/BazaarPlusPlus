@@ -142,6 +142,21 @@ public sealed class ChoiceGuideTests
             var actions = (JArray)document["actions"]!;
             Assert.Equal("BuyShopItem", (string?)actions[0]["kind"]);
             Assert.Equal(40d, (double?)actions[0]["estimated_ten_win_rate_percent"]);
+            var archetypeGuide = (JObject)document["archetype_guide"]!;
+            Assert.Equal(20, (int?)archetypeGuide["season"]);
+            Assert.False((bool?)archetypeGuide["live_ranked_advice_enabled"]);
+            Assert.Contains("Relic", json);
+            Assert.Contains("Weapon", json);
+            Assert.NotNull(exported.HtmlPath);
+            Assert.True(File.Exists(exported.HtmlPath));
+            string html;
+            using (var reader = new StreamReader(File.OpenRead(exported.HtmlPath!)))
+                html = reader.ReadToEnd();
+            Assert.Contains("Relic axis", html);
+            Assert.Contains("Weapon axis", html);
+            Assert.Contains("item shared", html);
+            Assert.Contains("Blank Slate", html);
+            Assert.Contains("Scalpel", html);
             Assert.DoesNotContain("account", json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("player_name", json, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("instance", json, StringComparison.OrdinalIgnoreCase);
@@ -230,6 +245,38 @@ public sealed class ChoiceGuideTests
         Assert.Null(
             ChoiceGuideInput.FromLiveState(LiveCardSnapshotSet.Empty, repository, new FakeProbe())
         );
+    }
+
+    [Fact]
+    public void Archetype_catalog_groups_by_hero_axis_and_shared_items()
+    {
+        var makRelic = ArchetypeGuideCatalog
+            .AxesFor(CardHero.Mak)
+            .Single(a => a.Archetype == "Relic");
+        Assert.Contains(makRelic.Builds, b => b.Name == "Eternal Torch");
+        Assert.Contains(makRelic.Builds, b => b.Name == "Life Conduit");
+        Assert.Contains("Blank Slate", makRelic.SharedItems);
+        Assert.Contains("Thurible", makRelic.EarlyPickPriority);
+
+        var makWeapon = ArchetypeGuideCatalog
+            .AxesFor(CardHero.Mak)
+            .Single(a => a.Archetype == "Weapon");
+        Assert.Contains("Scalpel", makWeapon.SharedItems);
+        Assert.Contains("Basilisk Fang", makWeapon.SharedItems);
+
+        var dragonsSlow = ArchetypeGuideCatalog
+            .AxesFor(CardHero.TheDragons)
+            .Single(a => a.Archetype == "Slow");
+        Assert.Contains("Tuba", dragonsSlow.SharedItems);
+        Assert.Contains("Cobweb Chibi", dragonsSlow.SharedItems);
+        Assert.Contains("Tuba", ArchetypeGuideCatalog.HeroSharedItems(CardHero.TheDragons));
+
+        var html = ArchetypeGuideCatalog.BuildHtml();
+        Assert.Contains("Mak", html);
+        Assert.Contains("The Dragons", html);
+        Assert.Contains("Crit axis", html);
+        Assert.Contains("Tempo axis", html);
+        Assert.Contains("item shared", html);
     }
 
     private static ChoiceGuideInput Input() =>

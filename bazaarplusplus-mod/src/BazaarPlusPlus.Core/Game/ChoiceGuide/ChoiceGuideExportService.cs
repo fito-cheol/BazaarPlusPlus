@@ -8,13 +8,20 @@ namespace BazaarPlusPlus.Game.ChoiceGuide;
 
 public sealed class ChoiceGuideExportResult
 {
-    public ChoiceGuideExportResult(string exportPath, ChoiceGuideResult result)
+    public ChoiceGuideExportResult(
+        string exportPath,
+        ChoiceGuideResult result,
+        string? htmlPath = null
+    )
     {
         ExportPath = exportPath;
         Result = result;
+        HtmlPath = htmlPath;
     }
 
     public string ExportPath { get; }
+
+    public string? HtmlPath { get; }
 
     public ChoiceGuideResult Result { get; }
 }
@@ -63,7 +70,16 @@ public sealed class ChoiceGuideExportService
             BuildJson(result, createdAt),
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
         );
-        return new ChoiceGuideExportResult(path, result);
+        var htmlPath = Path.Combine(
+            directory,
+            "archetype-guide-" + Path.GetFileNameWithoutExtension(path).Substring("choice-guide-".Length) + ".html"
+        );
+        File.WriteAllText(
+            htmlPath,
+            ArchetypeGuideCatalog.BuildHtml(),
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
+        );
+        return new ChoiceGuideExportResult(path, result, htmlPath);
     }
 
     internal static string BuildJson(ChoiceGuideResult result, DateTimeOffset createdAt)
@@ -88,8 +104,51 @@ public sealed class ChoiceGuideExportService
             ["stash_template_ids"] = Ids(input.StashTemplateIds),
             ["shop_template_ids"] = Ids(input.ShopTemplateIds),
             ["actions"] = new JArray(result.Actions.Select(ActionJson)),
+            ["archetype_guide"] = ArchetypeGuideJson(),
         };
         return document.ToString(Formatting.Indented) + "\n";
+    }
+
+    internal static JObject ArchetypeGuideJson()
+    {
+        var heroes = new JArray();
+        foreach (var hero in new[] { BazaarPlusPlus.Core.Cards.CardHero.Mak, BazaarPlusPlus.Core.Cards.CardHero.TheDragons })
+        {
+            heroes.Add(
+                new JObject
+                {
+                    ["hero"] = ArchetypeGuideCatalog.HeroLabel(hero),
+                    ["hero_shared_items"] = new JArray(ArchetypeGuideCatalog.HeroSharedItems(hero)),
+                    ["axes"] = new JArray(
+                        ArchetypeGuideCatalog.AxesFor(hero).Select(axis => new JObject
+                        {
+                            ["archetype"] = axis.Archetype,
+                            ["shared_items"] = new JArray(axis.SharedItems),
+                            ["early_pick_priority"] = new JArray(axis.EarlyPickPriority),
+                            ["builds"] = new JArray(
+                                axis.Builds.Select(build => new JObject
+                                {
+                                    ["name"] = build.Name,
+                                    ["avg_wins"] = build.AvgWins,
+                                    ["ten_win_rate_percent"] = build.TenWinRatePercent,
+                                    ["runs"] = build.Runs,
+                                    ["archetypes"] = new JArray(build.Archetypes),
+                                    ["core_items"] = new JArray(build.CoreItems),
+                                    ["flex_items"] = new JArray(build.FlexItems),
+                                })
+                            ),
+                        })
+                    ),
+                }
+            );
+        }
+        return new JObject
+        {
+            ["season"] = 20,
+            ["mode"] = "practice_review_only",
+            ["live_ranked_advice_enabled"] = false,
+            ["heroes"] = heroes,
+        };
     }
 
     private static JObject? RunBasicsJson(ChoiceGuideRunBasics? basics) =>
