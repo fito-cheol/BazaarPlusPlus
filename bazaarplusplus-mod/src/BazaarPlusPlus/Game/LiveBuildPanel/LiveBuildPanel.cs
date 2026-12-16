@@ -32,6 +32,8 @@ internal sealed class LiveBuildPanel : MonoBehaviour
     private LiveBuildPreviewRenderer? _previewRenderer;
     private LiveBuildPanelView? _view;
     private IOverlayPanelHandle? _overlayHandle;
+    private Func<string?> _runId = () => null;
+    private string? _guideRunKey;
     private bool _guideActive;
     private int _guidePage;
     private IReadOnlyList<ArchetypeGuidePage>? _guidePages;
@@ -55,9 +57,11 @@ internal sealed class LiveBuildPanel : MonoBehaviour
 
     internal void Initialize(
         BuildRecommendationRepository recommendations,
-        DesktopOverlayPanels overlayHost
+        DesktopOverlayPanels overlayHost,
+        Func<string?>? runId = null
     )
     {
+        _runId = runId ?? (() => null);
         if (_state != null)
             return;
 
@@ -133,9 +137,19 @@ internal sealed class LiveBuildPanel : MonoBehaviour
             ),
             LiveCardSnapshotLogValues.SnakeCase
         );
+        var runId = _runId();
+        // The guide keeps its axis/build position across reopening, but not into another run.
+        var guideRunKey = outcome.Snapshot.Hero + "|" + runId;
+        if (_guideRunKey != null && _guideRunKey != guideRunKey)
+        {
+            _axisIndex = _buildIndex = _guidePage = 0;
+            _libraryKey = null;
+        }
+        _guideRunKey = guideRunKey;
         _state.Open(
             outcome.Snapshot,
-            BPPSupporters.SampleMany(LiveBuildPanelState.SupporterAttributionCount)
+            BPPSupporters.SampleMany(LiveBuildPanelState.SupporterAttributionCount),
+            runId
         );
         RefreshViewAndPreview();
         _view?.SetVisible(true);

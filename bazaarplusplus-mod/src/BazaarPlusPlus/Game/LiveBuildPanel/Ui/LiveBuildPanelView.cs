@@ -355,7 +355,7 @@ internal sealed class LiveBuildPanelView : IDisposable
             ? snapshot.LibraryGuideActive
                 ? ArchetypeGuideSnapshot.LibraryLegend
                 : ArchetypeGuideSnapshot.Legend
-            : LiveBuildPanelText.SelectionHint();
+            : LiveBuildPanelText.SelectionHint() + snapshot.HiddenCandidateText;
         SetButtonText(_refreshButton!, snapshot.FinalBuildRefreshButtonText);
         _refreshButton!.interactable = snapshot.FinalBuildRefreshButtonEnabled;
         _supporters!.Bind(snapshot.Supporters);

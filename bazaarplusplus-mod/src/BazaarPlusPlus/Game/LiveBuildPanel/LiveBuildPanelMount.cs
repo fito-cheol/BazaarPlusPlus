@@ -37,7 +37,11 @@ internal sealed class LiveBuildPanelMount : IBppMountable
         }
 
         var panel = host.AddComponent<LiveBuildPanel>();
-        panel.Initialize(_recommendations, overlayHost);
+        panel.Initialize(
+            _recommendations,
+            overlayHost,
+            () => services.RunContext.CurrentServerRunId
+        );
     }
 
     public void Unmount(GameObject host)

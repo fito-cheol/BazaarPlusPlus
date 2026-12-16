@@ -69,6 +69,14 @@ public sealed class LiveBuildPanelSnapshot
     /// <summary>True while the panel shows the static archetype guide instead of live rows.</summary>
     public bool GuideActive { get; init; }
 
+    /// <summary>Selected candidates kept across reopening that are not on screen right now.</summary>
+    public int HiddenCandidateCount { get; init; }
+
+    public string HiddenCandidateText =>
+        HiddenCandidateCount > 0
+            ? $" · {HiddenCandidateCount} selected item(s) not on screen are still selected"
+            : string.Empty;
+
     /// <summary>True when the guide is built from the ten-win library (Next axis is shown).</summary>
     public bool LibraryGuideActive { get; init; }
 

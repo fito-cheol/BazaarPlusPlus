@@ -178,6 +178,7 @@ public static class ArchetypeGuideSnapshot
                 ? highlights ?? Array.Empty<Guid>()
                 : live.CandidateTemplateIds,
             LibraryGuideActive = libraryActive,
+            HiddenCandidateCount = guideActive ? 0 : live.HiddenCandidateCount,
             IncludeTiny = live.IncludeTiny,
             MatchesState = guideActive ? LiveBuildMatchesState.NoRecommendation : live.MatchesState,
             MatchesGuidance = guidance,

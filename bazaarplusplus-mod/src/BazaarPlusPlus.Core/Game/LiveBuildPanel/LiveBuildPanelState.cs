@@ -25,6 +25,8 @@ public sealed class LiveBuildPanelState
     private IReadOnlyList<BPPSupporterSample> _supporters = Array.Empty<BPPSupporterSample>();
     private int _recommendationIndex;
     private bool _includeTiny = true;
+    private bool _hasOpened;
+    private string? _runId;
 
     public LiveBuildPanelState(
         BuildRecommendationRepository recommendations,
@@ -43,14 +45,62 @@ public sealed class LiveBuildPanelState
 
     public void BeginCorpusLoad() => _recommendations.BeginCorpusLoad();
 
-    public void Open(LiveCardSnapshotSet live, IReadOnlyList<BPPSupporterSample> supporters)
+    // Reopening keeps the selected candidates and the build being viewed; a new run or another
+    // hero starts clean. Selected items that left the shop stay selected (see HiddenCandidateCount).
+    public void Open(
+        LiveCardSnapshotSet live,
+        IReadOnlyList<BPPSupporterSample> supporters,
+        string? runId = null
+    )
     {
         _refresh.SetVisible(true);
         _supporters = supporters ?? Array.Empty<BPPSupporterSample>();
-        _candidates.Clear();
-        _recommendationIndex = 0;
-        _live = live ?? LiveCardSnapshotSet.Empty;
+        var next = live ?? LiveCardSnapshotSet.Empty;
+        if (IsNewRun(next.Hero, runId))
+        {
+            _candidates.Clear();
+            _recommendationIndex = 0;
+        }
+        _hasOpened = true;
+        _runId = runId ?? _runId;
+        var viewed = _matches.Count > 0 ? _matches[_recommendationIndex].Board.Signature : null;
+        _live = next;
         RefreshRecommendations();
+        _recommendationIndex = ResolveViewedIndex(viewed);
+    }
+
+    // A changed hero, or a changed run id when both are known, marks a different run.
+    public bool IsNewRun(Core.Cards.CardHero? hero, string? runId) =>
+        _hasOpened
+        && (
+            hero != _live.Hero
+            || (!string.IsNullOrEmpty(runId) && !string.IsNullOrEmpty(_runId) && runId != _runId)
+        );
+
+    private int ResolveViewedIndex(string? signature)
+    {
+        if (_matches.Count == 0)
+            return 0;
+        if (signature != null)
+            for (var i = 0; i < _matches.Count; i++)
+                if (_matches[i].Board.Signature == signature)
+                    return i;
+        return _recommendationIndex < _matches.Count ? _recommendationIndex : 0;
+    }
+
+    /// <summary>Selected candidates not on the current shop, stash or board.</summary>
+    public int HiddenCandidateCount
+    {
+        get
+        {
+            var visible = new HashSet<Guid>(
+                BuildSelectableBoards()
+                    .Where(b => b != null)
+                    .SelectMany(b => b!.Cards)
+                    .Select(c => c.TemplateId)
+            );
+            return _candidates.TemplateIds.Count(id => !visible.Contains(id));
+        }
     }
 
     public bool Close()
@@ -59,9 +109,6 @@ public sealed class LiveBuildPanelState
             return false;
 
         _refresh.SetVisible(false);
-        _candidates.Clear();
-        _matches = Array.Empty<BuildRecommendation>();
-        _recommendationIndex = 0;
         return true;
     }
 
@@ -161,6 +208,7 @@ public sealed class LiveBuildPanelState
         return new LiveBuildPanelSnapshot
         {
             Hero = _live.Hero,
+            HiddenCandidateCount = HiddenCandidateCount,
             FinalBuild = finalBuild,
             Shop = shop,
             Board = board,

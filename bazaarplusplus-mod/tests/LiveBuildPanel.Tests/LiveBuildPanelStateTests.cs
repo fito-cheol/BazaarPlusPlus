@@ -69,6 +69,11 @@ public sealed class LiveBuildPanelStateTests
             !state.BuildSnapshot().IncludeTiny,
             "Reopening remembers the filter for this panel lifetime."
         );
+        Check.That(
+            state.BuildSnapshot().CandidateTemplateIds.SequenceEqual([CardA]),
+            "Reopening keeps the selection."
+        );
+        state.ToggleCandidate(CardA);
         state.ToggleCandidate(CardC);
         Check.Equal(
             LiveBuildMatchesState.NoRecommendation,
@@ -101,35 +106,68 @@ public sealed class LiveBuildPanelStateTests
     }
 
     [Fact]
-    public void OpenResetsCandidatesAndTheIndex()
+    public void ReopenKeepsCandidatesAndTheViewedBuild()
     {
         var (state, _) = Create();
-        state.Open(Live(CardHero.Vanessa, board: [CardA]), []);
+        state.Open(Live(CardHero.Vanessa, board: [CardA]), [], "run-1");
         state.ToggleCandidate(CardA);
         state.Next();
         Check.Equal(1, state.BuildSnapshot().RecommendationIndex, "Browsed to the second build.");
 
-        state.Open(Live(CardHero.Vanessa, board: [CardA]), []);
-
-        var snapshot = state.BuildSnapshot();
-        Check.That(snapshot.CandidateTemplateIds.Count == 0, "Open clears candidates.");
-        Check.Equal(0, snapshot.RecommendationIndex, "Open resets the index.");
-        Check.Equal(LiveBuildMatchesState.NoCandidates, snapshot.MatchesState, "Open state.");
-    }
-
-    [Fact]
-    public void CloseClearsTheSelection()
-    {
-        var (state, _) = Create();
-        state.Open(Live(CardHero.Vanessa, board: [CardA]), []);
-        state.ToggleCandidate(CardA);
-
         Check.That(state.Close(), "Closing a visible panel reports a change.");
         Check.That(!state.IsVisible, "A closed panel is hidden.");
         Check.That(!state.Close(), "Closing a hidden panel is a no-op.");
+        state.Open(Live(CardHero.Vanessa, board: [CardA]), [], "run-1");
+
         var snapshot = state.BuildSnapshot();
-        Check.That(snapshot.CandidateTemplateIds.Count == 0, "Close clears candidates.");
-        Check.Equal(0, snapshot.RecommendationCount, "Close clears matches.");
+        Check.That(
+            snapshot.CandidateTemplateIds.SequenceEqual([CardA]),
+            "Reopen keeps candidates."
+        );
+        Check.Equal(1, snapshot.RecommendationIndex, "Reopen keeps the viewed build.");
+        Check.Equal(
+            LiveBuildMatchesState.HasRecommendation,
+            snapshot.MatchesState,
+            "Still matching."
+        );
+    }
+
+    [Fact]
+    public void ReopenKeepsCandidatesThatLeftTheScreen()
+    {
+        var (state, _) = Create();
+        state.Open(Live(CardHero.Vanessa, board: [CardA]), [], "run-1");
+        state.ToggleCandidate(CardA);
+        state.Close();
+        state.Open(Live(CardHero.Vanessa, board: [CardC]), [], "run-1");
+
+        var snapshot = state.BuildSnapshot();
+        Check.That(snapshot.CandidateTemplateIds.Contains(CardA), "Off-screen selection kept.");
+        Check.Equal(1, snapshot.HiddenCandidateCount, "Off-screen selection is reported.");
+        Check.That(snapshot.HiddenCandidateText.Contains("not on screen"), "Hint names it.");
+    }
+
+    [Fact]
+    public void NewRunOrHeroClearsTheSelection()
+    {
+        var (state, _) = Create();
+        state.Open(Live(CardHero.Vanessa, board: [CardA]), [], "run-1");
+        state.ToggleCandidate(CardA);
+        state.Next();
+        state.Close();
+        state.Open(Live(CardHero.Vanessa, board: [CardA]), [], "run-2");
+        var newRun = state.BuildSnapshot();
+        Check.Equal(0, newRun.CandidateTemplateIds.Count, "A new run clears candidates.");
+        Check.Equal(0, newRun.RecommendationIndex, "A new run resets the index.");
+
+        state.ToggleCandidate(CardA);
+        state.Close();
+        state.Open(Live(CardHero.Mak, board: [CardA]), [], null);
+        Check.Equal(
+            0,
+            state.BuildSnapshot().CandidateTemplateIds.Count,
+            "Another hero clears candidates."
+        );
     }
 
     [Fact]
