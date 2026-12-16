@@ -69,6 +69,9 @@ public sealed class LiveBuildPanelSnapshot
     /// <summary>True while the panel shows the static archetype guide instead of live rows.</summary>
     public bool GuideActive { get; init; }
 
+    /// <summary>True when the guide is built from the ten-win library (Next axis is shown).</summary>
+    public bool LibraryGuideActive { get; init; }
+
     /// <summary>Label of the sidebar button that switches between ten-win builds and the guide.</summary>
     public string GuideButtonText { get; init; } = string.Empty;
 

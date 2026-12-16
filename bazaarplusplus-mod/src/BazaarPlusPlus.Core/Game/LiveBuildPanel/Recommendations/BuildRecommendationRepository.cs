@@ -86,6 +86,34 @@ public sealed class BuildRecommendationRepository
         return results;
     }
 
+    /// <summary>
+    /// The hero's whole ten-win library, or null while the corpus is not loaded yet (a load is
+    /// started). Used by the archetype guide; it does not filter by candidates.
+    /// </summary>
+    public IReadOnlyList<TenWinBuild>? HeroLibrary(string? hero)
+    {
+        var corpus = EnsureCorpus();
+        if (corpus == null)
+            return null;
+        if (!ReferenceEquals(corpus, _projectedCorpus))
+        {
+            _projectedBoards.Clear();
+            _projectedCorpus = corpus;
+        }
+        return corpus.BuildsFor(hero);
+    }
+
+    /// <summary>The native board for a library build, cached like recommendation boards.</summary>
+    public BppItemBoard ProjectLibraryBoard(TenWinBuild build)
+    {
+        if (!_projectedBoards.TryGetValue(build, out var board))
+        {
+            board = ProjectBoard(build);
+            _projectedBoards.Add(build, board);
+        }
+        return board;
+    }
+
     // A lookup failure cannot establish that the native board shrank a card.
     private bool ContainsTiny(TenWinBuild build) =>
         build.Layout.Any(item =>

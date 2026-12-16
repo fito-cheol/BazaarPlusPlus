@@ -59,6 +59,13 @@ public sealed class TenWinBuildCorpus
 
     public int HeroCount => _heroes.Count;
 
+    /// <summary>All library builds for a hero, or empty when the hero is not covered.</summary>
+    public IReadOnlyList<TenWinBuild> BuildsFor(string? hero) =>
+        !string.IsNullOrWhiteSpace(hero)
+        && _heroes.TryGetValue(CanonicalizeHeroId(hero!), out var data)
+            ? data.Builds
+            : Array.Empty<TenWinBuild>();
+
     public DateTimeOffset GeneratedAtUtc { get; }
 
     public DateTimeOffset WindowEndUtc { get; }

@@ -36,6 +36,13 @@ internal sealed class LiveBuildPanel : MonoBehaviour
     private int _guidePage;
     private IReadOnlyList<ArchetypeGuidePage>? _guidePages;
     private Task? _guideLoad;
+    private BuildRecommendationRepository? _recommendations;
+    private IReadOnlyList<LibraryAxis>? _libraryAxes;
+    private string? _libraryKey;
+    private string? _libraryHero;
+    private int _axisIndex;
+    private int _buildIndex;
+    private readonly Dictionary<Guid, IReadOnlyCollection<string>> _tagCache = new();
 
     public static bool IsVisible => _instance?._state?.IsVisible == true;
 
@@ -53,6 +60,8 @@ internal sealed class LiveBuildPanel : MonoBehaviour
     {
         if (_state != null)
             return;
+
+        _recommendations = recommendations;
 
         _state = new LiveBuildPanelState(
             recommendations ?? throw new ArgumentNullException(nameof(recommendations)),
@@ -157,7 +166,8 @@ internal sealed class LiveBuildPanel : MonoBehaviour
             TryRefreshFinalBuilds,
             ToggleIncludeTiny,
             CopyBuild,
-            ToggleGuide
+            ToggleGuide,
+            NextAxis
         );
         _view.RowBoundsChanged += OnRowBoundsChanged;
         _previewRenderer = new LiveBuildPreviewRenderer(
@@ -183,6 +193,7 @@ internal sealed class LiveBuildPanel : MonoBehaviour
     {
         if (_guideActive)
         {
+            _buildIndex--;
             _guidePage--;
             RefreshViewAndPreview();
             return;
@@ -201,12 +212,115 @@ internal sealed class LiveBuildPanel : MonoBehaviour
     {
         if (_guideActive)
         {
+            _buildIndex++;
             _guidePage++;
             RefreshViewAndPreview();
             return;
         }
         if (_state?.Next() == true)
             RefreshViewAndPreview();
+    }
+
+    private void NextAxis()
+    {
+        if (!_guideActive)
+            return;
+        _axisIndex++;
+        _buildIndex = 0;
+        RefreshViewAndPreview();
+    }
+
+    // Classifies the hero's ten-win library into tag axes, re-ranked whenever the current
+    // shop/stash/board changes. Null while the library is not loaded or has no builds.
+    private IReadOnlyList<LibraryAxis>? LibraryAxes(
+        LiveBuildPanelSnapshot live,
+        IReadOnlyCollection<Guid> liveIds
+    )
+    {
+        var hero = live.Hero?.ToString();
+        var key =
+            hero + "|" + string.Join(",", liveIds.OrderBy(id => id).Select(id => id.ToString("N")));
+        if (key == _libraryKey && _libraryAxes != null)
+            return _libraryAxes;
+
+        var library = _recommendations?.HeroLibrary(hero);
+        if (library == null || library.Count == 0)
+            return null;
+
+        try
+        {
+            var builds = library
+                .Select(build => new LibraryBuild(
+                    build.BuildId,
+                    build
+                        .Layout.Select(item => item.TemplateId)
+                        .Where(id => id != Guid.Empty)
+                        .ToArray(),
+                    build.Stats.CompletedRunCount,
+                    build.Stats.TenWinRunCount,
+                    build.Stats.TenWinRateBps,
+                    build
+                ))
+                .ToArray();
+            _libraryAxes = ArchetypeLibraryGuide.Classify(builds, TagsOf, liveIds);
+        }
+        catch (Exception error)
+        {
+            BppLog.WarnEvent(
+                new BppLogEvent(
+                    BppLogFeatureScope.LiveBuildPanel,
+                    "live_build_panel.guide.library_failed"
+                ),
+                error
+            );
+            _libraryAxes = null;
+        }
+        _libraryKey = key;
+        if (_libraryHero != hero)
+        {
+            _libraryHero = hero;
+            _axisIndex = 0;
+            _buildIndex = 0;
+        }
+        return _libraryAxes is { Count: > 0 } ? _libraryAxes : null;
+    }
+
+    // Item type tags (Relic, Weapon, Instrument, ...) and mechanic tags (Burn, Slow, Crit, ...)
+    // from the game's card template, through the collection panel's existing facet readers.
+    private IReadOnlyCollection<string> TagsOf(Guid templateId)
+    {
+        if (_tagCache.TryGetValue(templateId, out var cached))
+            return cached;
+        IReadOnlyCollection<string> tags = Array.Empty<string>();
+        try
+        {
+            if (
+                BppStaticDataAccess.GetCardTemplate(
+                    BppStaticDataAccess.TryGetReadyManagerObject(),
+                    templateId
+                ) is
+                { } template
+            )
+                tags = DesktopCardFacets
+                    .Tag.ToFacetSet(template.Tags)
+                    .Select(tag => tag.ToString())
+                    .Concat(
+                        DesktopCardFacets
+                            .HiddenTag.ToFacetSet(
+                                CollectionPanel.Data.CollectionDerivedKeywordFacts.ProjectHiddenTags(
+                                    template
+                                )
+                            )
+                            .Select(tag => tag.ToString())
+                    )
+                    .ToArray();
+        }
+        catch
+        {
+            // Untagged items simply do not vote for an axis.
+        }
+        _tagCache[templateId] = tags;
+        return tags;
     }
 
     private void ToggleGuide()
@@ -341,9 +455,31 @@ internal sealed class LiveBuildPanel : MonoBehaviour
     private LiveBuildPanelSnapshot PanelSnapshot(LiveBuildPanelState state)
     {
         var live = state.BuildSnapshot();
-        return _guideActive
-            ? ArchetypeGuideSnapshot.Apply(live, _guidePages, _guidePage)
-            : ArchetypeGuideSnapshot.WithGuideButton(live);
+        if (!_guideActive)
+            return ArchetypeGuideSnapshot.WithGuideButton(live);
+
+        var liveIds = live
+            .Shop.Cards.Concat(live.Board.Cards)
+            .Concat(live.Stash.Cards)
+            .Select(card => card.TemplateId)
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .ToArray();
+        var axes = LibraryAxes(live, liveIds);
+        if (axes != null && _recommendations != null)
+        {
+            var page = ArchetypeLibraryPages.Build(
+                axes,
+                _axisIndex,
+                _buildIndex,
+                build => _recommendations.ProjectLibraryBoard((TenWinBuild)build.Source!),
+                liveIds
+            );
+            _axisIndex = page.AxisIndex;
+            _buildIndex = page.BuildIndex;
+            return ArchetypeGuideSnapshot.ApplyLibrary(live, page);
+        }
+        return ArchetypeGuideSnapshot.Apply(live, _guidePages, _guidePage);
     }
 
     private void RefreshViewAndPreview()

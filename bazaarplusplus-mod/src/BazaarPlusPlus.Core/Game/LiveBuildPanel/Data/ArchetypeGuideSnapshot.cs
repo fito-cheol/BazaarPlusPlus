@@ -45,6 +45,43 @@ public static class ArchetypeGuideSnapshot
             live.Hero
         );
 
+    public const string LibraryNote =
+        "Ten-win build library, grouped by item tags. Practice/review only — live ranked advice stays off.";
+
+    public const string LibraryLegend =
+        "Diamond frame = axis core · Gold = shared on the axis · Match = you have it now. ◀ ▶ browse builds, Next axis switches.";
+
+    public static string NextAxisText() =>
+        L.Resolve(new LocalizedTextSet("Next axis", "下一流派", "下一流派"));
+
+    /// <summary>Guide view built from the ten-win library for the current hero.</summary>
+    public static LiveBuildPanelSnapshot ApplyLibrary(
+        LiveBuildPanelSnapshot live,
+        ArchetypeLibraryPage page
+    )
+    {
+        var rows = page
+            .Rows.Select(row => new LiveItemBoardRowVm(row.Board, row.Title, string.Empty))
+            .ToArray();
+        var guidance = string.Join(
+            Environment.NewLine,
+            new[] { LibraryLegend }.Concat(page.AxisLines)
+        );
+        return Copy(
+            live,
+            true,
+            rows,
+            BackToBuildsText(),
+            guidance,
+            page.BuildIndex,
+            page.BuildCount,
+            LibraryNote,
+            live.Hero,
+            page.OwnedHighlights,
+            libraryActive: true
+        );
+    }
+
     public static LiveBuildPanelSnapshot Apply(
         LiveBuildPanelSnapshot live,
         IReadOnlyList<ArchetypeGuidePage>? pages,
@@ -126,7 +163,9 @@ public static class ArchetypeGuideSnapshot
         int index,
         int count,
         string corpusStatus,
-        Core.Cards.CardHero? hero
+        Core.Cards.CardHero? hero,
+        IReadOnlyCollection<Guid>? highlights = null,
+        bool libraryActive = false
     ) =>
         new()
         {
@@ -135,7 +174,10 @@ public static class ArchetypeGuideSnapshot
             Shop = live.Shop,
             Board = live.Board,
             Stash = live.Stash,
-            CandidateTemplateIds = guideActive ? Array.Empty<Guid>() : live.CandidateTemplateIds,
+            CandidateTemplateIds = guideActive
+                ? highlights ?? Array.Empty<Guid>()
+                : live.CandidateTemplateIds,
+            LibraryGuideActive = libraryActive,
             IncludeTiny = live.IncludeTiny,
             MatchesState = guideActive ? LiveBuildMatchesState.NoRecommendation : live.MatchesState,
             MatchesGuidance = guidance,

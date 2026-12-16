@@ -50,6 +50,7 @@ internal sealed class LiveBuildPanelView : IDisposable
     private readonly Action _toggleIncludeTiny;
     private readonly Action _copy;
     private readonly Action _toggleGuide;
+    private readonly Action _nextAxis;
     private readonly Dictionary<BppItemBoardId, Row> _rows = new();
     private readonly List<(Image Image, DesktopSkinPart Part, Color Tint)> _art = new();
     private DesktopKit? _kit;
@@ -84,6 +85,7 @@ internal sealed class LiveBuildPanelView : IDisposable
     private KitButton? _includeTinyButton;
     private KitButton? _copyButton;
     private KitButton? _guideButton;
+    private KitButton? _nextAxisButton;
     private bool _copied;
     private Image? _portrait;
     private CardHero? _portraitHero;
@@ -104,7 +106,8 @@ internal sealed class LiveBuildPanelView : IDisposable
         Action refresh,
         Action toggleIncludeTiny,
         Action copy,
-        Action toggleGuide
+        Action toggleGuide,
+        Action nextAxis
     )
     {
         _parent = parent;
@@ -115,6 +118,7 @@ internal sealed class LiveBuildPanelView : IDisposable
         _toggleIncludeTiny = toggleIncludeTiny;
         _copy = copy;
         _toggleGuide = toggleGuide;
+        _nextAxis = nextAxis;
     }
 
     internal event Action<BppItemBoardId, Rect>? RowBoundsChanged;
@@ -242,6 +246,13 @@ internal sealed class LiveBuildPanelView : IDisposable
             KitSize.Sm,
             _toggleGuide
         );
+        _nextAxisButton = kit.Button(
+            guide,
+            string.Empty,
+            KitButtonKind.Secondary,
+            KitSize.Sm,
+            _nextAxis
+        );
 
         var library = kit.SectionHeader(_sidebar, " ", " ");
         _corpusTitle = library.GetComponentsInChildren<TextMeshProUGUI>(true)[0];
@@ -332,6 +343,8 @@ internal sealed class LiveBuildPanelView : IDisposable
             ? ArchetypeGuideSnapshot.GuideTitle()
             : LiveBuildPanelText.Title();
         SetButtonText(_guideButton!, snapshot.GuideButtonText);
+        SetButtonText(_nextAxisButton!, ArchetypeGuideSnapshot.NextAxisText());
+        _nextAxisButton!.gameObject.SetActive(snapshot.LibraryGuideActive);
         _refreshButton!.transform.parent.gameObject.SetActive(!snapshot.GuideActive);
         _includeTinyButton!.gameObject.SetActive(!snapshot.GuideActive);
         _corpusTitle!.text = LiveBuildPanelText.CorpusLibrary();
@@ -339,7 +352,9 @@ internal sealed class LiveBuildPanelView : IDisposable
         SetButtonText(_includeTinyButton!, LiveBuildPanelText.IncludeTiny());
         _includeTinyButton!.On = snapshot.IncludeTiny;
         _hint!.text = snapshot.GuideActive
-            ? ArchetypeGuideSnapshot.Legend
+            ? snapshot.LibraryGuideActive
+                ? ArchetypeGuideSnapshot.LibraryLegend
+                : ArchetypeGuideSnapshot.Legend
             : LiveBuildPanelText.SelectionHint();
         SetButtonText(_refreshButton!, snapshot.FinalBuildRefreshButtonText);
         _refreshButton!.interactable = snapshot.FinalBuildRefreshButtonEnabled;
