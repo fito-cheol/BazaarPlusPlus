@@ -1,8 +1,12 @@
 #nullable enable
 
+using BazaarGameShared.Domain.Cards;
+using BazaarGameShared.Domain.Core.Types;
 using BazaarPlusPlus.Core.Cards.ItemBoards;
 using BazaarPlusPlus.Core.Cards.LiveCards;
+using BazaarPlusPlus.Game.ChoiceGuide;
 using BazaarPlusPlus.Game.Input;
+using BazaarPlusPlus.Game.LiveBuildPanel.Data;
 using BazaarPlusPlus.Game.LiveBuildPanel.Preview;
 using BazaarPlusPlus.Game.LiveBuildPanel.Recommendations;
 using BazaarPlusPlus.Game.LiveBuildPanel.Ui;
@@ -10,7 +14,9 @@ using BazaarPlusPlus.Game.OverlayPanels;
 using BazaarPlusPlus.Game.Supporters;
 using BazaarPlusPlus.GameInterop.Cards;
 using BazaarPlusPlus.GameInterop.LiveCards;
+using BazaarPlusPlus.GameInterop.StaticCards;
 using BazaarPlusPlus.GameInterop.TagTypography;
+using BazaarPlusPlus.Infrastructure;
 using BazaarPlusPlus.Infrastructure.Logging;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -26,6 +32,10 @@ internal sealed class LiveBuildPanel : MonoBehaviour
     private LiveBuildPreviewRenderer? _previewRenderer;
     private LiveBuildPanelView? _view;
     private IOverlayPanelHandle? _overlayHandle;
+    private bool _guideActive;
+    private int _guidePage;
+    private IReadOnlyList<ArchetypeGuidePage>? _guidePages;
+    private Task? _guideLoad;
 
     public static bool IsVisible => _instance?._state?.IsVisible == true;
 
@@ -146,7 +156,8 @@ internal sealed class LiveBuildPanel : MonoBehaviour
             NextRecommendation,
             TryRefreshFinalBuilds,
             ToggleIncludeTiny,
-            CopyBuild
+            CopyBuild,
+            ToggleGuide
         );
         _view.RowBoundsChanged += OnRowBoundsChanged;
         _previewRenderer = new LiveBuildPreviewRenderer(
@@ -170,6 +181,12 @@ internal sealed class LiveBuildPanel : MonoBehaviour
 
     private void PreviousRecommendation()
     {
+        if (_guideActive)
+        {
+            _guidePage--;
+            RefreshViewAndPreview();
+            return;
+        }
         if (_state?.Previous() == true)
             RefreshViewAndPreview();
     }
@@ -182,8 +199,84 @@ internal sealed class LiveBuildPanel : MonoBehaviour
 
     private void NextRecommendation()
     {
+        if (_guideActive)
+        {
+            _guidePage++;
+            RefreshViewAndPreview();
+            return;
+        }
         if (_state?.Next() == true)
             RefreshViewAndPreview();
+    }
+
+    private void ToggleGuide()
+    {
+        if (_state?.IsVisible != true)
+            return;
+        _guideActive = !_guideActive;
+        if (_guideActive && _guidePages == null && _guideLoad == null)
+            _guideLoad = LoadGuideAsync(_state.BuildSnapshot().Hero);
+        RefreshViewAndPreview();
+    }
+
+    // Awaited on Unity's synchronization context; only the card-map read runs off-thread.
+    private async Task LoadGuideAsync(Core.Cards.CardHero? hero)
+    {
+        try
+        {
+            var source = BppStaticDataAccess.TryGetReadyManagerObject();
+            var map =
+                source == null
+                    ? null
+                    : await Task.Run(() => BppStaticDataAccess.LoadCardMap(source));
+            var index = GuideCardIndex(map);
+            _guidePages = ArchetypeGuidePages.Build(
+                hero,
+                name => index.TryGetValue(name.Trim(), out var card) ? card : null
+            );
+            _guidePage = 0;
+        }
+        catch (Exception error)
+        {
+            BppLog.WarnEvent(
+                new BppLogEvent(
+                    BppLogFeatureScope.LiveBuildPanel,
+                    "live_build_panel.guide.load_failed"
+                ),
+                error
+            );
+            _guidePages = ArchetypeGuidePages.Build(hero, _ => null);
+        }
+        finally
+        {
+            _guideLoad = null;
+        }
+        if (_guideActive)
+            RefreshViewAndPreview();
+    }
+
+    private static Dictionary<string, ArchetypeGuideCard> GuideCardIndex(
+        Dictionary<Guid, ITCard>? map
+    )
+    {
+        var index = new Dictionary<string, ArchetypeGuideCard>(StringComparer.OrdinalIgnoreCase);
+        if (map == null)
+            return index;
+        foreach (var pair in map)
+        {
+            if (pair.Value is not TCardBase template || template.Type != ECardType.Item)
+                continue;
+            var size = DesktopCardFacets.Size.TryToFacet(template.Size, out var facet)
+                ? facet
+                : Core.Cards.CardSize.Small;
+            var card = new ArchetypeGuideCard(pair.Key, size);
+            foreach (
+                var name in new[] { template.Localization?.Title?.Text, template.InternalName }
+            )
+                if (!string.IsNullOrWhiteSpace(name) && !index.ContainsKey(name!.Trim()))
+                    index[name.Trim()] = card;
+        }
+        return index;
     }
 
     private void CopyBuild()
@@ -242,7 +335,15 @@ internal sealed class LiveBuildPanel : MonoBehaviour
         if (_state?.IsVisible != true)
             return;
 
-        _view?.Refresh(_state.BuildSnapshot());
+        _view?.Refresh(PanelSnapshot(_state));
+    }
+
+    private LiveBuildPanelSnapshot PanelSnapshot(LiveBuildPanelState state)
+    {
+        var live = state.BuildSnapshot();
+        return _guideActive
+            ? ArchetypeGuideSnapshot.Apply(live, _guidePages, _guidePage)
+            : ArchetypeGuideSnapshot.WithGuideButton(live);
     }
 
     private void RefreshViewAndPreview()
@@ -250,7 +351,7 @@ internal sealed class LiveBuildPanel : MonoBehaviour
         if (_state?.IsVisible != true)
             return;
 
-        var snapshot = _state.BuildSnapshot();
+        var snapshot = PanelSnapshot(_state);
         _view?.Refresh(snapshot);
         _previewRenderer?.Render(snapshot);
     }

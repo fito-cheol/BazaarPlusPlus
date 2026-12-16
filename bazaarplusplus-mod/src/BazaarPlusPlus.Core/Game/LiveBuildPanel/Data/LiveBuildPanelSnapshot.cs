@@ -66,7 +66,18 @@ public sealed class LiveBuildPanelSnapshot
 
     public bool HasActiveRun => Hero != null;
 
-    public LiveItemBoardRowVm[] Rows =>
+    /// <summary>True while the panel shows the static archetype guide instead of live rows.</summary>
+    public bool GuideActive { get; init; }
+
+    /// <summary>Label of the sidebar button that switches between ten-win builds and the guide.</summary>
+    public string GuideButtonText { get; init; } = string.Empty;
+
+    /// <summary>Guide rows; when set they replace the live rows in the same four board slots.</summary>
+    public IReadOnlyList<LiveItemBoardRowVm>? GuideRows { get; init; }
+
+    public LiveItemBoardRowVm[] Rows => GuideRows?.ToArray() ?? LiveRows;
+
+    private LiveItemBoardRowVm[] LiveRows =>
         [
             new LiveItemBoardRowVm(FinalBuild, LiveBuildPanelText.FinalBuildRow(), string.Empty),
             new LiveItemBoardRowVm(

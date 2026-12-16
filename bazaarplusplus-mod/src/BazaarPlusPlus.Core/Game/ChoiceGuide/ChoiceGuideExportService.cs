@@ -72,7 +72,9 @@ public sealed class ChoiceGuideExportService
         );
         var htmlPath = Path.Combine(
             directory,
-            "archetype-guide-" + Path.GetFileNameWithoutExtension(path).Substring("choice-guide-".Length) + ".html"
+            "archetype-guide-"
+                + Path.GetFileNameWithoutExtension(path).Substring("choice-guide-".Length)
+                + ".html"
         );
         File.WriteAllText(
             htmlPath,
@@ -112,7 +114,13 @@ public sealed class ChoiceGuideExportService
     internal static JObject ArchetypeGuideJson()
     {
         var heroes = new JArray();
-        foreach (var hero in new[] { BazaarPlusPlus.Core.Cards.CardHero.Mak, BazaarPlusPlus.Core.Cards.CardHero.TheDragons })
+        foreach (
+            var hero in new[]
+            {
+                BazaarPlusPlus.Core.Cards.CardHero.Mak,
+                BazaarPlusPlus.Core.Cards.CardHero.TheDragons,
+            }
+        )
         {
             heroes.Add(
                 new JObject
@@ -120,24 +128,26 @@ public sealed class ChoiceGuideExportService
                     ["hero"] = ArchetypeGuideCatalog.HeroLabel(hero),
                     ["hero_shared_items"] = new JArray(ArchetypeGuideCatalog.HeroSharedItems(hero)),
                     ["axes"] = new JArray(
-                        ArchetypeGuideCatalog.AxesFor(hero).Select(axis => new JObject
-                        {
-                            ["archetype"] = axis.Archetype,
-                            ["shared_items"] = new JArray(axis.SharedItems),
-                            ["early_pick_priority"] = new JArray(axis.EarlyPickPriority),
-                            ["builds"] = new JArray(
-                                axis.Builds.Select(build => new JObject
-                                {
-                                    ["name"] = build.Name,
-                                    ["avg_wins"] = build.AvgWins,
-                                    ["ten_win_rate_percent"] = build.TenWinRatePercent,
-                                    ["runs"] = build.Runs,
-                                    ["archetypes"] = new JArray(build.Archetypes),
-                                    ["core_items"] = new JArray(build.CoreItems),
-                                    ["flex_items"] = new JArray(build.FlexItems),
-                                })
-                            ),
-                        })
+                        ArchetypeGuideCatalog
+                            .AxesFor(hero)
+                            .Select(axis => new JObject
+                            {
+                                ["archetype"] = axis.Archetype,
+                                ["shared_items"] = new JArray(axis.SharedItems),
+                                ["early_pick_priority"] = new JArray(axis.EarlyPickPriority),
+                                ["builds"] = new JArray(
+                                    axis.Builds.Select(build => new JObject
+                                    {
+                                        ["name"] = build.Name,
+                                        ["avg_wins"] = build.AvgWins,
+                                        ["ten_win_rate_percent"] = build.TenWinRatePercent,
+                                        ["runs"] = build.Runs,
+                                        ["archetypes"] = new JArray(build.Archetypes),
+                                        ["core_items"] = new JArray(build.CoreItems),
+                                        ["flex_items"] = new JArray(build.FlexItems),
+                                    })
+                                ),
+                            })
                     ),
                 }
             );

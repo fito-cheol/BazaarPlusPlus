@@ -49,6 +49,7 @@ internal sealed class LiveBuildPanelView : IDisposable
     private readonly Action _refresh;
     private readonly Action _toggleIncludeTiny;
     private readonly Action _copy;
+    private readonly Action _toggleGuide;
     private readonly Dictionary<BppItemBoardId, Row> _rows = new();
     private readonly List<(Image Image, DesktopSkinPart Part, Color Tint)> _art = new();
     private DesktopKit? _kit;
@@ -82,6 +83,7 @@ internal sealed class LiveBuildPanelView : IDisposable
     private KitButton? _nextButton;
     private KitButton? _includeTinyButton;
     private KitButton? _copyButton;
+    private KitButton? _guideButton;
     private bool _copied;
     private Image? _portrait;
     private CardHero? _portraitHero;
@@ -101,7 +103,8 @@ internal sealed class LiveBuildPanelView : IDisposable
         Action next,
         Action refresh,
         Action toggleIncludeTiny,
-        Action copy
+        Action copy,
+        Action toggleGuide
     )
     {
         _parent = parent;
@@ -111,6 +114,7 @@ internal sealed class LiveBuildPanelView : IDisposable
         _refresh = refresh;
         _toggleIncludeTiny = toggleIncludeTiny;
         _copy = copy;
+        _toggleGuide = toggleGuide;
     }
 
     internal event Action<BppItemBoardId, Rect>? RowBoundsChanged;
@@ -230,6 +234,15 @@ internal sealed class LiveBuildPanelView : IDisposable
 
         _supporters = new BPPSupporterNativeAttributionRow(_sidebar, kit);
 
+        var guide = Line(_sidebar, "ArchetypeGuide", 0);
+        _guideButton = kit.Button(
+            guide,
+            string.Empty,
+            KitButtonKind.Primary,
+            KitSize.Sm,
+            _toggleGuide
+        );
+
         var library = kit.SectionHeader(_sidebar, " ", " ");
         _corpusTitle = library.GetComponentsInChildren<TextMeshProUGUI>(true)[0];
         library.GetComponentsInChildren<TextMeshProUGUI>(true)[1].text = string.Empty;
@@ -315,12 +328,19 @@ internal sealed class LiveBuildPanelView : IDisposable
         _snapshot = snapshot;
         if (_root == null)
             return;
-        _title!.text = LiveBuildPanelText.Title();
+        _title!.text = snapshot.GuideActive
+            ? ArchetypeGuideSnapshot.GuideTitle()
+            : LiveBuildPanelText.Title();
+        SetButtonText(_guideButton!, snapshot.GuideButtonText);
+        _refreshButton!.transform.parent.gameObject.SetActive(!snapshot.GuideActive);
+        _includeTinyButton!.gameObject.SetActive(!snapshot.GuideActive);
         _corpusTitle!.text = LiveBuildPanelText.CorpusLibrary();
         _navigationLabel!.text = LiveBuildPanelText.BrowseBuilds();
         SetButtonText(_includeTinyButton!, LiveBuildPanelText.IncludeTiny());
         _includeTinyButton!.On = snapshot.IncludeTiny;
-        _hint!.text = LiveBuildPanelText.SelectionHint();
+        _hint!.text = snapshot.GuideActive
+            ? ArchetypeGuideSnapshot.Legend
+            : LiveBuildPanelText.SelectionHint();
         SetButtonText(_refreshButton!, snapshot.FinalBuildRefreshButtonText);
         _refreshButton!.interactable = snapshot.FinalBuildRefreshButtonEnabled;
         _supporters!.Bind(snapshot.Supporters);
