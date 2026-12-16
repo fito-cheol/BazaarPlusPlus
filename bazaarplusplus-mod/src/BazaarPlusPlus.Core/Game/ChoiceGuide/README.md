@@ -16,14 +16,9 @@ Percentages are `estimated_ten_win_rate_percent`: a ten-win corpus rate derived 
 calibrated next-PvP win probabilities. Missing corpus data is exported as `null`
 (unknown), never invented.
 
-Flow: use the settings dock action "Export choice guide (training)". The JSON lands in
-`BazaarPlusPlusV6/ChoiceGuide/` with template IDs and run basics only — no account IDs
-or names.
-
-The export also writes `archetype-guide-*.html` next to the JSON and embeds an
-`archetype_guide` section in the JSON: Season 20 builds grouped by hero ->
-archetype axis (e.g. Mak Relic/Burn/Poison, Weapon/Crit/Flying/Lifesteal;
-The Dragons Slow/Tempo, Burn/Instrument) -> builds, with shared items on each
-axis highlighted and early-pick priority listed. Item tiles are styled names
-only (no external images). Practice/review only; live ranked advice stays
-disabled.
+In game, the guide lives in the Ten-Win Builds panel ("Archetype guide" button).
+The settings-dock export button was removed. `ChoiceGuideExportService` still writes
+the JSON and a self-contained `archetype-guide-*.html` (card art embedded from the
+installer's card catalog); tests use it to regenerate
+`artifacts/archetype-guide/archetype-guide.html` without the game.
+Practice/review only; live ranked advice stays disabled.

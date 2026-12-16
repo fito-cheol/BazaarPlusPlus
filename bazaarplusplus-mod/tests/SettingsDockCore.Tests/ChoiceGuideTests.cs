@@ -6,7 +6,6 @@ using BazaarPlusPlus.Core.Config;
 using BazaarPlusPlus.Core.GameState;
 using BazaarPlusPlus.Game.ChoiceGuide;
 using BazaarPlusPlus.Game.LiveBuildPanel.Recommendations;
-using BazaarPlusPlus.Game.Settings;
 using BazaarPlusPlus.Infrastructure.RemoteEmbeddedCatalog;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -167,51 +166,6 @@ public sealed class ChoiceGuideTests
             if (Directory.Exists(root))
                 Directory.Delete(root, recursive: true);
         }
-    }
-
-    [Fact]
-    public async Task Settings_dock_action_reads_provider_on_click()
-    {
-        var provider = new FakeProvider(Input());
-        var entry = new ChoiceGuideSettingsDockEntry(
-            provider,
-            input => new ChoiceGuideExportResult(
-                "/tmp/choice-guide-20261215-060708.json",
-                ChoiceGuideEvaluator.Evaluate(input)
-            )
-        );
-        var row = entry.Build(Settings());
-
-        Assert.Equal("ChoiceGuideExport", row.Key);
-        Assert.Equal(BppSettingsControlKind.Action, row.ControlKind);
-        Assert.Equal("선택 가이드 내보내기 (연습)", row.ResolveLabel("ko"));
-        Assert.True(row.IsActive());
-        Assert.Equal(0, provider.Calls);
-
-        row.Activate!();
-        Assert.Equal(1, provider.Calls);
-        for (var attempt = 0; attempt < 100; attempt++)
-        {
-            if (row.ResolveLabel("ko").Contains("choice-guide-20261215-060708.json"))
-                break;
-            await Task.Delay(10);
-        }
-        Assert.Contains("choice-guide-20261215-060708.json", row.ResolveLabel("ko"));
-    }
-
-    [Fact]
-    public void Settings_dock_action_without_active_run_fails_without_export()
-    {
-        var provider = new FakeProvider(null);
-        var entry = new ChoiceGuideSettingsDockEntry(
-            provider,
-            _ => throw new InvalidOperationException("must not run")
-        );
-        var row = entry.Build(Settings());
-        Assert.True(row.IsActive());
-        row.Activate!();
-        Assert.Equal(1, provider.Calls);
-        Assert.Contains("실패", row.ResolveLabel("ko"));
     }
 
     [Fact]
