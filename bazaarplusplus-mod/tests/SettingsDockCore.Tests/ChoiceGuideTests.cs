@@ -117,7 +117,8 @@ public sealed class ChoiceGuideTests
         {
             var service = new ChoiceGuideExportService(
                 root,
-                () => new DateTimeOffset(2026, 12, 15, 6, 7, 8, TimeSpan.Zero)
+                () => new DateTimeOffset(2026, 12, 15, 6, 7, 8, TimeSpan.Zero),
+                () => _ => null
             );
             var exported = service.Export(Input());
 
@@ -152,8 +153,8 @@ public sealed class ChoiceGuideTests
             string html;
             using (var reader = new StreamReader(File.OpenRead(exported.HtmlPath!)))
                 html = reader.ReadToEnd();
-            Assert.Contains("Relic axis", html);
-            Assert.Contains("Weapon axis", html);
+            Assert.Contains("Relic · Weapon/Slow axis", html);
+            Assert.Contains("Weapon · Crit axis", html);
             Assert.Contains("item shared", html);
             Assert.Contains("Blank Slate", html);
             Assert.Contains("Scalpel", html);
@@ -248,35 +249,98 @@ public sealed class ChoiceGuideTests
     }
 
     [Fact]
-    public void Archetype_catalog_groups_by_hero_axis_and_shared_items()
+    public void Archetype_catalog_groups_by_major_axes_once_per_build()
     {
-        var makRelic = ArchetypeGuideCatalog
-            .AxesFor(CardHero.Mak)
-            .Single(a => a.Archetype == "Relic");
-        Assert.Contains(makRelic.Builds, b => b.Name == "Eternal Torch");
-        Assert.Contains(makRelic.Builds, b => b.Name == "Life Conduit");
-        Assert.Contains("Blank Slate", makRelic.SharedItems);
-        Assert.Contains("Thurible", makRelic.EarlyPickPriority);
+        Assert.Equal(
+            new[] { "Relic · Burn/Poison", "Relic · Weapon/Slow", "Weapon · Crit" },
+            ArchetypeGuideCatalog.AxesFor(CardHero.Mak).Select(a => a.Archetype)
+        );
+        Assert.Equal(
+            new[] { "Slow · Tempo", "Burn · Instrument/Tempo" },
+            ArchetypeGuideCatalog.AxesFor(CardHero.TheDragons).Select(a => a.Archetype)
+        );
+        foreach (var hero in new[] { CardHero.Mak, CardHero.TheDragons })
+        {
+            var placed = ArchetypeGuideCatalog.AxesFor(hero).SelectMany(a => a.Builds).ToArray();
+            var all = ArchetypeGuideCatalog.Builds.Where(b => b.Hero == hero).ToArray();
+            Assert.Equal(all.Length, placed.Length);
+            Assert.Equal(all.Length, placed.Distinct().Count());
+        }
 
-        var makWeapon = ArchetypeGuideCatalog
-            .AxesFor(CardHero.Mak)
-            .Single(a => a.Archetype == "Weapon");
-        Assert.Contains("Scalpel", makWeapon.SharedItems);
-        Assert.Contains("Basilisk Fang", makWeapon.SharedItems);
+        var axes = ArchetypeGuideCatalog.AxesFor(CardHero.Mak).ToDictionary(a => a.Archetype);
+        Assert.Equal(
+            new[] { "Eternal Torch", "Life Conduit", "Soul Ring", "Blank Slate", "Sunlight Spear" },
+            axes["Relic · Burn/Poison"].Builds.Select(b => b.Name)
+        );
+        Assert.Equal(
+            new[] { "Magnus' Femur", "Spiked Censer" },
+            axes["Relic · Weapon/Slow"].Builds.Select(b => b.Name)
+        );
+        Assert.Equal(
+            new[] { "Wind Dragon", "Runic Double Bow", "Magic Carpet" },
+            axes["Weapon · Crit"].Builds.Select(b => b.Name)
+        );
+        Assert.Contains("Blank Slate", axes["Relic · Burn/Poison"].SharedItems);
+        Assert.Contains("Scalpel", axes["Weapon · Crit"].SharedItems);
 
-        var dragonsSlow = ArchetypeGuideCatalog
+        var dragons = ArchetypeGuideCatalog
             .AxesFor(CardHero.TheDragons)
-            .Single(a => a.Archetype == "Slow");
-        Assert.Contains("Tuba", dragonsSlow.SharedItems);
-        Assert.Contains("Cobweb Chibi", dragonsSlow.SharedItems);
-        Assert.Contains("Tuba", ArchetypeGuideCatalog.HeroSharedItems(CardHero.TheDragons));
+            .ToDictionary(a => a.Archetype);
+        Assert.Equal(
+            new[] { "Bass", "Flame Skirt" },
+            dragons["Slow · Tempo"].Builds.Select(b => b.Name)
+        );
+        Assert.Equal(
+            new[] { "Pipe Organ" },
+            dragons["Burn · Instrument/Tempo"].Builds.Select(b => b.Name)
+        );
+        Assert.Contains("Tuba", dragons["Slow · Tempo"].SharedItems);
+    }
 
-        var html = ArchetypeGuideCatalog.BuildHtml();
-        Assert.Contains("Mak", html);
-        Assert.Contains("The Dragons", html);
-        Assert.Contains("Crit axis", html);
-        Assert.Contains("Tempo axis", html);
-        Assert.Contains("item shared", html);
+    [Fact]
+    public void Archetype_html_embeds_art_and_reports_missing()
+    {
+        var html = ArchetypeGuideCatalog.BuildHtml(
+            name => name == "Tuba" ? null : "data:image/webp;base64,QUJD",
+            out var missing
+        );
+        Assert.Equal(new[] { "Tuba" }, missing);
+        Assert.Contains("<img src=\"data:image/webp;base64,QUJD\" alt=\"Eternal Torch\">", html);
+        Assert.Contains("<div class=\"name\">Eternal Torch</div>", html);
+        Assert.Contains("<div class=\"noart\">Tuba</div>", html);
+        Assert.Contains("No card art found for: Tuba", html);
+        Assert.Contains("item core shared", html);
+        Assert.Contains("Weapon · Crit axis", html);
+        Assert.Contains("chip arch", html);
+        Assert.Contains("10-win", html);
+        Assert.DoesNotContain("https://", html);
+    }
+
+    // Tool: BPP_WRITE_ARCHETYPE_GUIDE=<path.html> writes the guide with the installer catalog's
+    // art (no game needed) and prints the items without art. No-op when the variable is unset.
+    [Fact]
+    public void Write_archetype_guide_html_from_installer_catalog_when_requested()
+    {
+        var target = Environment.GetEnvironmentVariable("BPP_WRITE_ARCHETYPE_GUIDE");
+        if (string.IsNullOrWhiteSpace(target))
+            return;
+        var art = CardCatalogArt.TryLoad();
+        Assert.NotNull(art);
+        var html = ArchetypeGuideCatalog.BuildHtml(art!.DataUri, out var missing);
+        File.WriteAllText(target, html);
+        File.WriteAllText(target + ".missing.txt", string.Join(Environment.NewLine, missing));
+    }
+
+    [Fact]
+    public void Card_catalog_index_maps_names_to_webp_files()
+    {
+        var art = CardCatalogArt.FromIndexJson(
+            "C:/nowhere",
+            "{\"names\":{\"u1\":\"Tuba\",\"u2\":\"Bass\"},\"cards\":{\"u1\":\"a.webp\"}}"
+        );
+        Assert.Equal("a.webp", art.FileFor("tuba"));
+        Assert.Null(art.FileFor("Bass"));
+        Assert.Null(art.DataUri("Tuba"));
     }
 
     private static ChoiceGuideInput Input() =>

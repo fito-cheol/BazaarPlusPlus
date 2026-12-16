@@ -1,5 +1,4 @@
 #nullable enable
-using System.Net;
 using System.Text;
 using BazaarPlusPlus.Core.Cards;
 
@@ -225,24 +224,52 @@ public static class ArchetypeGuideCatalog
         string[] arch
     ) => new(hero, name, avg, rate, runs, core, flex, arch);
 
+    /// <summary>
+    /// Major axes per hero, in display order. Each build sits on exactly one axis: rules are
+    /// tried by ascending Priority and the first match wins; Priority 9 is the hero's fallback.
+    /// </summary>
+    public static IReadOnlyList<(
+        CardHero Hero,
+        string Axis,
+        int Priority,
+        Func<ArchetypeBuild, bool> Matches
+    )> MajorAxes { get; } =
+        new (CardHero, string, int, Func<ArchetypeBuild, bool>)[]
+        {
+            (CardHero.Mak, "Relic · Burn/Poison", 9, _ => true),
+            (CardHero.Mak, "Relic · Weapon/Slow", 2, b => Has(b, "Weapon") || Has(b, "Slow")),
+            (CardHero.Mak, "Weapon · Crit", 1, b => Has(b, "Crit")),
+            (CardHero.TheDragons, "Slow · Tempo", 1, b => Has(b, "Slow")),
+            (CardHero.TheDragons, "Burn · Instrument/Tempo", 9, _ => true),
+        };
+
+    private static bool Has(ArchetypeBuild build, string tag) => build.Archetypes.Contains(tag);
+
+    /// <summary>The single major axis a build belongs to.</summary>
+    public static string AxisOf(ArchetypeBuild build) =>
+        MajorAxes
+            .Where(a => a.Hero == build.Hero)
+            .OrderBy(a => a.Priority)
+            .Where(a => a.Matches(build))
+            .Select(a => a.Axis)
+            .FirstOrDefault()
+        ?? string.Join("/", build.Archetypes);
+
     public static IReadOnlyList<ArchetypeAxis> AxesFor(CardHero hero) =>
-        Builds
-            .Where(b => b.Hero == hero)
-            .SelectMany(b => b.Archetypes.Select(a => (Archetype: a, Build: b)))
-            .GroupBy(x => x.Archetype)
-            .Select(g =>
+        MajorAxes
+            .Where(a => a.Hero == hero)
+            .Select(a =>
             {
-                var builds = g.Select(x => x.Build).Distinct().ToArray();
+                var builds = Builds.Where(b => b.Hero == hero && AxisOf(b) == a.Axis).ToArray();
                 return new ArchetypeAxis(
                     hero,
-                    g.Key,
+                    a.Axis,
                     builds,
                     SharedItems(builds),
                     EarlyPickPriority(builds)
                 );
             })
-            .OrderByDescending(a => a.Builds.Count)
-            .ThenBy(a => a.Archetype, StringComparer.Ordinal)
+            .Where(a => a.Builds.Count > 0)
             .ToArray();
 
     public static IReadOnlyList<string> HeroSharedItems(CardHero hero) =>
@@ -267,35 +294,64 @@ public static class ArchetypeGuideCatalog
             .ThenBy(item => item, StringComparer.Ordinal)
             .ToArray();
 
-    public static string BuildHtml()
+    public static string BuildHtml() => BuildHtml(_ => null, out _);
+
+    /// <summary>
+    /// Single-file HTML guide. <paramref name="artDataUri"/> maps an item name to an embedded
+    /// image (data URI) or null; items without art fall back to a name tile and are listed in
+    /// <paramref name="missingArt"/>. No image is ever invented.
+    /// </summary>
+    public static string BuildHtml(
+        Func<string, string?> artDataUri,
+        out IReadOnlyList<string> missingArt
+    )
     {
+        if (artDataUri == null)
+            throw new ArgumentNullException(nameof(artDataUri));
+        var missing = new List<string>();
+        var cache = new Dictionary<string, string?>(StringComparer.Ordinal);
+        string? Art(string item)
+        {
+            if (!cache.TryGetValue(item, out var uri))
+            {
+                uri = artDataUri(item);
+                cache[item] = uri;
+                if (uri == null)
+                    missing.Add(item);
+            }
+            return uri;
+        }
+
         var sb = new StringBuilder();
         sb.AppendLine("<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\">");
         sb.AppendLine("<title>Archetype Guide (practice)</title><style>");
         sb.AppendLine(
-            "body{font-family:sans-serif;background:#181424;color:#eee;margin:24px}"
-                + ".axis{margin:18px 0}.builds{display:flex;flex-wrap:wrap;gap:12px}"
-                + ".build{background:#2a243e;border:1px solid #6e5fa0;border-radius:12px;padding:12px;min-width:260px}"
-                + ".items{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}"
-                + ".item{background:#3a3258;border-radius:8px;padding:8px 10px;font-size:13px}"
-                + ".item.shared{outline:3px solid #ffc83c;font-weight:700}"
-                + ".item.core{background:#54457f}.meta{color:#c9c9dc;font-size:13px}"
-                + ".tag{display:inline-block;border:1px solid #ffc83c;color:#ffc83c;border-radius:999px;padding:1px 8px;margin:2px;font-size:12px}"
+            "body{font-family:sans-serif;background:#120f1c;color:#eee;margin:24px}"
+                + "h2{border-bottom:1px solid #4a3f6e;padding-bottom:4px}"
+                + ".axis{margin:22px 0;background:#1b1629;border:1px solid #3a3058;border-radius:14px;padding:14px}"
+                + ".builds{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:14px}"
+                + ".build{background:#241e36;border:1px solid #6e5fa0;border-radius:12px;padding:12px}"
+                + ".items{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}"
+                + ".item{width:84px;text-align:center;font-size:12px;position:relative}"
+                + ".item img{width:84px;height:84px;object-fit:cover;border-radius:10px;border:3px solid #3a3258;display:block;background:#0c0a14}"
+                + ".item .name{margin-top:4px;line-height:1.2}"
+                + ".item .noart{width:84px;height:84px;border-radius:10px;border:3px solid #3a3258;display:flex;align-items:center;justify-content:center;background:#3a3258;padding:4px;box-sizing:border-box}"
+                + ".item.shared img,.item.shared .noart{border-color:#ffc83c;box-shadow:0 0 8px #ffc83c88}"
+                + ".item.core .name{font-weight:700;color:#fff}.item.core::after{content:'CORE';position:absolute;top:4px;left:4px;background:#7a5cff;color:#fff;font-size:9px;font-weight:700;padding:1px 4px;border-radius:4px}"
+                + ".meta{color:#c9c9dc;font-size:13px}"
+                + ".chip{display:inline-block;border:1px solid #ffc83c;color:#ffc83c;border-radius:999px;padding:1px 8px;margin:2px;font-size:12px}"
+                + ".chip.arch{border-color:#8fb3ff;color:#8fb3ff}"
+                + ".stats{display:flex;gap:12px;margin:6px 0}.stats b{color:#ffc83c}"
         );
         sb.AppendLine("</style></head><body>");
         sb.AppendLine("<h1>Season 20 Archetype Guide</h1>");
         sb.AppendLine(
             "<p class=\"meta\">Practice/review only. Live ranked advice disabled. "
-                + "Gold outline = shared item on this archetype axis.</p>"
+                + "Gold frame = shared item on this axis · CORE = build core item.</p>"
         );
         foreach (var hero in new[] { CardHero.Mak, CardHero.TheDragons })
         {
             sb.AppendLine("<h2>" + Esc(HeroLabel(hero)) + "</h2>");
-            sb.AppendLine(
-                "<p class=\"meta\">Hero shared items: "
-                    + string.Join(", ", HeroSharedItems(hero).Select(Esc))
-                    + "</p>"
-            );
             foreach (var axis in AxesFor(hero))
             {
                 sb.AppendLine("<section class=\"axis\">");
@@ -305,7 +361,7 @@ public static class ArchetypeGuideCatalog
                         + string.Join(
                             "",
                             axis.EarlyPickPriority.Select(i =>
-                                $"<span class=\"tag\">{Esc(i)}</span>"
+                                $"<span class=\"chip\">{Esc(i)}</span>"
                             )
                         )
                         + "</p>"
@@ -318,30 +374,58 @@ public static class ArchetypeGuideCatalog
                     sb.AppendLine("<strong>" + Esc(build.Name) + "</strong>");
                     sb.AppendLine(
                         FormattableString.Invariant(
-                            $"<div class=\"meta\">{build.AvgWins:0.00} avg wins · {build.TenWinRatePercent:0}% 10-win · {build.Runs} runs · "
+                            $"<div class=\"stats meta\"><span><b>{build.AvgWins:0.00}</b> avg wins</span><span><b>{build.TenWinRatePercent:0}%</b> 10-win</span><span><b>{build.Runs}</b> runs</span></div>"
                         )
-                            + string.Join("/", build.Archetypes.Select(Esc))
+                    );
+                    sb.AppendLine(
+                        "<div>"
+                            + string.Join(
+                                "",
+                                build.Archetypes.Select(a =>
+                                    $"<span class=\"chip arch\">{Esc(a)}</span>"
+                                )
+                            )
                             + "</div>"
                     );
                     sb.AppendLine("<div class=\"items\">");
                     foreach (var item in build.CoreItems)
-                        sb.AppendLine(Tile(item, core: true, shared.Contains(item)));
-                    foreach (var item in build.FlexItems)
-                        sb.AppendLine(Tile(item, core: false, shared.Contains(item)));
+                        sb.AppendLine(Tile(item, core: true, shared.Contains(item), Art(item)));
+                    foreach (var item in build.FlexItems.Where(i => !build.CoreItems.Contains(i)))
+                        sb.AppendLine(Tile(item, core: false, shared.Contains(item), Art(item)));
                     sb.AppendLine("</div></div>");
                 }
                 sb.AppendLine("</div></section>");
             }
         }
+        if (missing.Count > 0)
+            sb.AppendLine(
+                "<p class=\"meta\">No card art found for: "
+                    + string.Join(", ", missing.Select(Esc))
+                    + "</p>"
+            );
         sb.AppendLine("</body></html>");
+        missingArt = missing.ToArray();
         return sb.ToString();
     }
 
-    private static string Tile(string item, bool core, bool shared) =>
-        $"<span class=\"item{(core ? " core" : "")}{(shared ? " shared" : "")}\">{Esc(item)}</span>";
+    private static string Tile(string item, bool core, bool shared, string? art) =>
+        $"<div class=\"item{(core ? " core" : "")}{(shared ? " shared" : "")}\">"
+        + (
+            art != null
+                ? $"<img src=\"{Esc(art)}\" alt=\"{Esc(item)}\">"
+                : $"<div class=\"noart\">{Esc(item)}</div>"
+        )
+        + $"<div class=\"name\">{Esc(item)}</div></div>";
 
     public static string HeroLabel(CardHero hero) =>
         hero == CardHero.TheDragons ? "The Dragons" : hero.ToString();
 
-    private static string Esc(string value) => WebUtility.HtmlEncode(value);
+    // Escapes only markup characters so names like "Relic · Weapon" stay readable in the file.
+    private static string Esc(string value) =>
+        value
+            .Replace("&", "&amp;")
+            .Replace("<", "&lt;")
+            .Replace(">", "&gt;")
+            .Replace("\"", "&quot;")
+            .Replace("'", "&#39;");
 }

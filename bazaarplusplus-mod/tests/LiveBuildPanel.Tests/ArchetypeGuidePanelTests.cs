@@ -89,7 +89,9 @@ public sealed class ArchetypeGuidePanelTests
     public void BuildRowMapsItemsToTemplatesWithTierMeaning()
     {
         var pages = ArchetypeGuidePages.Build(CardHero.Mak, Resolve);
-        var relic = pages.First(p => p.Hero == CardHero.Mak && p.Archetype == "Relic");
+        var relic = pages.First(p =>
+            p.Hero == CardHero.Mak && p.Archetype == "Relic · Burn/Poison"
+        );
         var torchRow = relic
             .Rows.Skip(1)
             .First(r => r.Title.StartsWith("Eternal Torch", StringComparison.Ordinal));
@@ -100,7 +102,10 @@ public sealed class ArchetypeGuidePanelTests
             "Core item first."
         );
         var shared = new HashSet<string>(relic.SharedItems);
-        Check.That(shared.Contains("Blank Slate"), "Blank Slate is shared on Mak's Relic axis.");
+        Check.That(
+            shared.Contains("Blank Slate"),
+            "Blank Slate is shared on Mak's Relic · Burn/Poison axis."
+        );
         var slate = torchRow.Board.Cards.First(c => c.TemplateId == NameId("Blank Slate"));
         Check.Equal(CardTier.Gold, slate.Tier, "Shared item is drawn gold.");
 
@@ -118,8 +123,10 @@ public sealed class ArchetypeGuidePanelTests
         var pages = ArchetypeGuidePages.Build(CardHero.Mak, Resolve);
         var relicAxis = ArchetypeGuideCatalog
             .AxesFor(CardHero.Mak)
-            .First(a => a.Archetype == "Relic");
-        var first = pages.First(p => p.Hero == CardHero.Mak && p.Archetype == "Relic");
+            .First(a => a.Archetype == "Relic · Burn/Poison");
+        var first = pages.First(p =>
+            p.Hero == CardHero.Mak && p.Archetype == "Relic · Burn/Poison"
+        );
         Check.Equal(
             NameId(relicAxis.EarlyPickPriority[0]),
             first.Rows[0].Board.Cards[0].TemplateId,

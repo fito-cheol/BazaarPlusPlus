@@ -36,8 +36,16 @@ public sealed class ChoiceGuideExportService
     private readonly string _dataRoot;
     private readonly Func<DateTimeOffset> _utcNow;
 
-    public ChoiceGuideExportService(string dataRoot, Func<DateTimeOffset>? utcNow = null)
+    private readonly Func<Func<string, string?>> _artResolver;
+
+    public ChoiceGuideExportService(
+        string dataRoot,
+        Func<DateTimeOffset>? utcNow = null,
+        Func<Func<string, string?>>? artResolver = null
+    )
     {
+        _artResolver =
+            artResolver ?? (() => CardCatalogArt.TryLoad() is { } art ? art.DataUri : (_ => null));
         if (string.IsNullOrWhiteSpace(dataRoot))
             throw new ArgumentException("Data root is required.", nameof(dataRoot));
         _dataRoot = dataRoot;
@@ -78,7 +86,7 @@ public sealed class ChoiceGuideExportService
         );
         File.WriteAllText(
             htmlPath,
-            ArchetypeGuideCatalog.BuildHtml(),
+            ArchetypeGuideCatalog.BuildHtml(_artResolver(), out _),
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
         );
         return new ChoiceGuideExportResult(path, result, htmlPath);
