@@ -3,11 +3,12 @@
     Pull the fork's latest commits and apply them to this PC in one step.
 
 .DESCRIPTION
-    1. Stops if the game or the BazaarPlusPlus installer is running.
+    1. Stops if the game is running (it locks the overlay DLLs). The installer may stay open.
     2. Fast-forwards the current branch from origin (never merges or rebases).
     3. Builds the personal overlay zip and installs it (DLL backup is kept by install-overlay.ps1).
     4. Rebuilds and swaps bppinstaller.exe only when files under bazaarplusplus-installer/
-       changed since the last applied commit (or with -Installer). The official exe is
+       changed since the last applied commit (or with -Installer); a running installer is
+       restarted on the new exe. The official exe is
        kept once as bppinstaller.official.exe.
     5. Records the applied commit in %LOCALAPPDATA%\BazaarPlusPlus\personal-update.json.
 
@@ -32,10 +33,10 @@ $installerExe = Join-Path $bppDir 'bppinstaller.exe'
 
 function Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan }
 
-foreach ($name in @('TheBazaar', 'bppinstaller')) {
-    if (Get-Process -Name $name -ErrorAction SilentlyContinue) {
-        throw "$name is running. Close it (the installer lives in the tray) and run this again."
-    }
+# The game locks the overlay DLLs, so it must be closed. The installer does not need to be:
+# it is stopped only for the exe swap below and started again afterwards.
+if (Get-Process -Name 'TheBazaar' -ErrorAction SilentlyContinue) {
+    throw 'The Bazaar is running. Close the game and run this again.'
 }
 
 $state = if (Test-Path -LiteralPath $statePath) { Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json } else { $null }
@@ -90,7 +91,21 @@ try {
                 Copy-Item -LiteralPath $installerExe -Destination $official
                 Write-Host "    official installer kept at $official"
             }
-            Copy-Item -LiteralPath (Join-Path $repo 'bazaarplusplus-installer\src-tauri\target\release\bppinstaller.exe') -Destination $installerExe -Force
+            # Windows lets a running exe be renamed but not overwritten: move it aside, then copy.
+            Get-ChildItem -Path $bppDir -Filter 'bppinstaller.exe.old-*' -ErrorAction SilentlyContinue |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+            $running = @(Get-Process -Name 'bppinstaller' -ErrorAction SilentlyContinue)
+            if (Test-Path -LiteralPath $installerExe) {
+                Move-Item -LiteralPath $installerExe -Destination "$installerExe.old-$(Get-Date -Format yyyyMMddHHmmss)"
+            }
+            Copy-Item -LiteralPath (Join-Path $repo 'bazaarplusplus-installer\src-tauri\target\release\bppinstaller.exe') -Destination $installerExe
+            if ($running) {
+                Write-Host '    restarting the running installer on the new exe'
+                $running | Stop-Process -Force
+                $running | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
+                Start-Process -FilePath $installerExe
+                Write-Host '    installer started again'
+            }
             $installerBuilt = $true
         } else {
             Write-Host '    installer unchanged since the last update, skipped'

@@ -24,7 +24,7 @@ zip에는 게임 어셈블리나 샘플/런 데이터가 들어가지 않습니�
 ## 0. 최신 포크로 한 번에 업데이트 (권장)
 
 포크에 새 커밋이 올라오거나 공식 BPP가 업데이트된 뒤에는 이 명령 하나만 실행합니다.
-게임과 BazaarPlusPlus 설치기(트레이 아이콘 포함)를 먼저 종료하세요.
+게임만 종료하면 됩니다. 설치기가 켜져 있어도 되고, 설치기를 바꿔야 할 때는 스크립트가 잠시 끄고 다시 켭니다.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\personal\update-from-github.ps1
