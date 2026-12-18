@@ -1,0 +1,211 @@
+#nullable enable
+
+using BazaarGameShared.Domain.Core;
+using BazaarPlusPlus.Game.ChoiceGuide;
+using BazaarPlusPlus.Game.LiveBuildPanel.Recommendations;
+using BazaarPlusPlus.GameInterop.LiveCards;
+using BazaarPlusPlus.Infrastructure;
+using BazaarPlusPlus.Infrastructure.Logging;
+using TheBazaar;
+using UnityEngine;
+
+namespace BazaarPlusPlus.Game.LiveBuildPanel;
+
+// Ten-win fit badge ("42%") above each shop card without opening the panel; the top card gets a
+// gold frame. Fits are recomputed only when the shop, owned items or hero change. Main thread only.
+internal sealed class ShopFitBadges : MonoBehaviour
+{
+    private const float ReadInterval = 0.25f;
+    private static readonly Color Gold = new(1f, 0.78f, 0.2f, 1f);
+    private static readonly Color Plate = new(0f, 0f, 0f, 0.72f);
+
+    private readonly List<Badge> _badges = new();
+    private BuildRecommendationRepository? _recommendations;
+    private string? _key;
+    private float _nextRead;
+    private GUIStyle? _style;
+
+    internal void Initialize(BuildRecommendationRepository recommendations) =>
+        _recommendations = recommendations;
+
+    private void Update()
+    {
+        if (Time.unscaledTime < _nextRead)
+            return;
+        _nextRead = Time.unscaledTime + ReadInterval;
+        try
+        {
+            Read();
+        }
+        catch (Exception error)
+        {
+            _badges.Clear();
+            _key = null;
+            BppLog.WarnEvent(
+                new BppLogEvent(
+                    BppLogFeatureScope.LiveBuildPanel,
+                    "live_build_panel.shop_fit_badges.failed",
+                    storm: []
+                ),
+                error
+            );
+        }
+    }
+
+    private void Read()
+    {
+        var walk = AppState.CurrentState is ChoiceState ? LiveCardSnapshotReader.Walk() : null;
+        if (walk == null || walk.Shop.Count == 0)
+        {
+            _badges.Clear();
+            _key = null;
+            return;
+        }
+        var owned = walk.Board.Concat(walk.Stash).Select(card => card.TemplateId).ToArray();
+        var key = string.Join(
+            "|",
+            walk.Hero?.ToString(),
+            string.Join(",", walk.Shop.Select(card => card.InstanceId)),
+            string.Join(",", owned.OrderBy(id => id))
+        );
+        if (key == _key)
+            return;
+
+        var library = _recommendations?.HeroLibrary(walk.Hero?.ToString());
+        _badges.Clear();
+        if (library == null || library.Count == 0)
+            return; // Corpus still loading: try again on the next read.
+        _key = key;
+
+        var result = TenWinFitAdvisor.Rank(
+            library.Select(build => build.TemplateIdSet).ToArray(),
+            owned,
+            walk.Shop.Select(card => card.TemplateId)
+        );
+        if (result.SampleCount == 0 || result.Fits.Count == 0)
+            return;
+        var percent = result.Fits.ToDictionary(fit => fit.TemplateId, fit => fit.Percent);
+        var top = result.Fits[0];
+        foreach (var card in walk.Shop)
+        {
+            if (card.InstanceId == null || !percent.TryGetValue(card.TemplateId, out var value))
+                continue;
+            if (
+                !TheBazaar.Data.Entities.TryGetValue(new InstanceId(card.InstanceId), out var entity)
+                || TheBazaar.Data.CardAndSkillLookup?.GetCardController(entity) is not { } controller
+            )
+                continue;
+            _badges.Add(
+                new Badge(
+                    controller,
+                    $"{value}%",
+                    card.TemplateId == top.TemplateId && top.MatchCount > 0
+                )
+            );
+        }
+    }
+
+    private void OnGUI()
+    {
+        if (_badges.Count == 0 || Event.current.type != EventType.Repaint)
+            return;
+        var camera = Camera.main;
+        if (camera == null)
+            return;
+        _style ??= new GUIStyle(GUI.skin.label)
+        {
+            alignment = TextAnchor.MiddleCenter,
+            fontStyle = FontStyle.Bold,
+        };
+        _style.fontSize = Mathf.Max(14, Screen.height / 45);
+
+        foreach (var badge in _badges)
+        {
+            if (!badge.TryScreenRect(camera, out var card))
+                continue;
+            if (badge.Top)
+                Frame(card, Mathf.Max(3f, Screen.height / 300f));
+            var size = _style.CalcSize(new GUIContent(badge.Text));
+            var plate = new Rect(
+                card.center.x - size.x / 2f - 8f,
+                card.yMin - size.y - 10f,
+                size.x + 16f,
+                size.y + 4f
+            );
+            Fill(plate, Plate);
+            _style.normal.textColor = badge.Top ? Gold : Color.white;
+            GUI.Label(plate, badge.Text, _style);
+        }
+    }
+
+    private static void Frame(Rect rect, float width)
+    {
+        Fill(new Rect(rect.xMin, rect.yMin, rect.width, width), Gold);
+        Fill(new Rect(rect.xMin, rect.yMax - width, rect.width, width), Gold);
+        Fill(new Rect(rect.xMin, rect.yMin, width, rect.height), Gold);
+        Fill(new Rect(rect.xMax - width, rect.yMin, width, rect.height), Gold);
+    }
+
+    private static void Fill(Rect rect, Color color)
+    {
+        var previous = GUI.color;
+        GUI.color = color;
+        GUI.DrawTexture(rect, Texture2D.whiteTexture);
+        GUI.color = previous;
+    }
+
+    private sealed class Badge(Component controller, string text, bool top)
+    {
+        private Renderer[]? _renderers;
+
+        public string Text { get; } = text;
+        public bool Top { get; } = top;
+
+        // GUI rect (top-left origin) around the card's visible renderers.
+        public bool TryScreenRect(Camera camera, out Rect rect)
+        {
+            rect = default;
+            if (controller == null || !controller.gameObject.activeInHierarchy)
+                return false;
+            _renderers ??= controller.GetComponentsInChildren<Renderer>(true);
+            Bounds? bounds = null;
+            foreach (var renderer in _renderers)
+            {
+                if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy)
+                    continue;
+                if (bounds is { } current)
+                {
+                    current.Encapsulate(renderer.bounds);
+                    bounds = current;
+                }
+                else
+                    bounds = renderer.bounds;
+            }
+            if (bounds is not { } box)
+                return false;
+
+            var min = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
+            var max = new Vector2(float.NegativeInfinity, float.NegativeInfinity);
+            for (var i = 0; i < 8; i++)
+            {
+                var corner =
+                    box.center
+                    + Vector3.Scale(
+                        box.extents,
+                        new Vector3(
+                            (i & 1) == 0 ? -1f : 1f,
+                            (i & 2) == 0 ? -1f : 1f,
+                            (i & 4) == 0 ? -1f : 1f
+                        )
+                    );
+                var point = camera.WorldToScreenPoint(corner);
+                if (point.z <= 0f)
+                    return false;
+                min = Vector2.Min(min, point);
+                max = Vector2.Max(max, point);
+            }
+            rect = Rect.MinMaxRect(min.x, Screen.height - max.y, max.x, Screen.height - min.y);
+            return rect.width > 1f && rect.height > 1f;
+        }
+    }
+}

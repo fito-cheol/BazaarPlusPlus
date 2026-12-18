@@ -42,6 +42,7 @@ internal sealed class LiveBuildPanelMount : IBppMountable
             overlayHost,
             () => services.RunContext.CurrentServerRunId
         );
+        host.AddComponent<ShopFitBadges>().Initialize(_recommendations);
     }
 
     public void Unmount(GameObject host)
@@ -49,5 +50,8 @@ internal sealed class LiveBuildPanelMount : IBppMountable
         var panel = host.GetComponent<LiveBuildPanel>();
         if (panel != null)
             UnityEngine.Object.DestroyImmediate(panel);
+        var badges = host.GetComponent<ShopFitBadges>();
+        if (badges != null)
+            UnityEngine.Object.DestroyImmediate(badges);
     }
 }
