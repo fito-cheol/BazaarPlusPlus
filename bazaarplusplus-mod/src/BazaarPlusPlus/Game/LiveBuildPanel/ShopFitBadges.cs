@@ -6,6 +6,7 @@ using BazaarPlusPlus.Game.LiveBuildPanel.Recommendations;
 using BazaarPlusPlus.GameInterop.LiveCards;
 using BazaarPlusPlus.Infrastructure;
 using BazaarPlusPlus.Infrastructure.Logging;
+using BazaarPlusPlus.Infrastructure.UiTokens;
 using TheBazaar;
 using UnityEngine;
 
@@ -16,8 +17,6 @@ namespace BazaarPlusPlus.Game.LiveBuildPanel;
 internal sealed class ShopFitBadges : MonoBehaviour
 {
     private const float ReadInterval = 0.25f;
-    private static readonly Color Gold = new(1f, 0.78f, 0.2f, 1f);
-    private static readonly Color Plate = new(0f, 0f, 0f, 0.72f);
 
     private readonly List<Badge> _badges = new();
     private BuildRecommendationRepository? _recommendations;
@@ -132,18 +131,18 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 size.x + 16f,
                 size.y + 4f
             );
-            Fill(plate, Plate);
-            _style.normal.textColor = badge.Top ? Gold : Color.white;
+            Fill(plate, InGameTheme.Plate);
+            _style.normal.textColor = badge.Top ? InGameTheme.AccentBright : InGameTheme.Ink;
             GUI.Label(plate, badge.Text, _style);
         }
     }
 
     private static void Frame(Rect rect, float width)
     {
-        Fill(new Rect(rect.xMin, rect.yMin, rect.width, width), Gold);
-        Fill(new Rect(rect.xMin, rect.yMax - width, rect.width, width), Gold);
-        Fill(new Rect(rect.xMin, rect.yMin, width, rect.height), Gold);
-        Fill(new Rect(rect.xMax - width, rect.yMin, width, rect.height), Gold);
+        Fill(new Rect(rect.xMin, rect.yMin, rect.width, width), InGameTheme.AccentBright);
+        Fill(new Rect(rect.xMin, rect.yMax - width, rect.width, width), InGameTheme.AccentBright);
+        Fill(new Rect(rect.xMin, rect.yMin, width, rect.height), InGameTheme.AccentBright);
+        Fill(new Rect(rect.xMax - width, rect.yMin, width, rect.height), InGameTheme.AccentBright);
     }
 
     private static void Fill(Rect rect, Color color)
