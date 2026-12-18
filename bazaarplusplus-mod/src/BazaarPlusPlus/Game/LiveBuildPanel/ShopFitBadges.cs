@@ -140,7 +140,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
             var size = _style.CalcSize(new GUIContent(badge.Text));
             var plate = new Rect(
                 card.center.x - size.x / 2f - 8f,
-                card.yMin - size.y - 10f,
+                card.yMin + 6f,
                 size.x + 16f,
                 size.y + 4f
             );
@@ -203,7 +203,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
 
     private sealed class Badge(Component controller, string text, bool top)
     {
-        private Renderer[]? _renderers;
+        private Collider? _collider;
 
         public string Text { get; } = text;
         public bool Top { get; } = top;
@@ -214,20 +214,12 @@ internal sealed class ShopFitBadges : MonoBehaviour
             rect = default;
             if (controller == null || !controller.gameObject.activeInHierarchy)
                 return false;
-            _renderers ??= controller.GetComponentsInChildren<Renderer>(true);
-            Bounds? bounds = null;
-            foreach (var renderer in _renderers)
-            {
-                if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy)
-                    continue;
-                if (bounds is { } current)
-                {
-                    current.Encapsulate(renderer.bounds);
-                    bounds = current;
-                }
-                else
-                    bounds = renderer.bounds;
-            }
+            // The card's own hit box only: child renderers include effects, tooltips and the
+            // board, whose bounds cover most of the screen.
+            _collider ??=
+                controller.GetComponent<Collider>()
+                ?? controller.GetComponentInChildren<BoxCollider>(true);
+            Bounds? bounds = _collider != null && _collider.enabled ? _collider.bounds : null;
             if (bounds is not { } box)
                 return false;
 
@@ -252,7 +244,11 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 max = Vector2.Max(max, point);
             }
             rect = Rect.MinMaxRect(min.x, Screen.height - max.y, max.x, Screen.height - min.y);
-            return rect.width > 1f && rect.height > 1f;
+            // A shop card is far smaller than the screen; anything bigger is a wrong bounds.
+            return rect.width > 1f
+                && rect.height > 1f
+                && rect.width < Screen.width * 0.3f
+                && rect.height < Screen.height * 0.6f;
         }
     }
 }
