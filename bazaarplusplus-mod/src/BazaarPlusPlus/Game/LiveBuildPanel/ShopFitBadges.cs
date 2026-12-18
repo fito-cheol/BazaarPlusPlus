@@ -23,7 +23,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
     private string? _key;
     private float _nextRead;
     private GUIStyle? _style;
-    private readonly HashSet<string> _diagnosed = new();
+    private string? _lastDiagnosis;
 
     internal void Initialize(BuildRecommendationRepository recommendations) =>
         _recommendations = recommendations;
@@ -58,7 +58,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
         var walk = LiveCardSnapshotReader.Walk();
         if (walk == null || walk.Shop.Count == 0)
         {
-            Diagnose(walk == null ? "no_run" : "no_shop_items");
+            Diagnose(walk == null ? "no_run" : "no_shop_items", walk?.Hero?.ToString());
             _badges.Clear();
             _key = null;
             return;
@@ -98,12 +98,11 @@ internal sealed class ShopFitBadges : MonoBehaviour
         {
             if (card.InstanceId == null || !percent.TryGetValue(card.TemplateId, out var value))
                 continue;
-            if (
-                !TheBazaar.Data.Entities.TryGetValue(new InstanceId(card.InstanceId), out var entity)
-                || TheBazaar.Data.CardAndSkillLookup?.GetCardController(entity) is not { } controller
-            )
+            if (FindController(card.InstanceId) is not { } controller)
             {
-                Diagnose("controller_missing");
+                // Shop cards are dealt in after the selection is set: retry on the next read.
+                _key = null;
+                Diagnose("controller_missing", walk.Hero?.ToString(), key);
                 continue;
             }
             _badges.Add(
@@ -130,14 +129,12 @@ internal sealed class ShopFitBadges : MonoBehaviour
         };
         _style.fontSize = Mathf.Max(14, Screen.height / 45);
 
+        var shown = 0;
         foreach (var badge in _badges)
         {
             if (!badge.TryScreenRect(camera, out var card))
-            {
-                Diagnose("offscreen");
                 continue;
-            }
-            Diagnose("shown");
+            shown++;
             if (badge.Top)
                 Frame(card, Mathf.Max(3f, Screen.height / 300f));
             var size = _style.CalcSize(new GUIContent(badge.Text));
@@ -151,13 +148,32 @@ internal sealed class ShopFitBadges : MonoBehaviour
             _style.normal.textColor = badge.Top ? InGameTheme.AccentBright : InGameTheme.Ink;
             GUI.Label(plate, badge.Text, _style);
         }
+        Diagnose(shown > 0 ? "shown" : "offscreen");
     }
 
-    // One Info line per reason code so a silent empty result is visible in LogOutput.log.
-    private void Diagnose(string reason, string? hero = null)
+    private static Component? FindController(string instanceId)
     {
-        if (!_diagnosed.Add(reason))
+        var lookup = TheBazaar.Data.CardAndSkillLookup;
+        if (lookup == null)
+            return null;
+        if (
+            TheBazaar.Data.Entities.TryGetValue(new InstanceId(instanceId), out var entity)
+            && lookup.GetCardController(entity) is { } direct
+        )
+            return direct;
+        foreach (var entry in lookup.CardControllerDictionary)
+            if (entry.Key?.InstanceId.Value == instanceId && entry.Value != null)
+                return entry.Value;
+        return null;
+    }
+
+    // One Info line whenever the reason or the shop changes, so a silent empty result is visible.
+    private void Diagnose(string reason, string? hero = null, string? shop = null)
+    {
+        var state = reason + "|" + (shop ?? _key);
+        if (state == _lastDiagnosis)
             return;
+        _lastDiagnosis = state;
         BppLog.InfoEvent(
             new BppLogEvent(
                 BppLogFeatureScope.LiveBuildPanel,
