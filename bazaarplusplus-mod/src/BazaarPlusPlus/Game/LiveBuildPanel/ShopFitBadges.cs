@@ -23,6 +23,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
     private string? _key;
     private float _nextRead;
     private GUIStyle? _style;
+    private readonly HashSet<string> _diagnosed = new();
 
     internal void Initialize(BuildRecommendationRepository recommendations) =>
         _recommendations = recommendations;
@@ -53,9 +54,11 @@ internal sealed class ShopFitBadges : MonoBehaviour
 
     private void Read()
     {
-        var walk = AppState.CurrentState is ChoiceState ? LiveCardSnapshotReader.Walk() : null;
+        // Any selection state with item cards: the merchant shop is not always a ChoiceState.
+        var walk = LiveCardSnapshotReader.Walk();
         if (walk == null || walk.Shop.Count == 0)
         {
+            Diagnose(walk == null ? "no_run" : "no_shop_items");
             _badges.Clear();
             _key = null;
             return;
@@ -73,7 +76,10 @@ internal sealed class ShopFitBadges : MonoBehaviour
         var library = _recommendations?.HeroLibrary(walk.Hero?.ToString());
         _badges.Clear();
         if (library == null || library.Count == 0)
-            return; // Corpus still loading: try again on the next read.
+        {
+            Diagnose(library == null ? "corpus_loading" : "hero_library_empty", walk.Hero?.ToString());
+            return; // Try again on the next read.
+        }
         _key = key;
 
         var result = TenWinFitAdvisor.Rank(
@@ -82,7 +88,10 @@ internal sealed class ShopFitBadges : MonoBehaviour
             walk.Shop.Select(card => card.TemplateId)
         );
         if (result.SampleCount == 0 || result.Fits.Count == 0)
+        {
+            Diagnose("empty_sample", walk.Hero?.ToString());
             return;
+        }
         var percent = result.Fits.ToDictionary(fit => fit.TemplateId, fit => fit.Percent);
         var top = result.Fits[0];
         foreach (var card in walk.Shop)
@@ -93,7 +102,10 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 !TheBazaar.Data.Entities.TryGetValue(new InstanceId(card.InstanceId), out var entity)
                 || TheBazaar.Data.CardAndSkillLookup?.GetCardController(entity) is not { } controller
             )
+            {
+                Diagnose("controller_missing");
                 continue;
+            }
             _badges.Add(
                 new Badge(
                     controller,
@@ -121,7 +133,11 @@ internal sealed class ShopFitBadges : MonoBehaviour
         foreach (var badge in _badges)
         {
             if (!badge.TryScreenRect(camera, out var card))
+            {
+                Diagnose("offscreen");
                 continue;
+            }
+            Diagnose("shown");
             if (badge.Top)
                 Frame(card, Mathf.Max(3f, Screen.height / 300f));
             var size = _style.CalcSize(new GUIContent(badge.Text));
@@ -135,6 +151,22 @@ internal sealed class ShopFitBadges : MonoBehaviour
             _style.normal.textColor = badge.Top ? InGameTheme.AccentBright : InGameTheme.Ink;
             GUI.Label(plate, badge.Text, _style);
         }
+    }
+
+    // One Info line per reason code so a silent empty result is visible in LogOutput.log.
+    private void Diagnose(string reason, string? hero = null)
+    {
+        if (!_diagnosed.Add(reason))
+            return;
+        BppLog.InfoEvent(
+            new BppLogEvent(
+                BppLogFeatureScope.LiveBuildPanel,
+                "live_build_panel.shop_fit_badges.state"
+            ),
+            ("reason_code", reason),
+            ("hero", hero ?? string.Empty),
+            ("app_state", AppState.CurrentState?.GetType().Name ?? string.Empty)
+        );
     }
 
     private static void Frame(Rect rect, float width)
