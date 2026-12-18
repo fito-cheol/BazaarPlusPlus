@@ -50,7 +50,7 @@ function Resolve-GameRoot {
     }
 
     $candidates = New-Object System.Collections.Generic.List[string]
-    foreach ($drive in @('C', 'D', 'E', 'F')) {
+    foreach ($drive in @('C', 'D', 'E', 'F') | Where-Object { Test-Path -LiteralPath "${_}:\" }) {
         $candidates.Add("${drive}:\Program Files (x86)\Steam\steamapps\common\The Bazaar")
         $candidates.Add("${drive}:\Steam\steamapps\common\The Bazaar")
         $candidates.Add("${drive}:\SteamLibrary\steamapps\common\The Bazaar")
