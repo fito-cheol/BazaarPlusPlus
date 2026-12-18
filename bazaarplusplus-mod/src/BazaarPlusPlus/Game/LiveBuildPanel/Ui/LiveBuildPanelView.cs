@@ -394,6 +394,8 @@ internal sealed class LiveBuildPanelView : IDisposable
             ui.Status.text =
                 ui.Message.Length > 0 ? ui.Message
                 : row.Board.Cards.Count == 0 ? row.EmptyText
+                : row.Board.Id == BppItemBoardId.LiveShop && !snapshot.GuideActive
+                    ? snapshot.ShopFitText
                 : string.Empty;
         }
         if (_portraitHero != snapshot.Hero)

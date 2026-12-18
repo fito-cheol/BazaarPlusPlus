@@ -470,7 +470,7 @@ internal sealed class LiveBuildPanel : MonoBehaviour
     {
         var live = state.BuildSnapshot();
         if (!_guideActive)
-            return ArchetypeGuideSnapshot.WithGuideButton(live);
+            return WithShopFit(ArchetypeGuideSnapshot.WithGuideButton(live));
 
         var liveIds = live
             .Shop.Cards.Concat(live.Board.Cards)
@@ -494,6 +494,54 @@ internal sealed class LiveBuildPanel : MonoBehaviour
             return ArchetypeGuideSnapshot.ApplyLibrary(live, page);
         }
         return ArchetypeGuideSnapshot.Apply(live, _guidePages, _guidePage);
+    }
+
+    // Ten-win fit of each shop item given the current board + stash (statistics, no learning).
+    private LiveBuildPanelSnapshot WithShopFit(LiveBuildPanelSnapshot snapshot)
+    {
+        var library = _recommendations?.HeroLibrary(snapshot.Hero?.ToString());
+        if (library == null || library.Count == 0 || snapshot.Shop.Cards.Count == 0)
+            return snapshot;
+        try
+        {
+            var result = TenWinFitAdvisor.Rank(
+                library.Select(build => build.TemplateIdSet).ToArray(),
+                snapshot.Board.Cards.Concat(snapshot.Stash.Cards).Select(card => card.TemplateId),
+                snapshot.Shop.Cards.Select(card => card.TemplateId)
+            );
+            snapshot.ShopFitText = TenWinFitAdvisor.Describe(result, ItemName);
+        }
+        catch (Exception error)
+        {
+            BppLog.WarnEvent(
+                new BppLogEvent(
+                    BppLogFeatureScope.LiveBuildPanel,
+                    "live_build_panel.shop_fit.failed"
+                ),
+                error
+            );
+        }
+        return snapshot;
+    }
+
+    private static string ItemName(Guid templateId)
+    {
+        try
+        {
+            if (
+                BppStaticDataAccess.GetCardTemplate(
+                    BppStaticDataAccess.TryGetReadyManagerObject(),
+                    templateId
+                ) is
+                { } template
+            )
+                return template.Localization?.Title?.Text ?? template.InternalName ?? "?";
+        }
+        catch
+        {
+            // A missing name only shortens the line.
+        }
+        return "?";
     }
 
     private void RefreshViewAndPreview()

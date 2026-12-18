@@ -64,6 +64,9 @@ public sealed class LiveBuildPanelSnapshot
     public IReadOnlyList<BPPSupporterSample> Supporters { get; init; } =
         Array.Empty<BPPSupporterSample>();
 
+    /// <summary>Shop items ranked by how often ten-win builds like the current board hold them.</summary>
+    public string ShopFitText { get; set; } = string.Empty;
+
     public bool HasActiveRun => Hero != null;
 
     /// <summary>True while the panel shows the static archetype guide instead of live rows.</summary>
