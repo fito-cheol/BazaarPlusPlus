@@ -30,7 +30,7 @@ switch (args.FirstOrDefault())
         Coverage();
         return 0;
     default:
-        Console.Error.WriteLine("사용법: extract | log | diverge [전투 앞글자] | score [dev|test] | coverage");
+        Console.Error.WriteLine("사용법: extract | log | diverge [전투 앞글자] | score [dev|test|extra] | coverage");
         return 2;
 }
 
@@ -49,7 +49,7 @@ void Extract()
     Console.WriteLine($"카드 {Extractor.ExtractCards(data, cardsPath)}장");
     using var cards = JsonDocument.Parse(File.ReadAllBytes(cardsPath));
     using var db = Extractor.OpenReadOnly(Path.Combine(game, "BazaarPlusPlusV6", "bazaarplusplus.db"));
-    foreach (var set in new[] { "dev", "test" })
+    foreach (var set in new[] { "dev", "test", "extra" })
     {
         Directory.CreateDirectory(Path.Combine(local, set));
         foreach (var id in Split(set))
@@ -143,13 +143,24 @@ int Score(string set)
         var (battle, actual) = Load(id);
         var row = Scorer.Predict(battle, actual, cards.RootElement);
         rows.Add(row);
-        var divergence = new Comparer(battle, actual, cards.RootElement).FirstDivergence();
+        Comparer.Divergence? divergence = null;
+        string? compareError = null;
+        try
+        {
+            divergence = new Comparer(battle, actual, cards.RootElement).FirstDivergence();
+        }
+        catch (ArgumentOutOfRangeException e)
+        {
+            // 대조는 참고용이다. 한 전투의 대조가 실패해도 승패 예측 채점은 이어 간다.
+            compareError = $"대조 오류({e.GetType().Name}, {e.TargetSite?.DeclaringType?.Name}.{e.TargetSite?.Name})";
+            Console.Error.WriteLine($"{id[..4]} {e}");
+        }
         Console.WriteLine($"{id[..4]} 실제 {(row.ActualWin ? "승" : "패")} {row.ActualFrames / 20.0:F1}초 | "
             + (row.Computable
                 ? $"예측 {(row.PredictedWin ? "승" : "패")} 승률 {row.WinRate:P0} {row.Frames / 20.0:F1}초({row.Low / 20.0:F1}~{row.High / 20.0:F1}) {(row.Correct ? "일치" : "불일치")}"
                 : "계산 불가")
             + (row.Reasons.Count > 0 ? $" | 막힌 비율 {row.UnsupportedRate:P0}: {string.Join(", ", row.Reasons)}" : "")
-            + " | 기록 대조: " + (divergence == null ? "끝까지 일치" : $"{divergence.Frame}프레임에서 어긋남"));
+            + " | 기록 대조: " + (compareError ?? (divergence == null ? "끝까지 일치" : $"{divergence.Frame}프레임에서 어긋남")));
         foreach (var line in divergence?.Differences.Take(5).Concat(divergence.Trace.Where(t => t.StartsWith($"@{divergence.Frame} ")).Take(8)) ?? [])
             Console.WriteLine("       " + line);
     }
@@ -189,7 +200,7 @@ void Diverge(string? only)
 
 (BattleData, ActualBattle) Load(string id)
 {
-    var set = Split("test").Contains(id) ? "test" : "dev";
+    var set = new[] { "test", "extra" }.FirstOrDefault(x => Split(x).Contains(id)) ?? "dev";
     return (
         JsonSerializer.Deserialize<BattleData>(File.ReadAllText(Path.Combine(local, set, id + ".battle.json")))!,
         JsonSerializer.Deserialize<ActualBattle>(File.ReadAllText(Path.Combine(local, set, id + ".actual.json")))!);
@@ -197,7 +208,7 @@ void Diverge(string? only)
 
 List<string> Split(string set)
 {
-    using var split = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "split.json")));
+    using var split = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, set == "extra" ? "extra.json" : "split.json")));
     return split.RootElement.GetProperty(set).EnumerateArray().Select(e => e.GetString()!).ToList();
 }
 

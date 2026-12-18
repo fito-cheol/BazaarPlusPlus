@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 190" width="920" height="190" font-family="Malgun Gothic, sans-serif" font-size="16" fill="#191919"><rect width="920" height="190" fill="#ffffff"/>
+<text x="24" y="36" font-size="19" font-weight="bold">추가 검증 28건: 계산되면 20건 중 18건을 맞히지만, 8건은 계산하지 못한다</text>
+<text x="24" y="78">일치 18건</text>
+<rect x="25" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="56" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="87" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="118" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="149" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="180" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="211" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="242" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="273" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="304" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="335" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="366" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="397" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="428" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="459" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="490" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="521" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<rect x="552" y="94" width="25" height="32" rx="4" fill="#257de0"/>
+<text x="582" y="152">불일치 2건</text>
+<rect x="583" y="94" width="25" height="32" rx="4" fill="#191919"/>
+<rect x="614" y="94" width="25" height="32" rx="4" fill="#191919"/>
+<text x="644" y="78">계산 불가 8건</text>
+<rect x="645" y="94" width="25" height="32" rx="4" fill="#ffffff" stroke="#666666" stroke-width="2" stroke-dasharray="4 3"/>
+<rect x="676" y="94" width="25" height="32" rx="4" fill="#ffffff" stroke="#666666" stroke-width="2" stroke-dasharray="4 3"/>
+<rect x="707" y="94" width="25" height="32" rx="4" fill="#ffffff" stroke="#666666" stroke-width="2" stroke-dasharray="4 3"/>
+<rect x="738" y="94" width="25" height="32" rx="4" fill="#ffffff" stroke="#666666" stroke-width="2" stroke-dasharray="4 3"/>
+<rect x="769" y="94" width="25" height="32" rx="4" fill="#ffffff" stroke="#666666" stroke-width="2" stroke-dasharray="4 3"/>
+<rect x="800" y="94" width="25" height="32" rx="4" fill="#ffffff" stroke="#666666" stroke-width="2" stroke-dasharray="4 3"/>
+<rect x="831" y="94" width="25" height="32" rx="4" fill="#ffffff" stroke="#666666" stroke-width="2" stroke-dasharray="4 3"/>
+<rect x="862" y="94" width="25" height="32" rx="4" fill="#ffffff" stroke="#666666" stroke-width="2" stroke-dasharray="4 3"/>
+<text x="24" y="178" fill="#666666">한 칸 = 전투 1건</text></svg>

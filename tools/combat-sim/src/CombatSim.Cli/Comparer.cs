@@ -99,6 +99,9 @@ public sealed class Comparer(BattleData battle, ActualBattle actual, JsonElement
     /// </summary>
     public string? Enchantment(int frame, Card card, IReadOnlyList<string> names, JsonElement definitions)
     {
+        // 계산이 기록보다 길어지면 빌려 올 값이 없다.
+        if (frame >= actual.Frames.Count)
+            return null;
         var changed = actual.Frames[frame].D.Keys.Where(k => k.StartsWith(card.Id + "."))
             .Select(k => k[(card.Id.Length + 1)..]).ToHashSet();
         var later = actual.Frames.Skip(frame).SelectMany(f => f.E)
