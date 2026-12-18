@@ -1,0 +1,263 @@
+using System.Text.Json;
+using CombatSim.Core;
+using Xunit;
+
+namespace CombatSim.Tests;
+
+/// <summary>게임 데이터 없이 합성 카드로 규칙을 고정한다. 기대값은 재생 기록에서 관찰한 값이다.</summary>
+public class EngineTests
+{
+    private const string Self = """{"$type":"TTargetPlayerRelative","TargetMode":"Self"}""";
+    private const string Foe = """{"$type":"TTargetPlayerRelative","TargetMode":"Opponent"}""";
+    private const string Fired = """{"$type":"TTriggerOnCardFired"}""";
+    private const string FightStarted = """{"$type":"TTriggerOnFightStarted"}""";
+
+    private static string Act(string type, string target) => $$"""{"$type":"{{type}}","Target":{{target}}}""";
+
+    private static string Ability(string trigger, string action, string priority = "Medium", string prerequisites = "null") =>
+        $$"""{"Trigger":{{trigger}},"ActiveIn":"HandOnly","Action":{{action}},"Priority":"{{priority}}","Prerequisites":{{prerequisites}}}""";
+
+    private static string Definition(params string[] abilities)
+    {
+        var ids = string.Join(",", abilities.Select((_, i) => $"\"{i}\""));
+        var body = string.Join(",", abilities.Select((a, i) => $"\"{i}\":{a}"));
+        return "{\"Tiers\":{\"Bronze\":{\"AbilityIds\":[" + ids + "],\"AuraIds\":[],\"Attributes\":{}}},"
+            + "\"Abilities\":{" + body + "},\"Auras\":{}}";
+    }
+
+    private static CardData Card(string id, string template, bool player = true, int socket = 0, params (string, int)[] attrs) =>
+        new()
+        {
+            Id = id, Template = template, Name = template, Type = "Item", IsPlayer = player, Socket = socket,
+            Attrs = attrs.Append(("Multicast", 1)).DistinctBy(a => a.Item1).ToDictionary(a => a.Item1, a => a.Item2),
+        };
+
+    private static (SimulationResult Result, List<(int Frame, string Type)> Trace, List<Dictionary<string, int>> States) Run(
+        Dictionary<string, string> definitions, List<CardData> cards, int seed = 1,
+        Dictionary<string, int>? player = null, Dictionary<string, int>? opponent = null)
+    {
+        using var json = JsonDocument.Parse(
+            "{" + string.Join(",", definitions.Select(d => $"\"{d.Key}\":{d.Value}")) + "}");
+        Dictionary<string, int> Stats(Dictionary<string, int>? extra)
+        {
+            var stats = new Dictionary<string, int>
+            {
+                ["Health"] = 1000, ["HealthMax"] = 1000, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000,
+            };
+            foreach (var (k, v) in extra ?? [])
+                stats[k] = v;
+            return stats;
+        }
+        var trace = new List<(int, string)>();
+        var states = new List<Dictionary<string, int>>();
+        var engine = new Engine(
+            new BattleData { Cards = cards, Player = Stats(player), Opponent = Stats(opponent) }, json.RootElement, seed)
+        {
+            Trace = (frame, _, _, type, _) => trace.Add((frame, type)),
+            FrameEnded = e =>
+            {
+                var state = new Dictionary<string, int>();
+                foreach (var p in new[] { e.Player, e.Opponent })
+                    foreach (var name in new[] { "Health", "Shield", "Burn", "Poison", "Rage", "Enraged" })
+                        state[$"{p.Side}.{name}"] = p.V[Attr.Id(name)];
+                foreach (var c in e.AllCards)
+                    foreach (var name in new[] { "Cooldown", "Haste", "Slow", "Freeze", "Ammo" })
+                        state[$"{c.Id}.{name}"] = c.V[Attr.Id(name)];
+                states.Add(state);
+            },
+        };
+        return (engine.Run(), trace, states);
+    }
+
+    private static readonly string Damage = Act("TActionPlayerDamage", Foe);
+
+    [Fact]
+    public void 아이템은_쿨다운이_끝난_다음_프레임에_효과를_낸다()
+    {
+        var (_, trace, states) = Run(
+            new() { ["t"] = Definition(Ability(Fired, Damage)) },
+            [Card("a", "t", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 10)])]);
+        Assert.Equal([40, 80, 120], trace.Take(3).Select(t => t.Frame));
+        Assert.Equal(1000, states[39]["O.Health"]);
+        Assert.Equal(990, states[40]["O.Health"]);
+    }
+
+    [Theory]
+    [InlineData(0, 0, 0, 50)]
+    [InlineData(1000, 0, 0, 100)]
+    [InlineData(0, 1000, 0, 25)]
+    [InlineData(1000, 1000, 0, 50)]
+    [InlineData(1000, 0, 1000, 0)]
+    [InlineData(50, 0, 0, 50)]
+    [InlineData(0, 50, 0, 50)]
+    [InlineData(0, 0, 50, 0)]
+    public void 가속은_두_배_감속은_절반_빙결은_정지(int haste, int slow, int freeze, double expected) =>
+        Assert.Equal(expected, Engine.Progress(50, haste, slow, freeze));
+
+    [Fact]
+    public void 가속해도_한_번_쓰는_데_1초는_걸린다()
+    {
+        var (_, _, states) = Run(
+            new() { ["t"] = Definition() },
+            [Card("a", "t", attrs: [("CooldownMax", 1850), ("Cooldown", 1850), ("Haste", 5000)])]);
+        Assert.Equal(1758, states[0]["a.Cooldown"]);
+    }
+
+    [Fact]
+    public void 멀티캐스트는_5프레임_간격으로_반복한다()
+    {
+        var (_, trace, _) = Run(
+            new() { ["t"] = Definition(Ability(Fired, Damage)) },
+            [Card("a", "t", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 10), ("Multicast", 3)])]);
+        Assert.Equal([40, 45, 50, 80], trace.Take(4).Select(t => t.Frame));
+    }
+
+    [Fact]
+    public void 탄약이_없으면_쓰지_않는다()
+    {
+        var (_, trace, states) = Run(
+            new() { ["t"] = Definition(Ability(Fired, Damage)) },
+            [Card("a", "t", attrs: [("CooldownMax", 1000), ("Cooldown", 1000), ("DamageAmount", 10), ("AmmoMax", 2), ("Ammo", 2)])]);
+        Assert.Equal(2, trace.Count);
+        Assert.Equal(0, states[100]["a.Ammo"]);
+    }
+
+    [Fact]
+    public void 화상은_10프레임마다_피해를_주고_3퍼센트씩_준다()
+    {
+        var (_, _, states) = Run([], [], opponent: new() { ["Burn"] = 100 });
+        Assert.Equal((900, 97), (states[0]["O.Health"], states[0]["O.Burn"]));
+        Assert.Equal((900, 97), (states[9]["O.Health"], states[9]["O.Burn"]));
+        Assert.Equal((803, 95), (states[10]["O.Health"], states[10]["O.Burn"]));
+    }
+
+    [Fact]
+    public void 화상은_방어막에_절반만_들어가고_1이면_멈춘다()
+    {
+        var (_, _, states) = Run([], [], opponent: new() { ["Burn"] = 7, ["Shield"] = 1000 });
+        Assert.Equal((1000, 997, 6), (states[0]["O.Health"], states[0]["O.Shield"], states[0]["O.Burn"]));
+        (_, _, states) = Run([], [], opponent: new() { ["Burn"] = 1, ["Shield"] = 1000 });
+        Assert.Equal((1000, 1), (states[10]["O.Shield"], states[10]["O.Burn"]));
+    }
+
+    [Fact]
+    public void 독은_20프레임마다_방어막을_무시한다()
+    {
+        var (_, _, states) = Run([], [], opponent: new() { ["Poison"] = 30, ["Shield"] = 500 });
+        Assert.Equal((970, 500, 30), (states[19]["O.Health"], states[19]["O.Shield"], states[19]["O.Poison"]));
+        Assert.Equal(940, states[20]["O.Health"]);
+    }
+
+    [Fact]
+    public void 회복은_화상과_독을_회복량의_5퍼센트만큼_줄인다()
+    {
+        var (_, _, states) = Run(
+            new() { ["t"] = Definition(Ability(FightStarted, Act("TActionPlayerHeal", Self))) },
+            [Card("a", "t", attrs: [("HealAmount", 90)])], player: new() { ["Poison"] = 192 });
+        Assert.Equal(188, states[0]["P.Poison"]);
+    }
+
+    [Fact]
+    public void 치명타는_사용_한_번에_한_번_굴려_모든_효과에_적용한다()
+    {
+        var definitions = new Dictionary<string, string>
+        {
+            ["t"] = Definition(Ability(Fired, Damage), Ability(Fired, Act("TActionPlayerShieldApply", Self))),
+        };
+        var crits = 0;
+        for (var seed = 0; seed < 200; seed++)
+        {
+            var (_, _, states) = Run(
+                definitions,
+                [Card("a", "t", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 10), ("ShieldApplyAmount", 10), ("CritChance", 50)])],
+                seed);
+            Assert.Equal(1000 - states[40]["O.Health"], states[40]["P.Shield"]);
+            crits += states[40]["P.Shield"] == 20 ? 1 : 0;
+        }
+        Assert.InRange(crits, 70, 130);
+    }
+
+    [Fact]
+    public void 감속_이벤트는_대상마다_나고_같은_효과는_5프레임_간격으로_나간다()
+    {
+        const string hand = """{"$type":"TTargetCardSection","TargetSection":"SelfHand"}""";
+        var definitions = new Dictionary<string, string>
+        {
+            ["slow"] = Definition(
+                Ability(FightStarted, Act("TActionCardSlow", """{"$type":"TTargetCardSection","TargetSection":"OpponentHand"}""")),
+                Ability($$"""{"$type":"TTriggerOnCardPerformedSlow","Subject":{{hand}}}""", Act("TActionPlayerShieldApply", Self))),
+            ["dummy"] = Definition(),
+        };
+        var (_, trace, _) = Run(definitions,
+        [
+            Card("a", "slow", attrs: [("SlowAmount", 1000), ("ShieldApplyAmount", 5)]),
+            Card("x", "dummy", false, 0), Card("y", "dummy", false, 1), Card("z", "dummy", false, 2),
+        ]);
+        Assert.Equal([1, 6, 11], trace.Where(t => t.Type == "TActionPlayerShieldApply").Select(t => t.Frame));
+    }
+
+    [Fact]
+    public void 조건은_이벤트가_난_순간에_판정한다()
+    {
+        const string self = """{"$type":"TTargetCardSelf"}""";
+        const string used = """{"$type":"TTriggerOnItemUsed","Subject":{"$type":"TTargetCardSection","TargetSection":"SelfHand"}}""";
+        const string first = """[{"$type":"TPrerequisiteCardCount","Subject":{"$type":"TTargetCardSelf","Conditions":{"$type":"TCardConditionalAttribute","Attribute":"Custom_0","ComparisonOperator":"Equal","ComparisonValue":{"$type":"TFixedValue","Value":0}}},"Comparison":"Equal","Amount":1}]""";
+        var count = $$"""{"$type":"TActionCardModifyAttribute","AttributeType":"Custom_0","Operation":"Add","Value":{"$type":"TFixedValue","Value":1},"Target":{{self}}}""";
+        var (_, trace, _) = Run(
+            new()
+            {
+                ["once"] = Definition(Ability(used, count, "Immediate"), Ability(used, Act("TActionPlayerShieldApply", Self), prerequisites: first)),
+                ["t"] = Definition(Ability(Fired, Damage)),
+            },
+            [
+                Card("a", "once", attrs: [("Custom_0", 0), ("ShieldApplyAmount", 5)]),
+                Card("b", "t", socket: 1, attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 1)]),
+            ]);
+        Assert.Equal([41], trace.Where(t => t.Type == "TActionPlayerShieldApply").Select(t => t.Frame));
+    }
+
+    [Fact]
+    public void 분노는_100에서_5초_동안_유지된다()
+    {
+        var (_, _, states) = Run(
+            new() { ["t"] = Definition(Ability(Fired, Act("TActionPlayerRageApply", Self))) },
+            [Card("a", "t", attrs: [("CooldownMax", 10000), ("Cooldown", 1000), ("RageApplyAmount", 120)])]);
+        var start = states.FindIndex(s => s["P.Enraged"] == 1);
+        Assert.Equal(20, start);
+        Assert.All(states.Skip(start).Take(100), s => Assert.Equal((1, 100), (s["P.Enraged"], s["P.Rage"])));
+        Assert.Equal((0, 0), (states[start + 100]["P.Enraged"], states[start + 100]["P.Rage"]));
+    }
+
+    [Fact]
+    public void 모래폭풍은_30초에_시작해_점점_세진다()
+    {
+        var (result, _, states) = Run([], [], player: new() { ["Health"] = 500, ["HealthMax"] = 500 });
+        Assert.Equal(1000, states[599]["O.Health"]);
+        Assert.Equal(999, states[600]["O.Health"]);
+        Assert.Equal(990, states[640]["O.Health"]);
+        Assert.Equal(987, states[643]["O.Health"]);
+        Assert.Equal(Outcome.OpponentWins, result.Outcome);
+    }
+
+    [Fact]
+    public void 모르는_효과는_추측하지_않고_계산_불가로_끝낸다()
+    {
+        var (result, _, _) = Run(
+            new() { ["t"] = Definition(Ability(FightStarted, Act("TActionCardDisable", """{"$type":"TTargetCardSelf"}"""))) },
+            [Card("a", "t")]);
+        Assert.Equal(Outcome.Unsupported, result.Outcome);
+        Assert.Equal("효과 TActionCardDisable", result.Reason);
+    }
+
+    [Fact]
+    public void 같은_시드는_같은_결과를_낸다()
+    {
+        var definitions = new Dictionary<string, string> { ["t"] = Definition(Ability(Fired, Damage)) };
+        SimulationResult Once() => Run(definitions,
+        [
+            Card("a", "t", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 50), ("CritChance", 50)]),
+            Card("b", "t", false, attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 50), ("CritChance", 50)]),
+        ], 7).Result;
+        Assert.Equal(Once(), Once());
+    }
+}

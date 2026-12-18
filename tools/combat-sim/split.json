@@ -1,0 +1,33 @@
+{
+  "rule": "sha256('combat-sim-v1:'+battle_id), 승패별 앞 30%가 시험용",
+  "dev": [
+    "15b02defb8e448db98b65f5e032b0c67",
+    "1a1436fb3bb14666ab7f8b9c2e49a33e",
+    "1c52dc76803c4b75ac611c9bc9147ec0",
+    "37d085efbf4046c4b376ee8f50c8af35",
+    "3a16815349d04a9b9de2226fac25e22f",
+    "48a7f5d95cf14b8b8a60962f6f84ffa1",
+    "5858fdf9268448bc8e5a41e57567f5fe",
+    "70fc344c7c0746bf83ff7ecf99034c75",
+    "8d4c1511a8ee47a7a58f2fa851c6d90b",
+    "a02ad97712634f21851d2e0ab712a351",
+    "a32c9ca4b9424ecd81ee55c9edde632e",
+    "a7b95343c6ed41119fb3c7c144111c0f",
+    "cca5976345b847ac9d7ffddf516394ac",
+    "d10ea08d2e354fbb9e6148d257a04934",
+    "d55a47a941584fdc92b789adbd95c6ab",
+    "db7a0d0778d24279bfb8a4927b6f73b8",
+    "f3c47741b20b4d3b8e6aaf838093dc4f",
+    "f78821880422475a8dff75f763b1234b"
+  ],
+  "test": [
+    "09a1173cd25743d290df4cb8f9ea3b5e",
+    "2e3b0723ce3649859e82e5bea929006f",
+    "30b9d7bc34844a6486f2e66baa5cbcb4",
+    "9eac9986a5114ecc859c18fa87253a9b",
+    "b7ce7ff7e71541dda208ae17647d7d48",
+    "bb5cb1d690dd42158f52036cb8cd5618",
+    "d91ba7093dea4067bb12ff1f436d474f",
+    "dd521d8a96334a2aa6d9ba5f41ae521b"
+  ]
+}

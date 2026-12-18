@@ -1,0 +1,824 @@
+using System.Text.Json;
+
+namespace CombatSim.Core;
+
+public enum Outcome
+{
+    PlayerWins,
+    OpponentWins,
+    Timeout,
+    Unsupported,
+}
+
+public sealed record SimulationResult(Outcome Outcome, int Frames, string? Reason);
+
+/// <summary>
+/// 50ms 프레임 단위 전투 계산기. 같은 입력과 시드는 항상 같은 결과를 낸다.
+/// 규칙마다 근거는 RESULTS.md 「확인된 규칙」에 있다.
+/// </summary>
+public sealed class Engine
+{
+    public const int FrameMs = 50;
+    private const int MaxFrames = 2400;
+    private const int MulticastGap = 5;
+    private const int AbilityGap = 5;
+    private const int BurnPeriod = 10;
+    private const int SecondPeriod = 20;
+    private const int SandstormStart = 600;
+
+    private readonly JsonElement _cards;
+    private readonly Compiler _compiler;
+    private readonly List<Card> _all = [];
+    private readonly Dictionary<string, Card> _byId = [];
+    private readonly List<Card> _cooldownOrder;
+    private readonly Dictionary<string, List<Ability>> _byKind = [];
+    private readonly List<Aura> _auras = [];
+    private readonly List<PendingEffect> _pending = [];
+    private readonly List<(Card Card, int Frame)> _casts = [];
+    private readonly List<(Card Card, int Frame)> _used = [];
+    private int _sandstormTicks;
+    private int _nextSandstorm = SandstormStart;
+    private int _eventDepth;
+
+    public Player Player { get; } = new() { IsPlayer = true };
+    public Player Opponent { get; } = new() { IsPlayer = false };
+    public Random Random { get; }
+    public int Day { get; }
+    public int Frame { get; private set; } = -1;
+    public bool SandstormActive => Frame >= SandstormStart;
+    public IReplayOracle? Oracle { get; init; }
+
+    /// <summary>실행된 효과를 받아 보는 곳(대조·시험용).</summary>
+    public Action<int, Card, string, string, IReadOnlyList<string>>? Trace { get; init; }
+
+    /// <summary>프레임이 끝날 때마다 불린다(대조용).</summary>
+    public Action<Engine>? FrameEnded { get; init; }
+
+    public IReadOnlyList<Card> AllCards => _all;
+
+    public Engine(BattleData battle, JsonElement cards, int seed)
+    {
+        _cards = cards;
+        Random = new Random(seed);
+        Day = battle.Day;
+        _compiler = new Compiler(this);
+        Player.Foe = Opponent;
+        Opponent.Foe = Player;
+        Player.Hero = battle.PlayerHero;
+        Opponent.Hero = battle.OpponentHero;
+        LoadPlayer(Player, battle.Player);
+        LoadPlayer(Opponent, battle.Opponent);
+        foreach (var data in battle.Cards)
+            LoadCard(data);
+        foreach (var player in new[] { Player, Opponent })
+        {
+            player.Hand.Sort((a, b) => a.Left.CompareTo(b.Left));
+            player.Stash.Sort((a, b) => a.Left.CompareTo(b.Left));
+            player.SocketEffects.Sort((a, b) => a.Left.CompareTo(b.Left));
+        }
+        // 같은 우선순위 안의 카드 순서는 전투마다 고정이지만 기준을 찾지 못했다. 시드마다 섞어 승률에 반영한다.
+        _cooldownOrder = [.. _all.OrderBy(_ => Random.Next())];
+        InferBases();
+    }
+
+    public Card? Find(string id) => _byId.GetValueOrDefault(id);
+
+    // ---- 읽어 들이기 ----
+
+    private static void LoadPlayer(Player player, Dictionary<string, int> attributes)
+    {
+        foreach (var (name, value) in attributes)
+        {
+            var id = Attr.Id(name);
+            player.Set(id, value);
+        }
+        if (player.Base[Attr.FlatDamageReduction] != 0 || player.Base[Attr.PercentDamageReduction] != 0)
+            throw new UnsupportedEffectException("플레이어 피해 감소");
+    }
+
+    private void LoadCard(CardData data)
+    {
+        if (!_cards.TryGetProperty(data.Template, out var definition))
+            throw new UnsupportedEffectException($"카드 정의 없음({data.Type})");
+        var owner = data.IsPlayer ? Player : Opponent;
+        var card = new Card
+        {
+            Data = data,
+            Owner = owner,
+            Width = data.Size switch { "Large" => 3, "Medium" => 2, _ => 1 },
+            BaseTags = [.. data.Tags],
+            HiddenTags = [.. data.HiddenTags],
+            Heroes = [.. data.Heroes],
+            Enchant = data.Enchant,
+        };
+        card.Tags = card.BaseTags;
+        foreach (var (name, value) in data.Attrs)
+            card.Set(Attr.Id(name), value);
+        (data.Type switch
+        {
+            "Skill" => owner.Skills,
+            "SocketEffect" => owner.SocketEffects,
+            _ => card.InStash ? owner.Stash : owner.Hand,
+        }).Add(card);
+        _all.Add(card);
+        _byId[card.Id] = card;
+
+        AddEffects(card, Effects(definition, card));
+    }
+
+    private void AddEffects(Card card, IEnumerable<(string Kind, string Id, JsonElement Effect)> effects)
+    {
+        foreach (var (kind, id, effect) in effects)
+        {
+            var active = effect.GetProperty("ActiveIn").GetString();
+            if (card.InStash ? active == "HandOnly" : active == "StashOnly")
+                continue;
+            if (kind == "Ability")
+                AddAbility(card, id, effect);
+            else
+                AddAura(card, id, effect);
+        }
+        card.CanCrit = card.HiddenTags.Contains("CanCrit") || (card.IsItem && card.Abilities.Any(a => a.CanCrit));
+    }
+
+    /// <summary>카드 등급에서 켜진 효과와 인챈트 효과.</summary>
+    private static IEnumerable<(string Kind, string Id, JsonElement Effect)> Effects(JsonElement definition, Card card)
+    {
+        if (definition.GetProperty("Tiers").TryGetProperty(card.Data.Tier, out var tier))
+            foreach (var (kind, ids, table) in new[] { ("Ability", "AbilityIds", "Abilities"), ("Aura", "AuraIds", "Auras") })
+                foreach (var id in tier.GetProperty(ids).EnumerateArray())
+                    if (definition.GetProperty(table).TryGetProperty(id.GetString()!, out var effect))
+                        yield return (kind, id.GetString()!, effect);
+        if (card.Enchant != null)
+            foreach (var effect in EnchantEffects(Enchantment(definition, card.Enchant)))
+                yield return effect;
+    }
+
+    private static JsonElement Enchantment(JsonElement definition, string name) =>
+        definition.TryGetProperty("Enchantments", out var all) && all.ValueKind == JsonValueKind.Object
+            && all.TryGetProperty(name, out var enchantment)
+            ? enchantment
+            : throw new UnsupportedEffectException($"인챈트 정의 없음({name})");
+
+    public string RollEnchantment(Card card, List<(string Name, double Weight)> pool)
+    {
+        var definitions = _cards.GetProperty(card.Data.Template).GetProperty("Enchantments");
+        if (Oracle?.Enchantment(Frame, card, pool.Select(x => x.Name).ToList(), definitions) is { } known)
+            return known;
+        // 그 카드에 정의가 없는 인챈트는 붙을 수 없다.
+        pool = pool.Where(x => definitions.TryGetProperty(x.Name, out _)).ToList();
+        if (pool.Count == 0)
+            throw new UnsupportedEffectException("붙일 수 있는 인챈트 없음");
+        var roll = Random.NextDouble() * pool.Sum(x => x.Weight);
+        return pool.First(x => (roll -= x.Weight) < 0).Name;
+    }
+
+    /// <summary>전투 중 인챈트. 정의에 있는 속성·효과·숨은 태그를 카드에 더한다.</summary>
+    public void Enchant(Card card, string name)
+    {
+        var enchantment = Enchantment(_cards.GetProperty(card.Data.Template), name);
+        card.Enchant = name;
+        card.HiddenTags.UnionWith(Compiler.Strings(enchantment, "HiddenTags"));
+        card.BaseTags = [.. card.BaseTags, .. Compiler.Strings(enchantment, "Tags")];
+        foreach (var attribute in enchantment.GetProperty("Attributes").EnumerateObject())
+        {
+            var id = Attr.Id(attribute.Name);
+            card.Set(id, card.Base[id] + attribute.Value.GetDouble());
+            Refresh(card, id);
+        }
+        AddEffects(card, EnchantEffects(enchantment));
+        Recompute();
+        Raise(new GameEvent { Kind = "CardEnchanted", Source = card, TargetCards = [card] });
+    }
+
+    private static IEnumerable<(string Kind, string Id, JsonElement Effect)> EnchantEffects(JsonElement enchantment)
+    {
+        foreach (var effect in enchantment.GetProperty("Abilities").EnumerateObject())
+            yield return ("Ability", effect.Name, effect.Value);
+        foreach (var effect in enchantment.GetProperty("Auras").EnumerateObject())
+            yield return ("Aura", effect.Name, effect.Value);
+    }
+
+    private void AddAbility(Card card, string id, JsonElement effect)
+    {
+        if (_compiler.Trigger(effect.GetProperty("Trigger")) is not { } trigger)
+            return;
+        var action = effect.GetProperty("Action");
+        var ability = new Ability
+        {
+            Id = id,
+            Card = card,
+            Priority = effect.GetProperty("Priority").GetString() switch
+            {
+                "Lowest" => 0,
+                "Low" => 1,
+                "High" => 3,
+                "Highest" => 4,
+                "Immediate" => Ability.Immediate,
+                _ => 2,
+            },
+            Kinds = trigger.Kinds,
+            Matches = trigger.Matches,
+            Prerequisite = _compiler.Prerequisites(effect),
+            Execute = new ActionBuilder(this, _compiler).Build(card, id, action),
+            CanCrit = trigger.Kinds.Contains("CardFired") && ActionBuilder.CritActions.Contains(Compiler.Type(action)),
+        };
+        card.Abilities.Add(ability);
+        foreach (var kind in trigger.Kinds)
+            (_byKind.TryGetValue(kind, out var list) ? list : _byKind[kind] = []).Add(ability);
+    }
+
+    private void AddAura(Card card, string id, JsonElement effect)
+    {
+        var action = effect.GetProperty("Action");
+        var type = Compiler.Type(action);
+        var onPlayer = type.StartsWith("TAuraActionPlayer");
+        var aura = new Aura
+        {
+            Id = id,
+            Card = card,
+            Prerequisite = _compiler.Prerequisites(effect),
+            ActionType = type,
+            Attribute = action.TryGetProperty("AttributeType", out var attribute) ? Attr.Id(attribute.GetString()!) : -1,
+            Operation = action.TryGetProperty("Operation", out var operation) ? operation.GetString()! : "Add",
+            Value = action.TryGetProperty("Value", out var value) ? _compiler.Value(value) : null,
+            Cards = onPlayer ? null : _compiler.Cards(action.GetProperty("Target")),
+            Players = onPlayer ? _compiler.Players(action.GetProperty("Target")) : null,
+            Tags = Compiler.Strings(action, "Tags"),
+            TagSource = type.EndsWith("TagsBySource") ? _compiler.Cards(action.GetProperty("Source")) : null,
+        };
+        card.Auras.Add(aura);
+        _auras.Add(aura);
+    }
+
+    // ---- 오라 ----
+
+    private static readonly HashSet<int> Untouched = [Attr.Cooldown, Attr.Haste, Attr.Slow, Attr.Freeze, Attr.Ammo];
+
+    private void CollectModifiers()
+    {
+        foreach (var entity in Entities())
+            entity.NextMods.Clear();
+        foreach (var card in _all)
+            card.Tags = card.BaseTags;
+        foreach (var aura in _auras)
+        {
+            if (!aura.Card.Alive || !aura.Prerequisite(new Context(aura.Card, null)))
+                continue;
+            var context = new Context(aura.Card, null);
+            if (aura.Attribute < 0)
+            {
+                var tags = aura.TagSource == null ? aura.Tags : aura.TagSource(context).SelectMany(x => x.Tags).ToHashSet();
+                foreach (var target in aura.Cards!(context))
+                    target.Tags = aura.ActionType.Contains("AddTags")
+                        ? [.. target.Tags, .. tags]
+                        : [.. target.Tags.Except(tags)];
+                continue;
+            }
+            IEnumerable<Entity> targets = aura.Cards != null ? aura.Cards(context) : aura.Players!(context);
+            foreach (var target in targets)
+                target.NextMods.Add(new Modifier(aura.Attribute, aura.Operation, aura.Value!(context)));
+        }
+        // 비행 중인 아이템은 감속과 빙결을 절반만 받는다.
+        foreach (var card in _all)
+            if (card.V[Attr.Flying] > 0)
+            {
+                card.NextMods.Add(new Modifier(Attr.PercentSlowReduction, "Add", 50));
+                card.NextMods.Add(new Modifier(Attr.PercentFreezeReduction, "Add", 50));
+            }
+    }
+
+    private IEnumerable<Entity> Entities() => _all.Cast<Entity>().Append(Player).Append(Opponent);
+
+    private static (int Value, int Unscaled) Evaluate(double value, int attribute, List<Modifier> mods)
+    {
+        double add = 0, scale = 1, additive = 0;
+        foreach (var mod in mods)
+        {
+            if (mod.Attribute != attribute)
+                continue;
+            switch (mod.Operation)
+            {
+                case "Add":
+                    add += mod.Value;
+                    break;
+                case "Subtract":
+                    add -= mod.Value;
+                    break;
+                case "Multiply":
+                    scale *= mod.Value;
+                    break;
+                case "AdditiveMultiply":
+                    additive += mod.Value;
+                    break;
+                default:
+                    throw new UnsupportedEffectException($"오라 연산 {mod.Operation}");
+            }
+        }
+        var unscaled = value + add;
+        // 기본값은 소수까지 들고 있다가 마지막에 버린다(836.2 → 836, 1242.7 → 1242 관찰).
+        return (Floor(unscaled * scale * (1 + additive)), Floor(unscaled));
+    }
+
+    private static int Floor(double value) => (int)Math.Clamp(Math.Truncate(value + (value < 0 ? -1e-4 : 1e-4)), int.MinValue, int.MaxValue);
+
+    private static int Clamp(double value) => (int)Math.Clamp(Math.Round(value, MidpointRounding.ToEven), int.MinValue, int.MaxValue);
+
+    /// <summary>감소율은 float 정밀도로 두고 곱한 뒤 버림한다(3000ms, 6% → 2819ms / 4000ms, 8% → 3680ms 관찰).</summary>
+    private static int ReducedCooldown(double baseValue, int flat, int percent)
+    {
+        double factor = (100 - percent) / 100f;
+        var value = (int)((baseValue - flat) * factor);
+        // 쿨다운은 1초 아래로 내려가지 않는다.
+        return baseValue > 0 ? Math.Max(1000, value) : 0;
+    }
+
+    /// <summary>
+    /// 기록된 시작 값은 오라가 이미 더해진 값이다. 오라를 뺀 기본값을 거꾸로 구해
+    /// 전투 중 오라가 바뀌어도 다시 계산할 수 있게 한다.
+    /// </summary>
+    private void InferBases()
+    {
+        foreach (var entity in Entities())
+            for (var i = 0; i < Attr.Max; i++)
+                entity.V[i] = entity.Unscaled[i] = (int)entity.Base[i];
+        CollectModifiers();
+        foreach (var entity in Entities())
+        {
+            (entity.Mods, entity.NextMods) = (entity.NextMods, entity.Mods);
+            foreach (var attribute in entity.Mods.Select(m => m.Attribute).Distinct().ToList())
+            {
+                if (Untouched.Contains(attribute) || attribute == Attr.CooldownMax)
+                    continue;
+                var observed = entity.V[attribute];
+                var zero = Evaluate(0, attribute, entity.Mods).Value;
+                var slope = Evaluate(1000, attribute, entity.Mods).Value - zero;
+                var estimate = slope == 0 ? observed : Math.Round((observed - zero) * 1000.0 / slope);
+                // 소수를 버리면서 1 작아졌을 수 있으므로 기록된 값이 그대로 나오는 기본값을 고른다.
+                entity.Base[attribute] = new[] { estimate, estimate + 1, estimate - 1 }
+                    .FirstOrDefault(x => Evaluate(x, attribute, entity.Mods).Value == observed, estimate);
+                entity.Has[attribute] = true;
+                entity.Unscaled[attribute] = Evaluate(entity.Base[attribute], attribute, entity.Mods).Unscaled;
+            }
+            if (entity is Card card && card.V[Attr.CooldownMax] > 0)
+                card.Base[Attr.CooldownMax] = InferCooldown(card);
+        }
+        Recompute();
+    }
+
+    private static double InferCooldown(Card card)
+    {
+        var observed = card.V[Attr.CooldownMax];
+        var flat = card.V[Attr.FlatCooldownReduction];
+        var percent = card.V[Attr.PercentCooldownReduction];
+        var factor = 1 - (percent / 100.0);
+        if (factor <= 0)
+            return observed;
+        var estimate = Math.Round((observed / factor) + flat);
+        // 원래 쿨다운은 대개 100ms 단위다. 버림 오차를 감안해 같은 결과를 내는 단위 값을 먼저 고른다.
+        foreach (var unit in new[] { 100, 50, 10, 1 })
+        {
+            var candidate = Math.Round(estimate / unit) * unit;
+            if (Math.Abs(ReducedCooldown(candidate, flat, percent) - observed) == 0)
+                return candidate;
+        }
+        return estimate;
+    }
+
+    /// <summary>오라와 기본값으로 현재 값을 다시 구한다. 오라가 서로 물리면 값이 멈출 때까지 반복한다.</summary>
+    public void Recompute()
+    {
+        for (var round = 0; round < 8; round++)
+        {
+            CollectModifiers();
+            var changed = false;
+            foreach (var entity in Entities())
+            {
+                var touched = entity.Mods.Concat(entity.NextMods).Select(m => m.Attribute).ToHashSet();
+                (entity.Mods, entity.NextMods) = (entity.NextMods, entity.Mods);
+                foreach (var attribute in touched)
+                {
+                    entity.Has[attribute] = true;
+                    changed |= Refresh(entity, attribute);
+                }
+            }
+            if (!changed)
+                return;
+        }
+    }
+
+    private bool Refresh(Entity entity, int attribute)
+    {
+        var old = entity.V[attribute];
+        var (value, unscaled) = Evaluate(entity.Base[attribute], attribute, entity.Mods);
+        if (attribute == Attr.CooldownMax)
+            value = ReducedCooldown(value, entity.V[Attr.FlatCooldownReduction], entity.V[Attr.PercentCooldownReduction]);
+        entity.V[attribute] = value;
+        entity.Unscaled[attribute] = unscaled;
+        // 쿨다운 길이가 바뀌면 남은 시간도 같은 ms만큼 바뀐다(4000→3680이면 3900→3580 관찰).
+        if (attribute == Attr.CooldownMax && entity is Card && Frame >= 0)
+            entity.V[Attr.Cooldown] = Math.Max(0, entity.V[Attr.Cooldown] + value - old);
+        if (entity is Card && (attribute == Attr.PercentCooldownReduction || attribute == Attr.FlatCooldownReduction)
+            && old != value && entity.Has[Attr.CooldownMax])
+            Refresh(entity, Attr.CooldownMax);
+        if (entity is Player player && attribute == Attr.HealthMax && value != old)
+        {
+            // 최대 체력이 늘면 현재 체력도 같은 양만큼 는다.
+            player.V[Attr.Health] = Math.Min(value, player.V[Attr.Health] + Math.Max(0, value - old));
+        }
+        return value != old;
+    }
+
+    // ---- 값 바꾸기 ----
+
+    /// <summary>카드 기본값을 바꾸고 오라를 다시 계산한 뒤 변화 이벤트를 낸다.</summary>
+    public void ChangeCard(Card card, int attribute, double newBase)
+    {
+        var old = card.V[attribute];
+        card.Set(attribute, newBase);
+        if (Untouched.Contains(attribute))
+            card.V[attribute] = Math.Max(0, Clamp(newBase));
+        else
+            Refresh(card, attribute);
+        if (card.V[attribute] == old)
+            return;
+        Recompute();
+        Raise(new GameEvent
+        {
+            Kind = "CardAttributeChanged",
+            Source = card,
+            Attribute = attribute,
+            Delta = card.V[attribute] - old,
+        });
+    }
+
+    public void ChangePlayer(Player player, int attribute, double newBase, Card? source = null)
+    {
+        var old = player.V[attribute];
+        player.Set(attribute, newBase);
+        Refresh(player, attribute);
+        if (player.V[attribute] == old)
+            return;
+        Recompute();
+        PlayerChanged(player, attribute, player.V[attribute] - old, source);
+    }
+
+    private void PlayerChanged(Player player, int attribute, double delta, Card? source) =>
+        Raise(new GameEvent
+        {
+            Kind = "PlayerAttributeChanged",
+            Player = player,
+            Source = source,
+            Attribute = attribute,
+            Delta = delta,
+        });
+
+    private void SetVital(Player player, int attribute, int value, Card? source = null)
+    {
+        var old = player.V[attribute];
+        if (old == value)
+            return;
+        player.V[attribute] = value;
+        player.Base[attribute] = value;
+        Recompute();
+        PlayerChanged(player, attribute, value - old, source);
+    }
+
+    /// <summary>방어막이 먼저 줄고 나머지가 체력에 들어간다.</summary>
+    public void DealDamage(Player target, int amount, Card? source = null)
+    {
+        var absorbed = Math.Min(target.V[Attr.Shield], amount);
+        if (absorbed > 0)
+            SetVital(target, Attr.Shield, target.V[Attr.Shield] - absorbed, source);
+        if (amount > absorbed)
+            SetVital(target, Attr.Health, target.V[Attr.Health] - (amount - absorbed), source);
+    }
+
+    public void AddStatus(Player target, int attribute, int amount, Card source) =>
+        ChangePlayer(target, attribute, target.Base[attribute] + amount, source);
+
+    public void Heal(Player target, int amount, Card source, bool cleanse = true)
+    {
+        var before = target.V[Attr.Health];
+        var after = Math.Min(target.V[Attr.HealthMax], before + amount);
+        SetVital(target, Attr.Health, Math.Max(before, after), source);
+        // 회복량의 5%만큼 화상과 독을 줄인다. 남는 값을 짝수 쪽으로 반올림한다(192, 회복 90 → 188 관찰).
+        foreach (var status in new[] { Attr.Burn, Attr.Poison })
+            if (cleanse && target.V[status] > 0)
+                SetVital(target, status, Math.Max(0, Clamp(target.V[status] - (amount * 0.05))), source);
+        if (before + amount > target.V[Attr.HealthMax])
+            Raise(new GameEvent
+            {
+                Kind = "CardPerformedOverHeal",
+                Source = source,
+                Player = target,
+                Delta = before + amount - target.V[Attr.HealthMax],
+            });
+    }
+
+    public void GainRage(Player target, int amount, Card source)
+    {
+        if (target.V[Attr.Enraged] > 0)
+            return;
+        var max = target.V[Attr.RageMax];
+        SetVital(target, Attr.Rage, Math.Min(max, target.V[Attr.Rage] + amount), source);
+        if (target.V[Attr.Rage] < max)
+            return;
+        SetVital(target, Attr.EnragedDuration, target.V[Attr.EnragedDurationMax], source);
+        SetVital(target, Attr.Enraged, 1, source);
+        Raise(new GameEvent { Kind = "PlayerEnraged", Player = target, Source = source });
+        target.CleanseAt = Frame + 1;
+    }
+
+    // ---- 이벤트와 효과 대기열 ----
+
+    public void Raise(GameEvent ev)
+    {
+        if (!_byKind.TryGetValue(ev.Kind, out var listeners))
+            return;
+        if (++_eventDepth > 64)
+            throw new UnsupportedEffectException("효과가 서로를 끝없이 부름");
+        // 조건은 이벤트가 난 순간에 모두 판정한다. 즉시 효과가 값을 바꿔도 나머지 효과의 조건은 그대로다.
+        var matched = listeners.Where(ability =>
+        {
+            var context = new Context(ability.Card, ev);
+            return ability.Card.Alive && ability.Matches(context, ev) && ability.Prerequisite(context);
+        }).ToList();
+        if (ev.Kind == "CardFired")
+            ev.Last = matched.Where(a => a.Priority != Ability.Immediate)
+                .OrderBy(a => a.Card.Abilities.IndexOf(a)).LastOrDefault();
+        foreach (var ability in matched)
+        {
+            var context = new Context(ability.Card, ev);
+            if (ability.Priority == Ability.Immediate)
+                ability.Execute(context);
+            else
+                _pending.Add(new PendingEffect(ev.Kind == "FightStarted" ? Frame : Frame + 1, ability, ev));
+        }
+        _eventDepth--;
+    }
+
+    /// <summary>준비된 효과를 우선순위 순으로 실행한다. 같은 능력은 5프레임에 한 번만 나간다.</summary>
+    private void RunPending()
+    {
+        var due = _pending.Where(x => x.Ready <= Frame).OrderByDescending(x => x.Ability.Priority).ToList();
+        if (Oracle != null)
+            due = Oracle.Order(Frame, due);
+        foreach (var effect in due)
+        {
+            var ability = effect.Ability;
+            if (ability.NextAllowed > Frame)
+                continue;
+            _pending.Remove(effect);
+            if (!ability.Card.Alive)
+                continue;
+            ability.NextAllowed = Frame + AbilityGap;
+            ability.Execute(new Context(ability.Card, effect.Event));
+            if (effect.Event.Last == ability)
+                RaiseUsed(ability.Card);
+        }
+    }
+
+    /// <summary>「사용됨」 이벤트는 그 아이템에 마지막으로 적힌 효과가 실행된 직후에 난다.</summary>
+    private void RaiseUsed(Card card)
+    {
+        if (_used.Remove((card, Frame)))
+            Raise(new GameEvent { Kind = "ItemUsed", Source = card });
+    }
+
+    // ---- 아이템 사용 ----
+
+    /// <summary>아이템을 쓴다. 효과는 다음 프레임에 나가고, 멀티캐스트는 5프레임 간격으로 반복한다.</summary>
+    public void Use(Card card)
+    {
+        if (card.V[Attr.AmmoMax] > 0)
+        {
+            if (card.V[Attr.Ammo] <= 0)
+                return;
+            ChangeCard(card, Attr.Ammo, card.V[Attr.Ammo] - 1);
+        }
+        for (var i = 1; i < card.V[Attr.Multicast]; i++)
+            _casts.Add((card, Frame + (i * MulticastGap)));
+        Cast(card);
+    }
+
+    private void Cast(Card card)
+    {
+        _used.Add((card, Frame + 1));
+        Raise(new GameEvent { Kind = "BeforeItemUsed", Source = card });
+        Raise(new GameEvent { Kind = "CardFired", Source = card });
+    }
+
+    /// <summary>기본 효과 「Base Rage Effect」: 분노한 다음 프레임에 자기 아이템의 감속과 빙결이 풀린다.</summary>
+    private void Cleanse(Player player)
+    {
+        if (player.CleanseAt != Frame)
+            return;
+        foreach (var card in player.Hand)
+            card.V[Attr.Slow] = card.V[Attr.Freeze] = 0;
+    }
+
+    private void RunMulticasts()
+    {
+        var casts = _casts.Where(x => x.Frame == Frame).ToList();
+        _casts.RemoveAll(x => x.Frame <= Frame);
+        foreach (var (card, _) in casts)
+            if (card.Alive)
+                Cast(card);
+    }
+
+    public void Charge(Card card, int amount)
+    {
+        if (card.V[Attr.CooldownMax] <= 0)
+            return;
+        card.V[Attr.Cooldown] = Math.Max(0, card.V[Attr.Cooldown] - amount);
+        if (card.V[Attr.Cooldown] == 0 && card.V[Attr.Freeze] <= 0)
+            Ready(card);
+    }
+
+    private void Ready(Card card)
+    {
+        if (card.V[Attr.AmmoMax] > 0 && card.V[Attr.Ammo] <= 0)
+            return;
+        card.V[Attr.Cooldown] = card.V[Attr.CooldownMax];
+        Use(card);
+    }
+
+    /// <summary>
+    /// 남은 시간이 정확히 한 프레임(50ms)인 가속·감속은 그 프레임에 적용되지 않는다(50ms 남은 가속 → 50만 감소 관찰).
+    /// 빙결은 마지막 프레임까지 멈춘다. 50ms보다 짧게 남으면 그 시간만큼만 적용된다(추정).
+    /// </summary>
+    public static double Progress(double time, int haste, int slow, int freeze)
+    {
+        if (haste == time)
+            haste = 0;
+        if (slow == time)
+            slow = 0;
+        double progress = 0;
+        while (time > 0)
+        {
+            var step = time;
+            foreach (var left in new[] { haste, slow, freeze })
+                if (left > 0)
+                    step = Math.Min(step, left);
+            progress += freeze > 0 ? 0 : step * (haste > 0 ? 2.0 : 1.0) * (slow > 0 ? 0.5 : 1.0);
+            time -= step;
+            haste -= (int)step;
+            slow -= (int)step;
+            freeze -= (int)step;
+        }
+        return progress;
+    }
+
+    /// <summary>한 프레임 동안 가속(2배)·감속(0.5배)·빙결(정지)을 적용해 쿨다운을 줄인다.</summary>
+    private void TickCooldowns()
+    {
+        foreach (var card in _cooldownOrder)
+        {
+            if (!card.IsItem || card.InStash || !card.Alive)
+                continue;
+            int haste = card.V[Attr.Haste], slow = card.V[Attr.Slow], freeze = card.V[Attr.Freeze];
+            var frozen = freeze > 0;
+            double progress = Progress(FrameMs, haste, slow, freeze);
+            haste = Math.Max(0, haste - FrameMs);
+            slow = Math.Max(0, slow - FrameMs);
+            freeze = Math.Max(0, freeze - FrameMs);
+            card.V[Attr.Haste] = haste;
+            card.V[Attr.Slow] = slow;
+            card.V[Attr.Freeze] = freeze;
+            if (card.V[Attr.CooldownMax] <= 0 || card.V[Attr.CooldownDisabled] > 0)
+                continue;
+            // 아무리 빨라도 한 번 쓰는 데 1초(20프레임)는 걸린다(쿨다운 1850ms에 가속 중 프레임당 92 관찰).
+            progress = Math.Min(progress, card.V[Attr.CooldownMax] / 20);
+            card.V[Attr.Cooldown] = Math.Max(0, card.V[Attr.Cooldown] - (int)progress);
+            if (card.V[Attr.Cooldown] == 0 && !frozen)
+                Ready(card);
+        }
+    }
+
+    // ---- 지속 효과 ----
+
+    private void TickPlayer(Player player)
+    {
+        if (player.V[Attr.Enraged] > 0)
+        {
+            player.V[Attr.EnragedDuration] -= FrameMs;
+            if (player.V[Attr.EnragedDuration] <= 0)
+            {
+                player.V[Attr.EnragedDuration] = 0;
+                SetVital(player, Attr.Enraged, 0);
+                SetVital(player, Attr.Rage, 0);
+                Raise(new GameEvent { Kind = "PlayerEnrageEnded", Player = player });
+            }
+        }
+        if (player.V[Attr.TempoGainCooldownMax] is > 0 and < 1_000_000)
+        {
+            if (player.TempoTimer <= 0)
+            {
+                if (Frame > 0)
+                    SetVital(player, Attr.Tempo, player.V[Attr.Tempo] + 1);
+                player.TempoTimer = player.V[Attr.TempoGainCooldownMax] + (Frame > 0 ? 0 : -FrameMs);
+            }
+            else
+                player.TempoTimer -= FrameMs;
+        }
+        if (Frame % SecondPeriod == 0 && player.V[Attr.Poison] > 0)
+            SetVital(player, Attr.Health, player.V[Attr.Health] - player.V[Attr.Poison]);
+        if (Frame % BurnPeriod == 0 && player.V[Attr.Burn] > 0)
+        {
+            // 방어막에는 화상이 절반만 들어간다. 매번 3%(최소 1)씩 준다. 절반이 0이면 틱 자체가 없다.
+            var burn = player.V[Attr.Burn];
+            var absorbed = Math.Min(player.V[Attr.Shield], burn / 2);
+            if (player.V[Attr.Shield] > 0 && burn < 2)
+                burn = 0;
+            else if (player.V[Attr.Shield] <= 0)
+                SetVital(player, Attr.Health, player.V[Attr.Health] - burn);
+            else
+            {
+                SetVital(player, Attr.Shield, player.V[Attr.Shield] - absorbed);
+                if (absorbed < burn / 2)
+                    SetVital(player, Attr.Health, player.V[Attr.Health] - (burn - (2 * absorbed)));
+            }
+            if (burn > 0)
+                SetVital(player, Attr.Burn, burn - Math.Max(1, (int)(burn * 0.03f)));
+        }
+        if (Frame % SecondPeriod == 0 && player.V[Attr.HealthRegen] > 0)
+            SetVital(player, Attr.Health,
+                Math.Min(player.V[Attr.HealthMax], player.V[Attr.Health] + player.V[Attr.HealthRegen]));
+    }
+
+    /// <summary>30초부터 모래폭풍. 간격은 5→4→3프레임, 피해는 처음 10번은 1, 이후 2씩 는다.</summary>
+    private void TickSandstorm()
+    {
+        if (Frame != _nextSandstorm)
+            return;
+        if (_sandstormTicks == 0)
+            Raise(new GameEvent { Kind = "Sandstorm" });
+        _sandstormTicks++;
+        var damage = _sandstormTicks <= 10 ? 1 : 1 + (2 * (_sandstormTicks - 10));
+        DealDamage(Player, damage);
+        DealDamage(Opponent, damage);
+        _nextSandstorm += _sandstormTicks < 5 ? 5 : _sandstormTicks < 10 ? 4 : 3;
+    }
+
+    // ---- 진행 ----
+
+    public SimulationResult Run()
+    {
+        try
+        {
+            for (Frame = 0; Frame < MaxFrames; Frame++)
+            {
+                if (Frame == 0)
+                {
+                    Raise(new GameEvent { Kind = "FightStarted" });
+                    RunPending();
+                }
+                TickPlayer(Player);
+                TickPlayer(Opponent);
+                TickSandstorm();
+                TickCooldowns();
+                RunMulticasts();
+                RunPending();
+                Cleanse(Player);
+                Cleanse(Opponent);
+                // 사용 효과가 없는 아이템의 「사용됨」 이벤트.
+                foreach (var (card, _) in _used.Where(x => x.Frame <= Frame).ToList())
+                    RaiseUsed(card);
+                FrameEnded?.Invoke(this);
+                var playerDead = Player.V[Attr.Health] <= 0;
+                var opponentDead = Opponent.V[Attr.Health] <= 0;
+                if (playerDead || opponentDead)
+                {
+                    foreach (var dead in new[] { Player, Opponent }.Where(p => p.V[Attr.Health] <= 0))
+                        if (_byKind.TryGetValue("PlayerDied", out var saves) && Frame + 1 < MaxFrames)
+                        {
+                            var ev = new GameEvent { Kind = "PlayerDied", Player = dead };
+                            if (saves.Any(a => a.Matches(new Context(a.Card, ev), ev) && a.Prerequisite(new Context(a.Card, ev))))
+                                throw new UnsupportedEffectException("발동 TTriggerOnPlayerDied(부활 등)");
+                        }
+                    var playerWins = opponentDead
+                        && (!playerDead || Player.V[Attr.Health] >= Opponent.V[Attr.Health]);
+                    return new SimulationResult(playerWins ? Outcome.PlayerWins : Outcome.OpponentWins, Frame + 1, null);
+                }
+            }
+            return new SimulationResult(Outcome.Timeout, MaxFrames, "120초 초과");
+        }
+        catch (UnsupportedEffectException e)
+        {
+            return new SimulationResult(Outcome.Unsupported, Frame, e.Message);
+        }
+    }
+
+    public static SimulationResult Simulate(BattleData battle, JsonElement cards, int seed)
+    {
+        try
+        {
+            return new Engine(battle, cards, seed).Run();
+        }
+        catch (UnsupportedEffectException e)
+        {
+            return new SimulationResult(Outcome.Unsupported, 0, e.Message);
+        }
+    }
+}
