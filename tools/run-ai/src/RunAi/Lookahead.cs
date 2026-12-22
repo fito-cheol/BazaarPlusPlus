@@ -52,12 +52,12 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     /// 팔고 사기 후보: 돈은 되지만 칸이 없어 못 사는 아이템마다, 가치가 낮은 순(등급×크기)으로 6장까지 하나씩 팔아 보고
     /// 그 뒤 살 수 있으면 사서 판 가치를 잰다. 가장 좋은 조합의 「판매」를 돌려준다(다음 결정에서 산다).
     /// </summary>
-    private (GameAction Sell, double Value, string Text, List<string> Others, string Template)? RoomCandidate(RunState s, IReadOnlyList<GameAction> legal, Random rng, int opponents, int seeds)
+    private (GameAction Sell, double Value, string Text, List<string> Others, string Template, RunState After)? RoomCandidate(RunState s, IReadOnlyList<GameAction> legal, Random rng, int opponents, int seeds)
     {
         // 사용자 규칙 k-0064의 「팔아서 사지 않기」는 골드가 모자라 파는 경우다. 칸을 비우려는 판매는 막지 않는다(Spend&2여도 허용).
         if (!MakeRoom || s.Phase == Phase.Choice)
             return null;
-        (GameAction, double, string, List<string>, string)? best = null;
+        (GameAction, double, string, List<string>, string, RunState)? best = null;
         for (var i = 0; i < s.Offers.Count; i++)
         {
             var o = s.Offers[i];
@@ -95,7 +95,7 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
                     continue;
                 v += FitWeight * stats.Fit(s.Hero, s.Items.Select(x => x.Template).ToList(), o.Template);
                 if (best == null || v > best.Value.Item2)
-                    best = (sell, v, $"{sold}을 팔아 칸을 만들고 {o.Name}을 살 예정", ids.Skip(1).ToList(), o.Template);
+                    best = (sell, v, $"{sold}을 팔아 칸을 만들고 {o.Name}을 살 예정", ids.Skip(1).ToList(), o.Template, c);
             }
         }
         return best;
@@ -194,12 +194,12 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     }
 
     /// <summary>③: 같은 상인이 새로 뽑을 상점의 최선 이득 평균(표본 2개, 지금 골드 기준).</summary>
-    private double? NextShopGain(RunState s, double baseValue, Random rng)
+    private double? NextShopGain(RunState s, double baseValue, Random rng, int samples = 2)
     {
         if (s.RerollQuery == null)
             return null;
         var gains = new List<double>();
-        for (var k = 0; k < 2; k++)
+        for (var k = 0; k < samples; k++)
         {
             var c = s.Clone();
             c.Gold += c.RerollCost; // 새로고침 비용은 빼지 않고 다음 시간의 같은 상점처럼 본다.
@@ -227,13 +227,13 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     };
 
     /// <summary>판 가치. 계산 불가면 Value=null(숫자를 만들지 않음)과 막은 효과. 같은 보드는 캐시한다.</summary>
-    public (double? Value, string? Reason) Evaluate(RunState s, int opponents, int seeds)
+    public (double? Value, string? Reason) Evaluate(RunState s, int opponents, int seeds, int seedBase = 1000)
     {
         var board = string.Join(",", s.Items.Where(i => i.Section == "Hand").OrderBy(i => i.Socket).Select(i => $"{i.Template[..8]}{i.Tier}@{i.Socket}"))
-            + "|" + string.Join(",", s.Skills.Select(i => $"{i.Template[..8]}{i.Tier}").Order()) + $"|{s.HealthMax}|{s.Day}|{opponents}x{seeds}";
+            + "|" + string.Join(",", s.Skills.Select(i => $"{i.Template[..8]}{i.Tier}").Order()) + $"|{s.HealthMax}|{s.Day}|{opponents}x{seeds}|{seedBase}";
         if (!_cache.TryGetValue(board, out var detail))
         {
-            detail = fighter.Evaluate(s, Pool.NearDay(s.Day, opponents), seeds, 1000 + s.Day);
+            detail = fighter.Evaluate(s, Pool.NearDay(s.Day, opponents), seeds, seedBase + s.Day);
             _cache[board] = detail;
         }
         if (detail.Score is not { } score)
@@ -278,6 +278,7 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         var (baseValue, baseWhy) = Evaluate(s, opponents, seeds);
         var owned = s.Items.Select(i => i.Template).ToList();
         GameAction? best = null;
+        RunState? bestAfter = null;
         var bestValue = double.NegativeInfinity;
         var blocked = new List<string>();
         var takes = legal.Where(a => a.Kind is "Buy" or "Pick").ToList();
@@ -294,7 +295,7 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             }
             value += FitWeight * stats.Fit(s.Hero, owned, offer.Template);
             if (value > bestValue)
-                (best, bestValue) = (a, value);
+                (best, bestValue, bestAfter) = (a, value, clone);
         }
         var roomPick = baseValue is { } ? RoomCandidate(s, legal, rng, opponents, seeds) : null;
         if (Environment.GetEnvironmentVariable("RUNAI_ROOM_DEBUG") == "1" && roomPick != null)
@@ -303,11 +304,13 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             && room.Value > Math.Max(bestValue, bv0) + 0.0005)
         {
             _room = ($"{s.Day}/{s.Hour}/{s.Encounter}", new Queue<string>(room.Others), room.Template);
-            return (room.Sell, $"[칸 만들기] {room.Text}: 판 가치 {bv0:F3}→{room.Value:F3}");
+            return (room.Sell, $"[칸 만들기] {room.Text}: 판 가치 {bv0:F3}→{room.Value:F3}{Recheck(s, room.After, bv0, opponents, seeds)}");
         }
         var exit = legal.FirstOrDefault(a => a.Kind == "Exit");
         var note = blocked.Count > 0 ? $" / {string.Join(", ", blocked)}" : "";
         // 고를 것이 하나뿐이면 판단할 필요가 없다.
+        if (takes.Count == 0 && exit != null && baseValue is { } bvr && TryReroll(s, legal, bvr, 0, rng) is { } early)
+            return early;
         if (takes.Count == 0 && exit != null)
             return (exit, (roomPick != null ? $"칸을 만들어 사도 판 가치가 오르지 않음({roomPick.Value.Value:F3}): " : "살 수 있는 것이 없음: ") + string.Join(", ", s.Offers.Select(o =>
                 $"{o.Name} {o.Price}금({(s.Gold < (s.Free || s.Phase == Phase.Pick ? 0 : o.Price) ? "돈 부족" : o.Kind == "Item" ? "칸 없음" : "?")})")));
@@ -327,19 +330,58 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         if (best != null && (bestValue > bv + 0.0005 || exit == null || (s.Phase == Phase.Pick && bestValue > bv - 0.01)))
         {
             var offer = s.Offers[best.Index];
-            return (best, $"{offer.Name}: 판 가치 {bv:F3}→{bestValue:F3}{note}");
+            return (best, $"{offer.Name}: 판 가치 {bv:F3}→{bestValue:F3}{note}{Recheck(s, bestAfter!, bv, opponents, seeds)}");
         }
         if (best == null && exit == null)
             return takes.Count > 0 ? (Undecided, $"모든 후보가 판단 불가{note}") : (legal[0], "남은 행동");
-        var reroll = legal.FirstOrDefault(a => a.Kind == "Reroll");
-        if (reroll != null && _rerolls < 2 && s.Gold - s.RerollCost >= 6)
-        {
-            _rerolls++;
-            return (reroll, $"살 만한 것이 없고 골드 {s.Gold}가 남아 새로고침{note}");
-        }
+        if (TryReroll(s, legal, bv, best != null ? bestValue - bv : 0, rng) is { } rr)
+            return (rr.Item1, rr.Item2 + note);
         if (exit != null)
             return (exit, best == null ? $"잴 수 있는 후보가 없음({bv:F3}){note}" : $"사도 판 가치가 오르지 않음({bv:F3}){note}");
         return (legal[0], "남은 행동");
+    }
+
+    /// <summary>새로고침 상한(무한 반복 방지). 걸린 횟수는 RerollCapHits에 센다.</summary>
+    public int RerollCap { get; init; } = Knob("RUNAI_REROLL_CAP", 10);
+    public static int RerollCapHits;
+
+    /// <summary>
+    /// 새로고침 판단. 같은 상점을 3번 새로 뽑아 본 최선 이득의 평균(NextShopGain)에서 새로고침 비용의 골드 가치(비용 × GoldWeight)를 뺀 값이
+    /// 지금 상점의 최선 이득(currentGain, 없으면 0)보다 0.0005 넘게 크면 새로고침한다.
+    /// 지킬 최소 골드: 새로고침 뒤에 지금 상점에서 가장 싼 아이템·스킬을 살 수 있는 골드. 그보다 적게 남으면 새로 뽑아도 살 수 없을 가능성이 커서다.
+    /// </summary>
+    private (GameAction, string)? TryReroll(RunState s, IReadOnlyList<GameAction> legal, double bv, double currentGain, Random rng)
+    {
+        var reroll = legal.FirstOrDefault(a => a.Kind == "Reroll");
+        if (reroll == null || s.Phase != Phase.Shop)
+            return null;
+        if (_rerolls >= RerollCap)
+        {
+            Interlocked.Increment(ref RerollCapHits);
+            return null;
+        }
+        var cheapest = s.Offers.Where(o => o.Kind is "Item" or "Skill" && o.Price > 0).Select(o => o.Price).DefaultIfEmpty(0).Min();
+        if (s.Gold - s.RerollCost < cheapest)
+            return null;
+        if (NextShopGain(s, bv, rng, 3) is not { } next)
+            return null;
+        var gain = next - s.RerollCost * GoldWeight;
+        if (gain <= Math.Max(0, currentGain) + 0.0005)
+            return null;
+        _rerolls++;
+        var cap = _rerolls == RerollCap ? " [새로고침 상한 도달]" : "";
+        return (reroll, $"[새로고침] 새 상점 기대 이득 {next:F3} − 비용 {s.RerollCost}금 가치 {s.RerollCost * GoldWeight:F3} = {gain:F3} > 지금 최선 {Math.Max(0, currentGain):F3} (골드 {s.Gold}, {_rerolls}번째){cap}");
+    }
+
+    /// <summary>잡음 확인(RUNAI_NOISE=1): 고른 행동의 이득을 다른 시드 묶음으로 다시 잰다. 처음 잰 이득과 함께 이유 끝에 붙인다.</summary>
+    private string Recheck(RunState s, RunState after, double bv, int opponents, int seeds)
+    {
+        if (Environment.GetEnvironmentVariable("RUNAI_NOISE") != "1")
+            return "";
+        if (Evaluate(after, opponents, seeds).Value is not { } a1
+            || Evaluate(after, opponents, seeds, 7000).Value is not { } a2 || Evaluate(s, opponents, seeds, 7000).Value is not { } b2)
+            return "";
+        return $" ⟨잡음 처음 {a1 - bv:+0.0000;-0.0000} 다시 {a2 - b2:+0.0000;-0.0000}⟩";
     }
 
     private (GameAction, string) ChooseEncounter(RunState s, IReadOnlyList<GameAction> legal, Random rng)
