@@ -1,0 +1,220 @@
+window {'days': 7, 'end': '2026-12-21', 'start': '2026-12-15'} boards 7146 seeds [11, 12, 13, 14, 15, 16, 17, 18, 19, 20] pmi-alpha [50.0] ease-lambda [2000.0]
+epoch 10 loss 4.384
+epoch 20 loss 4.221
+epoch 30 loss 4.176
+epoch 40 loss 4.140
+  seed 11 cfg (50.0, 2000.0) tasks 5837 judged 0.297 ease-inverse max 0.16s
+epoch 10 loss 4.371
+epoch 20 loss 4.192
+epoch 30 loss 4.148
+epoch 40 loss 4.126
+  seed 12 cfg (50.0, 2000.0) tasks 4492 judged 0.289 ease-inverse max 0.22s
+epoch 10 loss 4.327
+epoch 20 loss 4.188
+epoch 30 loss 4.114
+epoch 40 loss 4.087
+  seed 13 cfg (50.0, 2000.0) tasks 3280 judged 0.193 ease-inverse max 0.17s
+epoch 10 loss 4.332
+epoch 20 loss 4.165
+epoch 30 loss 4.110
+epoch 40 loss 4.084
+  seed 14 cfg (50.0, 2000.0) tasks 3161 judged 0.208 ease-inverse max 0.15s
+epoch 10 loss 4.371
+epoch 20 loss 4.198
+epoch 30 loss 4.127
+epoch 40 loss 4.108
+  seed 15 cfg (50.0, 2000.0) tasks 4506 judged 0.256 ease-inverse max 0.05s
+epoch 10 loss 4.292
+epoch 20 loss 4.163
+epoch 30 loss 4.091
+epoch 40 loss 4.068
+  seed 16 cfg (50.0, 2000.0) tasks 2867 judged 0.196 ease-inverse max 0.06s
+epoch 10 loss 4.296
+epoch 20 loss 4.154
+epoch 30 loss 4.097
+epoch 40 loss 4.065
+  seed 17 cfg (50.0, 2000.0) tasks 2870 judged 0.210 ease-inverse max 0.11s
+epoch 10 loss 4.303
+epoch 20 loss 4.166
+epoch 30 loss 4.089
+epoch 40 loss 4.069
+  seed 18 cfg (50.0, 2000.0) tasks 3062 judged 0.217 ease-inverse max 0.06s
+epoch 10 loss 4.307
+epoch 20 loss 4.162
+epoch 30 loss 4.093
+epoch 40 loss 4.073
+  seed 19 cfg (50.0, 2000.0) tasks 3092 judged 0.236 ease-inverse max 0.17s
+epoch 10 loss 4.297
+epoch 20 loss 4.155
+epoch 30 loss 4.090
+epoch 40 loss 4.059
+  seed 20 cfg (50.0, 2000.0) tasks 3169 judged 0.226 ease-inverse max 0.06s
+E:\workspace\BazaarPlusPlus\tools\tenwin-model\realistic_eval.py:279: RuntimeWarning: Mean of empty slice
+  f"shop5 {base['shop5'].mean():.3f} judged {base['coverage'].mean():.2f} shop5|judged {np.nanmean(base['shop5_judged']):.3f} "
+
+## cfg pmi-alpha=50.0 ease-lambda=2000.0  (diff vs installed, %p [95%])
+clean  owned=all: installed top1 0.237 hit10 0.624 shop5 0.681 judged 0.21 shop5|judged 0.728 shop5|own-margin 0.895
+   old       top1 +4.6[+2.4,+6.8]+  hit10 +5.0[+3.9,+6.0]+  shop5 +0.5[+0.1,+0.9]+  shop5_samecov +1.2[+0.3,+2.1]+  vs_judged +17.9[+15.7,+20.2]+
+   model     top1 +8.0[+4.5,+11.5]+  hit10 +13.5[+11.3,+15.7]+  shop5 +3.7[+2.5,+4.8]+  shop5_samecov +6.4[+4.7,+8.1]+  vs_judged +23.1[+20.2,+26.0]+
+   mix-model top1 +4.1[+3.0,+5.2]+  hit10 +7.4[+6.5,+8.3]+  shop5 +2.9[+2.3,+3.6]+  shop5_samecov +5.2[+3.6,+6.8]+  vs_judged +21.9[+18.9,+24.9]+
+   nofb      top1 +5.9[+2.7,+9.1]+  hit10 +11.1[+9.1,+13.1]+  shop5 -1.1[-2.3,+0.1]=  shop5_samecov +4.2[+2.4,+5.9]+  vs_judged +20.9[+18.1,+23.7]+
+   pmi       top1 +6.2[+1.7,+10.8]+  hit10 +6.4[+3.1,+9.8]+  shop5 -16.0[-18.8,-13.1]-  shop5_samecov +5.6[+3.5,+7.7]+  vs_judged +22.3[+18.9,+25.8]+
+   nb        top1 +10.4[+6.5,+14.3]+  hit10 +10.3[+7.8,+12.9]+  shop5 -5.0[-6.3,-3.6]-  shop5_samecov +5.4[+3.2,+7.6]+  vs_judged +22.1[+18.5,+25.7]+
+   ease      top1 +8.0[+4.1,+11.9]+  hit10 +9.6[+7.5,+11.6]+  shop5 -2.6[-3.7,-1.5]-  shop5_samecov +4.7[+2.9,+6.5]+  vs_judged +21.4[+18.5,+24.4]+
+   mix-pmi   top1 +3.1[+1.6,+4.7]+  hit10 +4.8[+3.0,+6.5]+  shop5 -5.6[-7.0,-4.1]-  shop5_samecov +1.2[+0.5,+2.0]+  vs_judged +18.0[+16.0,+20.0]+
+   mix-nb    top1 +4.2[+2.9,+5.6]+  hit10 +4.8[+3.4,+6.2]+  shop5 -2.6[-3.4,-1.8]-  shop5_samecov +3.4[+1.9,+5.0]+  vs_judged +20.2[+17.0,+23.3]+
+   mix-ease  top1 +3.0[+1.8,+4.3]+  hit10 +5.6[+4.5,+6.8]+  shop5 +1.1[+0.5,+1.7]+  shop5_samecov -5.1[-6.4,-3.7]-  vs_judged +11.7[+9.9,+13.4]+
+clean  owned=1: installed top1 0.268 hit10 0.692 shop5 0.674 judged 0.00 shop5|judged nan shop5|own-margin 0.800
+   old       top1 +8.0[+4.6,+11.3]+  hit10 +7.2[+5.7,+8.7]+  shop5 -0.3[-1.3,+0.7]=  shop5_samecov +10.0[-12.6,+32.6]=  vs_judged +nan[+nan,+nan]=
+   model     top1 +4.2[-1.8,+10.3]=  hit10 +7.7[+4.8,+10.5]+  shop5 -1.2[-2.9,+0.5]=  shop5_samecov +20.0[-10.1,+50.1]=  vs_judged +nan[+nan,+nan]=
+   mix-model top1 +0.0[+0.0,+0.0]=  hit10 +0.0[+0.0,+0.0]=  shop5 +0.0[+0.0,+0.0]=  shop5_samecov +0.0[+0.0,+0.0]=  vs_judged +nan[+nan,+nan]=
+   nofb      top1 +1.4[-2.4,+5.3]=  hit10 +5.9[+3.7,+8.0]+  shop5 -5.4[-6.7,-4.0]-  shop5_samecov +20.0[-10.1,+50.1]=  vs_judged +nan[+nan,+nan]=
+   pmi       top1 +2.6[-3.9,+9.1]=  hit10 -3.3[-6.4,-0.3]-  shop5 -25.3[-28.4,-22.2]-  shop5_samecov +10.0[-30.6,+50.6]=  vs_judged +nan[+nan,+nan]=
+   nb        top1 +10.6[+4.8,+16.4]+  hit10 +8.8[+6.7,+11.0]+  shop5 -5.3[-6.6,-4.0]-  shop5_samecov +20.0[-10.1,+50.1]=  vs_judged +nan[+nan,+nan]=
+   ease      top1 +7.8[+2.1,+13.6]+  hit10 +1.8[+0.1,+3.6]+  shop5 -12.9[-14.6,-11.2]-  shop5_samecov +20.0[-10.1,+50.1]=  vs_judged +nan[+nan,+nan]=
+   mix-pmi   top1 +0.0[+0.0,+0.0]=  hit10 +0.0[+0.0,+0.0]=  shop5 +0.0[+0.0,+0.0]=  shop5_samecov +0.0[+0.0,+0.0]=  vs_judged +nan[+nan,+nan]=
+   mix-nb    top1 +0.0[+0.0,+0.0]=  hit10 +0.0[+0.0,+0.0]=  shop5 +0.0[+0.0,+0.0]=  shop5_samecov +0.0[+0.0,+0.0]=  vs_judged +nan[+nan,+nan]=
+   mix-ease  top1 +0.0[+0.0,+0.0]=  hit10 +0.0[+0.0,+0.0]=  shop5 +0.0[+0.0,+0.0]=  shop5_samecov +0.0[+0.0,+0.0]=  vs_judged +nan[+nan,+nan]=
+clean  owned=2: installed top1 0.235 hit10 0.638 shop5 0.677 judged 0.09 shop5|judged 0.649 shop5|own-margin 0.912
+   old       top1 +10.7[+5.9,+15.4]+  hit10 +12.5[+10.5,+14.6]+  shop5 +2.1[+0.8,+3.3]+  shop5_samecov +3.8[+1.5,+6.0]+  vs_judged +30.1[+24.5,+35.6]+
+   model     top1 +11.2[+6.9,+15.5]+  hit10 +16.5[+13.7,+19.4]+  shop5 +4.1[+2.9,+5.3]+  shop5_samecov +6.6[+3.2,+10.0]+  vs_judged +32.9[+27.6,+38.2]+
+   mix-model top1 +0.0[+0.0,+0.0]=  hit10 +0.0[+0.0,+0.0]=  shop5 +0.0[+0.0,+0.0]=  shop5_samecov +0.0[+0.0,+0.0]=  vs_judged +26.3[+22.3,+30.3]+
+   nofb      top1 +8.4[+3.5,+13.4]+  hit10 +13.2[+10.8,+15.6]+  shop5 -0.8[-2.6,+1.0]=  shop5_samecov +2.6[-1.5,+6.6]=  vs_judged +28.9[+22.5,+35.2]+
+   pmi       top1 +9.7[+3.8,+15.5]+  hit10 +10.0[+6.3,+13.7]+  shop5 -15.9[-19.2,-12.6]-  shop5_samecov +5.1[+0.9,+9.3]+  vs_judged +31.4[+24.7,+38.2]+
+   nb        top1 +13.8[+9.1,+18.6]+  hit10 +13.1[+9.9,+16.3]+  shop5 -4.0[-5.7,-2.4]-  shop5_samecov +5.9[+2.3,+9.5]+  vs_judged +32.2[+25.8,+38.6]+
+   ease      top1 +11.8[+6.4,+17.2]+  hit10 +13.8[+11.1,+16.4]+  shop5 -1.6[-3.1,-0.1]-  shop5_samecov +4.0[+0.4,+7.7]+  vs_judged +30.3[+24.9,+35.8]+
+   mix-pmi   top1 +0.0[+0.0,+0.0]=  hit10 +0.0[+0.0,+0.0]=  shop5 +0.0[+0.0,+0.0]=  shop5_samecov +0.0[+0.0,+0.0]=  vs_judged +26.3[+22.3,+30.3]+
+   mix-nb    top1 +0.0[+0.0,+0.0]=  hit10 +0.0[+0.0,+0.0]=  shop5 +0.0[+0.0,+0.0]=  shop5_samecov +0.0[+0.0,+0.0]=  vs_judged +26.3[+22.3,+30.3]+
+   mix-ease  top1 +0.0[+0.0,+0.0]=  hit10 +0.0[+0.0,+0.0]=  shop5 +0.0[+0.0,+0.0]=  shop5_samecov +0.0[+0.0,+0.0]=  vs_judged +26.3[+22.3,+30.3]+
+clean  owned=3: installed top1 0.228 hit10 0.608 shop5 0.681 judged 0.28 shop5|judged 0.711 shop5|own-margin 0.887
+   old       top1 -0.1[-0.7,+0.5]=  hit10 -0.1[-0.7,+0.5]=  shop5 -0.1[-0.5,+0.2]=  shop5_samecov -0.3[-0.8,+0.2]=  vs_judged +17.4[+14.0,+20.8]+
+   model     top1 +10.4[+7.4,+13.5]+  hit10 +16.0[+14.1,+18.0]+  shop5 +5.6[+4.2,+7.1]+  shop5_samecov +8.1[+6.5,+9.7]+  vs_judged +25.8[+21.9,+29.7]+
+   mix-model top1 +10.4[+7.4,+13.5]+  hit10 +16.0[+14.1,+18.0]+  shop5 +5.6[+4.2,+7.1]+  shop5_samecov +8.1[+6.5,+9.7]+  vs_judged +25.8[+21.9,+29.7]+
+   nofb      top1 +8.3[+4.9,+11.6]+  hit10 +13.8[+11.6,+15.9]+  shop5 +0.3[-1.5,+2.2]=  shop5_samecov +6.2[+4.6,+7.8]+  vs_judged +23.9[+20.5,+27.4]+
+   pmi       top1 +8.1[+4.3,+12.0]+  hit10 +10.6[+6.6,+14.6]+  shop5 -12.4[-15.6,-9.2]-  shop5_samecov +6.0[+3.9,+8.1]+  vs_judged +23.7[+19.9,+27.5]+
+   nb        top1 +10.8[+6.9,+14.7]+  hit10 +11.4[+8.4,+14.5]+  shop5 -5.1[-7.0,-3.2]-  shop5_samecov +6.0[+4.1,+8.0]+  vs_judged +23.7[+19.9,+27.5]+
+   ease      top1 +8.4[+4.9,+11.9]+  hit10 +13.3[+10.5,+16.2]+  shop5 +1.3[-0.4,+2.9]=  shop5_samecov +5.6[+4.6,+6.6]+  vs_judged +23.2[+19.6,+26.9]+
+   mix-pmi   top1 +8.1[+4.3,+12.0]+  hit10 +10.6[+6.6,+14.6]+  shop5 -12.4[-15.6,-9.2]-  shop5_samecov +6.0[+3.9,+8.1]+  vs_judged +23.7[+19.9,+27.5]+
+   mix-nb    top1 +10.8[+6.9,+14.7]+  hit10 +11.4[+8.4,+14.5]+  shop5 -5.1[-7.0,-3.2]-  shop5_samecov +6.0[+4.1,+8.0]+  vs_judged +23.7[+19.9,+27.5]+
+   mix-ease  top1 +8.4[+4.9,+11.9]+  hit10 +13.3[+10.5,+16.2]+  shop5 +1.3[-0.4,+2.9]=  shop5_samecov +5.6[+4.6,+6.6]+  vs_judged +23.2[+19.6,+26.9]+
+clean  owned=4: installed top1 0.217 hit10 0.553 shop5 0.692 judged 0.47 shop5|judged 0.753 shop5|own-margin 0.865
+   old       top1 -0.3[-1.1,+0.5]=  hit10 -0.0[-0.6,+0.5]=  shop5 +0.4[+0.1,+0.7]+  shop5_samecov -0.5[-1.3,+0.2]=  vs_judged +10.6[+8.8,+12.4]+
+   model     top1 +6.1[+4.6,+7.5]+  hit10 +13.8[+11.8,+15.8]+  shop5 +6.2[+4.9,+7.6]+  shop5_samecov +6.9[+5.2,+8.6]+  vs_judged +18.0[+15.4,+20.6]+
+   mix-model top1 +6.1[+4.6,+7.5]+  hit10 +13.8[+11.8,+15.8]+  shop5 +6.2[+4.9,+7.6]+  shop5_samecov +6.9[+5.2,+8.6]+  vs_judged +18.0[+15.4,+20.6]+
+   nofb      top1 +5.6[+4.1,+7.0]+  hit10 +11.4[+9.6,+13.3]+  shop5 +1.7[+0.5,+2.8]+  shop5_samecov +6.8[+4.7,+8.8]+  vs_judged +17.9[+14.9,+20.9]+
+   pmi       top1 +4.5[+1.8,+7.2]+  hit10 +8.6[+5.2,+11.9]+  shop5 -10.1[-13.1,-7.1]-  shop5_samecov +4.5[+0.5,+8.4]+  vs_judged +15.6[+10.4,+20.9]+
+   nb        top1 +6.2[+4.3,+8.2]+  hit10 +7.8[+4.9,+10.7]+  shop5 -5.5[-7.3,-3.7]-  shop5_samecov +4.9[+2.2,+7.5]+  vs_judged +16.0[+12.3,+19.8]+
+   ease      top1 +3.8[+1.7,+5.8]+  hit10 +9.4[+7.3,+11.5]+  shop5 +3.0[+1.9,+4.2]+  shop5_samecov +5.5[+3.7,+7.3]+  vs_judged +16.7[+13.8,+19.5]+
+   mix-pmi   top1 +4.5[+1.8,+7.2]+  hit10 +8.6[+5.2,+11.9]+  shop5 -10.1[-13.1,-7.1]-  shop5_samecov +4.5[+0.5,+8.4]+  vs_judged +15.6[+10.4,+20.9]+
+   mix-nb    top1 +6.2[+4.3,+8.2]+  hit10 +7.8[+4.9,+10.7]+  shop5 -5.5[-7.3,-3.7]-  shop5_samecov +4.9[+2.2,+7.5]+  vs_judged +16.0[+12.3,+19.8]+
+   mix-ease  top1 +3.8[+1.7,+5.8]+  hit10 +9.4[+7.3,+11.5]+  shop5 +3.0[+1.9,+4.2]+  shop5_samecov +5.5[+3.7,+7.3]+  vs_judged +16.7[+13.8,+19.5]+
+mixed  owned=all: installed top1 0.228 hit10 0.609 shop5 0.691 judged 0.25 shop5|judged 0.748 shop5|own-margin 0.897
+   old       top1 -2.4[-3.5,-1.4]-  hit10 -4.2[-5.5,-2.9]-  shop5 -0.7[-1.5,+0.1]=  shop5_samecov -1.0[-2.4,+0.4]=  vs_judged +13.9[+10.0,+17.7]+
+   model     top1 +1.7[-0.7,+4.1]=  hit10 +10.8[+8.2,+13.4]+  shop5 +2.3[+1.1,+3.5]+  shop5_samecov +5.8[+3.2,+8.3]+  vs_judged +20.6[+17.1,+24.2]+
+   mix-model top1 +1.7[-0.7,+4.1]=  hit10 +10.8[+8.2,+13.4]+  shop5 +2.3[+1.1,+3.5]+  shop5_samecov +5.8[+3.2,+8.3]+  vs_judged +20.6[+17.1,+24.2]+
+   nofb      top1 +5.1[+2.0,+8.2]+  hit10 +11.9[+9.9,+13.9]+  shop5 -1.5[-2.4,-0.6]-  shop5_samecov +5.2[+3.0,+7.3]+  vs_judged +20.0[+17.1,+23.0]+
+   pmi       top1 +4.9[+0.3,+9.6]+  hit10 +7.2[+3.5,+10.9]+  shop5 -16.5[-19.5,-13.5]-  shop5_samecov +4.4[+1.7,+7.2]+  vs_judged +19.3[+15.5,+23.1]+
+   nb        top1 -10.4[-13.9,-6.8]-  hit10 -17.0[-21.3,-12.7]-  shop5 -27.4[-30.2,-24.6]-  shop5_samecov -9.9[-15.0,-4.8]-  vs_judged +5.0[+0.1,+9.9]+
+   ease      top1 +7.0[+3.2,+10.8]+  hit10 +11.3[+9.0,+13.7]+  shop5 -1.4[-2.5,-0.3]-  shop5_samecov +5.3[+2.5,+8.2]+  vs_judged +20.2[+17.2,+23.2]+
+   mix-pmi   top1 +4.9[+0.3,+9.6]+  hit10 +7.2[+3.5,+10.9]+  shop5 -16.5[-19.5,-13.5]-  shop5_samecov +4.4[+1.7,+7.2]+  vs_judged +19.3[+15.5,+23.1]+
+   mix-nb    top1 -10.4[-13.9,-6.8]-  hit10 -17.0[-21.3,-12.7]-  shop5 -27.4[-30.2,-24.6]-  shop5_samecov -9.9[-15.0,-4.8]-  vs_judged +5.0[+0.1,+9.9]+
+   mix-ease  top1 +7.0[+3.2,+10.8]+  hit10 +11.3[+9.0,+13.7]+  shop5 -1.4[-2.5,-0.3]-  shop5_samecov +5.3[+2.5,+8.2]+  vs_judged +20.2[+17.2,+23.2]+
+mixed  owned=3: installed top1 0.229 hit10 0.642 shop5 0.677 judged 0.06 shop5|judged 0.709 shop5|own-margin 0.958
+   old       top1 +0.1[-0.2,+0.3]=  hit10 -0.1[-0.3,+0.1]=  shop5 -0.3[-1.3,+0.6]=  shop5_samecov -2.0[-6.5,+2.5]=  vs_judged +nan[+nan,+nan]=
+   model     top1 +1.9[-2.2,+6.0]=  hit10 +9.5[+5.3,+13.7]+  shop5 +0.5[-3.0,+3.9]=  shop5_samecov -1.3[-6.6,+4.0]=  vs_judged +nan[+nan,+nan]=
+   mix-model top1 +1.9[-2.2,+6.0]=  hit10 +9.5[+5.3,+13.7]+  shop5 +0.5[-3.0,+3.9]=  shop5_samecov -1.3[-6.6,+4.0]=  vs_judged +nan[+nan,+nan]=
+   nofb      top1 +5.9[+1.3,+10.5]+  hit10 +12.7[+7.6,+17.7]+  shop5 -4.8[-6.8,-2.7]-  shop5_samecov +0.0[-7.2,+7.2]=  vs_judged +nan[+nan,+nan]=
+   pmi       top1 +5.6[+0.5,+10.7]+  hit10 +6.9[+1.6,+12.2]+  shop5 -22.6[-28.5,-16.6]-  shop5_samecov +1.4[-7.1,+10.0]=  vs_judged +nan[+nan,+nan]=
+   nb        top1 -9.4[-13.5,-5.4]-  hit10 -13.8[-19.2,-8.4]-  shop5 -26.8[-31.5,-22.2]-  shop5_samecov -19.6[-31.5,-7.8]-  vs_judged +nan[+nan,+nan]=
+   ease      top1 +9.2[+4.3,+14.1]+  hit10 +12.7[+8.0,+17.3]+  shop5 -6.2[-9.5,-3.0]-  shop5_samecov -1.3[-6.6,+4.0]=  vs_judged +nan[+nan,+nan]=
+   mix-pmi   top1 +5.6[+0.5,+10.7]+  hit10 +6.9[+1.6,+12.2]+  shop5 -22.6[-28.5,-16.6]-  shop5_samecov +1.4[-7.1,+10.0]=  vs_judged +nan[+nan,+nan]=
+   mix-nb    top1 -9.4[-13.5,-5.4]-  hit10 -13.8[-19.2,-8.4]-  shop5 -26.8[-31.5,-22.2]-  shop5_samecov -19.6[-31.5,-7.8]-  vs_judged +nan[+nan,+nan]=
+   mix-ease  top1 +9.2[+4.3,+14.1]+  hit10 +12.7[+8.0,+17.3]+  shop5 -6.2[-9.5,-3.0]-  shop5_samecov -1.3[-6.6,+4.0]=  vs_judged +nan[+nan,+nan]=
+mixed  owned=4: installed top1 0.256 hit10 0.643 shop5 0.698 judged 0.13 shop5|judged 0.763 shop5|own-margin 0.929
+   old       top1 -0.3[-1.1,+0.5]=  hit10 +0.5[-0.2,+1.1]=  shop5 +0.3[-0.3,+0.9]=  shop5_samecov -0.2[-0.8,+0.3]=  vs_judged +16.4[+6.9,+25.9]+
+   model     top1 +2.1[-0.9,+5.0]=  hit10 +11.7[+9.4,+14.0]+  shop5 +0.5[-1.7,+2.8]=  shop5_samecov +4.1[-0.9,+9.2]=  vs_judged +20.8[+12.1,+29.5]+
+   mix-model top1 +2.1[-0.9,+5.0]=  hit10 +11.7[+9.4,+14.0]+  shop5 +0.5[-1.7,+2.8]=  shop5_samecov +4.1[-0.9,+9.2]=  vs_judged +20.8[+12.1,+29.5]+
+   nofb      top1 +4.2[+0.6,+7.7]+  hit10 +11.7[+9.3,+14.2]+  shop5 -1.6[-4.5,+1.3]=  shop5_samecov +3.9[+0.3,+7.6]+  vs_judged +20.5[+12.6,+28.5]+
+   pmi       top1 +5.4[+0.8,+10.0]+  hit10 +5.4[+0.8,+10.0]+  shop5 -19.1[-25.5,-12.7]-  shop5_samecov +4.2[-0.3,+8.6]=  vs_judged +20.8[+12.0,+29.6]+
+   nb        top1 -12.5[-15.8,-9.2]-  hit10 -19.0[-25.0,-13.0]-  shop5 -30.2[-35.5,-24.9]-  shop5_samecov -13.4[-18.1,-8.8]-  vs_judged +3.2[-3.3,+9.7]=
+   ease      top1 +8.6[+4.2,+13.0]+  hit10 +12.4[+9.2,+15.6]+  shop5 -3.5[-6.1,-1.0]-  shop5_samecov +4.3[-0.3,+8.9]=  vs_judged +20.9[+13.2,+28.6]+
+   mix-pmi   top1 +5.4[+0.8,+10.0]+  hit10 +5.4[+0.8,+10.0]+  shop5 -19.1[-25.5,-12.7]-  shop5_samecov +4.2[-0.3,+8.6]=  vs_judged +20.8[+12.0,+29.6]+
+   mix-nb    top1 -12.5[-15.8,-9.2]-  hit10 -19.0[-25.0,-13.0]-  shop5 -30.2[-35.5,-24.9]-  shop5_samecov -13.4[-18.1,-8.8]-  vs_judged +3.2[-3.3,+9.7]=
+   mix-ease  top1 +8.6[+4.2,+13.0]+  hit10 +12.4[+9.2,+15.6]+  shop5 -3.5[-6.1,-1.0]-  shop5_samecov +4.3[-0.3,+8.9]=  vs_judged +20.9[+13.2,+28.6]+
+mixed  owned=5: installed top1 0.216 hit10 0.602 shop5 0.686 judged 0.29 shop5|judged 0.746 shop5|own-margin 0.873
+   old       top1 -3.9[-5.9,-1.8]-  hit10 -7.7[-10.4,-5.0]-  shop5 -1.8[-2.9,-0.6]-  shop5_samecov -2.9[-6.5,+0.7]=  vs_judged +9.8[+1.2,+18.4]+
+   model     top1 +2.6[-0.2,+5.3]=  hit10 +10.7[+6.3,+15.1]+  shop5 +3.1[+1.2,+5.0]+  shop5_samecov +7.8[+3.7,+11.8]+  vs_judged +20.5[+12.8,+28.2]+
+   mix-model top1 +2.6[-0.2,+5.3]=  hit10 +10.7[+6.3,+15.1]+  shop5 +3.1[+1.2,+5.0]+  shop5_samecov +7.8[+3.7,+11.8]+  vs_judged +20.5[+12.8,+28.2]+
+   nofb      top1 +6.3[+2.7,+9.8]+  hit10 +13.2[+10.3,+16.0]+  shop5 -0.9[-2.5,+0.6]=  shop5_samecov +7.7[+3.7,+11.8]+  vs_judged +20.5[+14.1,+26.8]+
+   pmi       top1 +6.8[+1.1,+12.4]+  hit10 +7.9[+3.4,+12.4]+  shop5 -14.5[-17.9,-11.0]-  shop5_samecov +6.8[+2.1,+11.5]+  vs_judged +19.5[+13.5,+25.6]+
+   nb        top1 -9.6[-13.9,-5.2]-  hit10 -16.8[-20.6,-13.1]-  shop5 -26.3[-29.2,-23.3]-  shop5_samecov -8.9[-16.8,-1.0]-  vs_judged +3.8[-6.0,+13.6]=
+   ease      top1 +6.9[+2.8,+11.1]+  hit10 +11.6[+9.2,+14.1]+  shop5 -0.0[-2.0,+1.9]=  shop5_samecov +7.6[+3.1,+12.1]+  vs_judged +20.3[+14.9,+25.8]+
+   mix-pmi   top1 +6.8[+1.1,+12.4]+  hit10 +7.9[+3.4,+12.4]+  shop5 -14.5[-17.9,-11.0]-  shop5_samecov +6.8[+2.1,+11.5]+  vs_judged +19.5[+13.5,+25.6]+
+   mix-nb    top1 -9.6[-13.9,-5.2]-  hit10 -16.8[-20.6,-13.1]-  shop5 -26.3[-29.2,-23.3]-  shop5_samecov -8.9[-16.8,-1.0]-  vs_judged +3.8[-6.0,+13.6]=
+   mix-ease  top1 +6.9[+2.8,+11.1]+  hit10 +11.6[+9.2,+14.1]+  shop5 -0.0[-2.0,+1.9]=  shop5_samecov +7.6[+3.1,+12.1]+  vs_judged +20.3[+14.9,+25.8]+
+mixed  owned=6: installed top1 0.210 hit10 0.554 shop5 0.698 judged 0.46 shop5|judged 0.741 shop5|own-margin 0.874
+   old       top1 -5.0[-7.5,-2.6]-  hit10 -8.7[-10.9,-6.4]-  shop5 -1.0[-3.7,+1.7]=  shop5_samecov -2.6[-4.2,-1.0]-  vs_judged +10.7[+4.7,+16.7]+
+   model     top1 +0.3[-2.6,+3.2]=  hit10 +10.7[+8.0,+13.4]+  shop5 +4.8[+2.8,+6.8]+  shop5_samecov +7.3[+3.8,+10.7]+  vs_judged +20.6[+15.6,+25.6]+
+   mix-model top1 +0.3[-2.6,+3.2]=  hit10 +10.7[+8.0,+13.4]+  shop5 +4.8[+2.8,+6.8]+  shop5_samecov +7.3[+3.8,+10.7]+  vs_judged +20.6[+15.6,+25.6]+
+   nofb      top1 +4.2[+1.1,+7.3]+  hit10 +9.8[+7.3,+12.3]+  shop5 +0.7[-1.7,+3.2]=  shop5_samecov +7.0[+3.7,+10.3]+  vs_judged +20.3[+16.5,+24.2]+
+   pmi       top1 +1.9[-3.2,+7.0]=  hit10 +8.4[+4.4,+12.3]+  shop5 -11.2[-14.5,-8.0]-  shop5_samecov +5.0[-0.3,+10.4]=  vs_judged +18.3[+12.8,+23.9]+
+   nb        top1 -9.6[-14.4,-4.8]-  hit10 -17.7[-23.6,-11.8]-  shop5 -26.1[-30.0,-22.2]-  shop5_samecov -13.9[-20.5,-7.2]-  vs_judged -0.5[-7.3,+6.2]=
+   ease      top1 +3.7[-0.7,+8.2]=  hit10 +8.5[+5.0,+12.0]+  shop5 +3.3[+1.1,+5.5]+  shop5_samecov +5.8[+3.3,+8.4]+  vs_judged +19.2[+14.1,+24.2]+
+   mix-pmi   top1 +1.9[-3.2,+7.0]=  hit10 +8.4[+4.4,+12.3]+  shop5 -11.2[-14.5,-8.0]-  shop5_samecov +5.0[-0.3,+10.4]=  vs_judged +18.3[+12.8,+23.9]+
+   mix-nb    top1 -9.6[-14.4,-4.8]-  hit10 -17.7[-23.6,-11.8]-  shop5 -26.1[-30.0,-22.2]-  shop5_samecov -13.9[-20.5,-7.2]-  vs_judged -0.5[-7.3,+6.2]=
+   mix-ease  top1 +3.7[-0.7,+8.2]=  hit10 +8.5[+5.0,+12.0]+  shop5 +3.3[+1.1,+5.5]+  shop5_samecov +5.8[+3.3,+8.4]+  vs_judged +19.2[+14.1,+24.2]+
+bronze owned=all: installed top1 0.239 hit10 0.640 shop5 0.685 judged 0.34 shop5|judged 0.703 shop5|own-margin 0.904
+   old       top1 -2.6[-3.6,-1.5]-  hit10 -4.7[-6.0,-3.3]-  shop5 -0.3[-0.9,+0.4]=  shop5_samecov -2.5[-3.6,-1.4]-  vs_judged +17.7[+16.5,+18.9]+
+   model     top1 +2.1[-0.6,+4.9]=  hit10 +7.9[+5.7,+10.2]+  shop5 +3.3[+2.5,+4.1]+  shop5_samecov +4.1[+2.3,+5.9]+  vs_judged +24.3[+22.7,+25.9]+
+   mix-model top1 +2.1[-0.6,+4.9]=  hit10 +7.9[+5.7,+10.2]+  shop5 +3.3[+2.5,+4.1]+  shop5_samecov +4.1[+2.3,+5.9]+  vs_judged +24.3[+22.7,+25.9]+
+   nofb      top1 +2.7[-0.7,+6.1]=  hit10 +5.9[+3.6,+8.2]+  shop5 -2.4[-3.7,-1.1]-  shop5_samecov +2.8[+1.5,+4.1]+  vs_judged +23.0[+21.1,+24.9]+
+   pmi       top1 -0.8[-4.5,+2.9]=  hit10 -1.2[-4.6,+2.2]=  shop5 -19.3[-22.1,-16.5]-  shop5_samecov -1.3[-4.2,+1.6]=  vs_judged +18.9[+15.8,+21.9]+
+   nb        top1 -7.2[-10.5,-4.0]-  hit10 -12.7[-17.0,-8.4]-  shop5 -21.5[-24.0,-19.0]-  shop5_samecov -9.3[-11.5,-7.0]-  vs_judged +10.9[+8.4,+13.4]+
+   ease      top1 +1.2[-2.8,+5.2]=  hit10 +4.6[+2.7,+6.6]+  shop5 -0.3[-1.5,+0.9]=  shop5_samecov +1.3[-0.0,+2.6]=  vs_judged +21.5[+19.8,+23.2]+
+   mix-pmi   top1 -0.8[-4.5,+2.9]=  hit10 -1.2[-4.6,+2.2]=  shop5 -19.3[-22.1,-16.5]-  shop5_samecov -1.3[-4.2,+1.6]=  vs_judged +18.9[+15.8,+21.9]+
+   mix-nb    top1 -7.2[-10.5,-4.0]-  hit10 -12.7[-17.0,-8.4]-  shop5 -21.5[-24.0,-19.0]-  shop5_samecov -9.3[-11.5,-7.0]-  vs_judged +10.9[+8.4,+13.4]+
+   mix-ease  top1 +1.2[-2.8,+5.2]=  hit10 +4.6[+2.7,+6.6]+  shop5 -0.3[-1.5,+0.9]=  shop5_samecov +1.3[-0.0,+2.6]=  vs_judged +21.5[+19.8,+23.2]+
+bronze owned=3: installed top1 0.244 hit10 0.672 shop5 0.674 judged 0.10 shop5|judged 0.519 shop5|own-margin 0.973
+   old       top1 -0.2[-1.3,+0.9]=  hit10 -0.0[-0.7,+0.6]=  shop5 -0.1[-0.7,+0.5]=  shop5_samecov +0.0[+0.0,+0.0]=  vs_judged +45.4[+36.7,+54.1]+
+   model     top1 +2.9[-1.9,+7.7]=  hit10 +5.3[+2.7,+7.9]+  shop5 +1.9[-0.4,+4.2]=  shop5_samecov -1.2[-8.7,+6.4]=  vs_judged +44.2[+32.5,+55.9]+
+   mix-model top1 +2.9[-1.9,+7.7]=  hit10 +5.3[+2.7,+7.9]+  shop5 +1.9[-0.4,+4.2]=  shop5_samecov -1.2[-8.7,+6.4]=  vs_judged +44.2[+32.5,+55.9]+
+   nofb      top1 +2.3[-4.2,+8.8]=  hit10 +3.3[-2.4,+9.1]=  shop5 -4.7[-7.8,-1.6]-  shop5_samecov +0.8[-2.5,+4.0]=  vs_judged +46.1[+38.1,+54.1]+
+   pmi       top1 -2.3[-9.4,+4.9]=  hit10 -5.5[-9.9,-1.0]-  shop5 -25.1[-29.1,-21.1]-  shop5_samecov -8.4[-19.4,+2.6]=  vs_judged +37.0[+24.9,+49.1]+
+   nb        top1 -5.8[-11.9,+0.4]=  hit10 -10.5[-15.8,-5.1]-  shop5 -20.1[-24.1,-16.2]-  shop5_samecov -8.4[-16.5,-0.3]-  vs_judged +36.9[+27.2,+46.7]+
+   ease      top1 +1.7[-5.7,+9.1]=  hit10 +4.3[-0.5,+9.1]=  shop5 -4.3[-7.6,-1.0]-  shop5_samecov -4.1[-11.0,+2.9]=  vs_judged +41.3[+32.8,+49.8]+
+   mix-pmi   top1 -2.3[-9.4,+4.9]=  hit10 -5.5[-9.9,-1.0]-  shop5 -25.1[-29.1,-21.1]-  shop5_samecov -8.4[-19.4,+2.6]=  vs_judged +37.0[+24.9,+49.1]+
+   mix-nb    top1 -5.8[-11.9,+0.4]=  hit10 -10.5[-15.8,-5.1]-  shop5 -20.1[-24.1,-16.2]-  shop5_samecov -8.4[-16.5,-0.3]-  vs_judged +36.9[+27.2,+46.7]+
+   mix-ease  top1 +1.7[-5.7,+9.1]=  hit10 +4.3[-0.5,+9.1]=  shop5 -4.3[-7.6,-1.0]-  shop5_samecov -4.1[-11.0,+2.9]=  vs_judged +41.3[+32.8,+49.8]+
+bronze owned=4: installed top1 0.248 hit10 0.653 shop5 0.673 judged 0.21 shop5|judged 0.665 shop5|own-margin 0.900
+   old       top1 -0.2[-1.3,+0.8]=  hit10 +0.5[-0.1,+1.1]=  shop5 -0.2[-1.0,+0.5]=  shop5_samecov +0.0[+0.0,+0.0]=  vs_judged +23.5[+19.1,+27.9]+
+   model     top1 +1.1[-3.2,+5.4]=  hit10 +8.6[+5.7,+11.6]+  shop5 +1.9[-0.5,+4.3]=  shop5_samecov +5.3[+0.4,+10.3]+  vs_judged +28.8[+24.8,+32.8]+
+   mix-model top1 +1.1[-3.2,+5.4]=  hit10 +8.6[+5.7,+11.6]+  shop5 +1.9[-0.5,+4.3]=  shop5_samecov +5.3[+0.4,+10.3]+  vs_judged +28.8[+24.8,+32.8]+
+   nofb      top1 +2.2[-2.4,+6.9]=  hit10 +6.3[+2.8,+9.7]+  shop5 -3.6[-5.5,-1.7]-  shop5_samecov +3.4[+0.2,+6.6]+  vs_judged +26.9[+23.4,+30.5]+
+   pmi       top1 -1.2[-6.7,+4.2]=  hit10 -1.8[-6.1,+2.5]=  shop5 -22.2[-26.6,-17.8]-  shop5_samecov +2.4[-2.6,+7.3]=  vs_judged +25.9[+20.7,+31.0]+
+   nb        top1 -7.9[-11.7,-4.0]-  hit10 -11.4[-16.4,-6.3]-  shop5 -24.2[-27.3,-21.1]-  shop5_samecov -7.3[-13.3,-1.3]-  vs_judged +16.2[+10.3,+22.1]+
+   ease      top1 +2.2[-3.4,+7.8]=  hit10 +6.0[+2.9,+9.2]+  shop5 -2.3[-3.9,-0.6]-  shop5_samecov +2.6[-1.6,+6.8]=  vs_judged +26.1[+21.6,+30.7]+
+   mix-pmi   top1 -1.2[-6.7,+4.2]=  hit10 -1.8[-6.1,+2.5]=  shop5 -22.2[-26.6,-17.8]-  shop5_samecov +2.4[-2.6,+7.3]=  vs_judged +25.9[+20.7,+31.0]+
+   mix-nb    top1 -7.9[-11.7,-4.0]-  hit10 -11.4[-16.4,-6.3]-  shop5 -24.2[-27.3,-21.1]-  shop5_samecov -7.3[-13.3,-1.3]-  vs_judged +16.2[+10.3,+22.1]+
+   mix-ease  top1 +2.2[-3.4,+7.8]=  hit10 +6.0[+2.9,+9.2]+  shop5 -2.3[-3.9,-0.6]-  shop5_samecov +2.6[-1.6,+6.8]=  vs_judged +26.1[+21.6,+30.7]+
+bronze owned=5: installed top1 0.233 hit10 0.646 shop5 0.701 judged 0.39 shop5|judged 0.729 shop5|own-margin 0.894
+   old       top1 -2.8[-4.3,-1.3]-  hit10 -7.5[-9.6,-5.4]-  shop5 -0.3[-1.8,+1.1]=  shop5_samecov -2.7[-5.0,-0.5]-  vs_judged +13.7[+9.5,+17.9]+
+   model     top1 +4.7[+2.0,+7.3]+  hit10 +9.3[+4.9,+13.6]+  shop5 +3.8[+1.7,+5.9]+  shop5_samecov +4.8[+2.0,+7.6]+  vs_judged +21.2[+17.6,+24.9]+
+   mix-model top1 +4.7[+2.0,+7.3]+  hit10 +9.3[+4.9,+13.6]+  shop5 +3.8[+1.7,+5.9]+  shop5_samecov +4.8[+2.0,+7.6]+  vs_judged +21.2[+17.6,+24.9]+
+   nofb      top1 +3.6[+0.2,+7.1]+  hit10 +6.7[+4.3,+9.1]+  shop5 -2.6[-5.2,-0.0]-  shop5_samecov +2.8[+0.3,+5.3]+  vs_judged +19.2[+15.8,+22.6]+
+   pmi       top1 +1.9[-2.2,+6.0]=  hit10 -0.1[-5.3,+5.1]=  shop5 -17.5[-21.7,-13.4]-  shop5_samecov +0.0[-3.7,+3.7]=  vs_judged +16.4[+11.0,+21.9]+
+   nb        top1 -6.9[-12.2,-1.5]-  hit10 -14.4[-20.6,-8.1]-  shop5 -21.4[-25.3,-17.4]-  shop5_samecov -9.4[-12.5,-6.2]-  vs_judged +7.1[+2.7,+11.4]+
+   ease      top1 +1.9[-1.4,+5.3]=  hit10 +4.5[+2.0,+7.0]+  shop5 +1.2[-0.7,+3.1]=  shop5_samecov +1.5[-1.4,+4.4]=  vs_judged +17.9[+13.0,+22.8]+
+   mix-pmi   top1 +1.9[-2.2,+6.0]=  hit10 -0.1[-5.3,+5.1]=  shop5 -17.5[-21.7,-13.4]-  shop5_samecov +0.0[-3.7,+3.7]=  vs_judged +16.4[+11.0,+21.9]+
+   mix-nb    top1 -6.9[-12.2,-1.5]-  hit10 -14.4[-20.6,-8.1]-  shop5 -21.4[-25.3,-17.4]-  shop5_samecov -9.4[-12.5,-6.2]-  vs_judged +7.1[+2.7,+11.4]+
+   mix-ease  top1 +1.9[-1.4,+5.3]=  hit10 +4.5[+2.0,+7.0]+  shop5 +1.2[-0.7,+3.1]=  shop5_samecov +1.5[-1.4,+4.4]=  vs_judged +17.9[+13.0,+22.8]+
+bronze owned=6: installed top1 0.232 hit10 0.600 shop5 0.685 judged 0.58 shop5|judged 0.719 shop5|own-margin 0.862
+   old       top1 -6.6[-10.0,-3.2]-  hit10 -10.7[-14.4,-7.0]-  shop5 -0.2[-2.2,+1.9]=  shop5_samecov -3.7[-5.8,-1.6]-  vs_judged +10.6[+8.2,+13.0]+
+   model     top1 -0.1[-2.6,+2.4]=  hit10 +7.6[+4.2,+11.1]+  shop5 +5.3[+2.4,+8.3]+  shop5_samecov +4.3[+0.5,+8.1]+  vs_judged +18.6[+15.4,+21.9]+
+   mix-model top1 -0.1[-2.6,+2.4]=  hit10 +7.6[+4.2,+11.1]+  shop5 +5.3[+2.4,+8.3]+  shop5_samecov +4.3[+0.5,+8.1]+  vs_judged +18.6[+15.4,+21.9]+
+   nofb      top1 +2.6[+1.0,+4.2]+  hit10 +6.7[+4.2,+9.3]+  shop5 +0.6[-0.8,+2.1]=  shop5_samecov +2.6[+0.4,+4.8]+  vs_judged +16.9[+14.2,+19.6]+
+   pmi       top1 -2.1[-5.2,+1.0]=  hit10 +1.5[-2.5,+5.4]=  shop5 -13.7[-16.3,-11.1]-  shop5_samecov -5.5[-10.1,-0.9]-  vs_judged +8.8[+3.7,+13.9]+
+   nb        top1 -7.9[-10.7,-5.2]-  hit10 -14.1[-19.1,-9.1]-  shop5 -19.6[-22.7,-16.5]-  shop5_samecov -15.6[-18.9,-12.3]-  vs_judged -1.3[-5.1,+2.4]=
+   ease      top1 -1.1[-4.2,+2.1]=  hit10 +3.6[+1.3,+5.9]+  shop5 +3.0[+1.2,+4.8]+  shop5_samecov +2.7[+0.1,+5.3]+  vs_judged +17.0[+14.6,+19.4]+
+   mix-pmi   top1 -2.1[-5.2,+1.0]=  hit10 +1.5[-2.5,+5.4]=  shop5 -13.7[-16.3,-11.1]-  shop5_samecov -5.5[-10.1,-0.9]-  vs_judged +8.8[+3.7,+13.9]+
+   mix-nb    top1 -7.9[-10.7,-5.2]-  hit10 -14.1[-19.1,-9.1]-  shop5 -19.6[-22.7,-16.5]-  shop5_samecov -15.6[-18.9,-12.3]-  vs_judged -1.3[-5.1,+2.4]=
+   mix-ease  top1 -1.1[-4.2,+2.1]=  hit10 +3.6[+1.3,+5.9]+  shop5 +3.0[+1.2,+4.8]+  shop5_samecov +2.7[+0.1,+5.3]+  vs_judged +17.0[+14.6,+19.4]+
