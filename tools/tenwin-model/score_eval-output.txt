@@ -1,0 +1,89 @@
+stop thresholds on seeds 1-10 (blend40 gap): 20%>=0.1466  30%>=0.0902  40%>=0.0564  50%>=0.0353  60%>=0.0210
+epoch 10 loss 4.365
+epoch 20 loss 4.208
+epoch 30 loss 4.140
+epoch 40 loss 4.095
+seed 41 done
+epoch 10 loss 4.353
+epoch 20 loss 4.182
+epoch 30 loss 4.130
+epoch 40 loss 4.114
+seed 42 done
+epoch 10 loss 4.310
+epoch 20 loss 4.168
+epoch 30 loss 4.099
+epoch 40 loss 4.068
+seed 43 done
+epoch 10 loss 4.310
+epoch 20 loss 4.155
+epoch 30 loss 4.115
+epoch 40 loss 4.077
+seed 44 done
+epoch 10 loss 4.306
+epoch 20 loss 4.153
+epoch 30 loss 4.105
+epoch 40 loss 4.065
+seed 45 done
+epoch 10 loss 4.379
+epoch 20 loss 4.211
+epoch 30 loss 4.135
+epoch 40 loss 4.111
+seed 46 done
+epoch 10 loss 4.363
+epoch 20 loss 4.201
+epoch 30 loss 4.138
+epoch 40 loss 4.117
+seed 47 done
+epoch 10 loss 4.299
+epoch 20 loss 4.164
+epoch 30 loss 4.105
+epoch 40 loss 4.062
+seed 48 done
+epoch 10 loss 4.396
+epoch 20 loss 4.244
+epoch 30 loss 4.176
+epoch 40 loss 4.136
+seed 49 done
+epoch 10 loss 4.318
+epoch 20 loss 4.159
+epoch 30 loss 4.114
+epoch 40 loss 4.083
+seed 50 done
+
+## shop rand: accuracy (installed) and difference vs installed, %p [95%] over 10 seeds
+clean owned=all installed 69.4% | nofb -1.5[-2.2,-0.8]-  pop -0.2[-0.6,+0.1]=  liftd -11.3[-13.3,-9.3]-  liftr -13.2[-15.5,-10.8]-  blend5 +3.2[+2.7,+3.7]+  blend10 +3.2[+2.7,+3.7]+  blend20 +3.2[+2.8,+3.6]+  blend40 +3.0[+2.6,+3.5]+  blend80 +2.7[+2.3,+3.1]+  mix +2.7[+2.3,+3.0]+
+mixed owned=all installed 69.9% | nofb -1.6[-2.7,-0.4]-  pop -0.6[-1.1,-0.0]-  liftd -13.4[-15.7,-11.1]-  liftr -15.9[-18.8,-13.1]-  blend5 +2.8[+1.9,+3.7]+  blend10 +2.8[+1.9,+3.7]+  blend20 +2.7[+1.9,+3.4]+  blend40 +2.3[+1.7,+2.9]+  blend80 +2.0[+1.3,+2.8]+  mix +2.9[+1.5,+4.3]+
+bronze owned=all installed 69.8% | nofb -3.7[-4.5,-2.8]-  pop -0.2[-0.9,+0.6]=  liftd -17.3[-19.9,-14.8]-  liftr -20.0[-22.8,-17.2]-  blend5 +1.6[+0.7,+2.5]+  blend10 +1.6[+0.7,+2.4]+  blend20 +1.8[+0.9,+2.6]+  blend40 +1.8[+1.0,+2.7]+  blend80 +1.7[+0.8,+2.7]+  mix +2.8[+1.7,+3.8]+
+clean owned=1 installed 69.5% | nofb -6.0[-7.5,-4.5]-  pop +0.0[+0.0,+0.0]=  liftd -18.8[-21.0,-16.6]-  liftr -20.0[-22.2,-17.9]-  blend5 +1.0[+0.1,+1.9]+  blend10 +1.0[+0.1,+2.0]+  blend20 +1.2[+0.4,+1.9]+  blend40 +1.2[+0.5,+1.9]+  blend80 +1.2[+0.4,+1.9]+  mix +0.0[+0.0,+0.0]=
+clean owned=2 installed 68.6% | nofb -0.7[-1.8,+0.4]=  pop +0.2[-0.3,+0.7]=  liftd -10.0[-12.5,-7.4]-  liftr -11.8[-14.5,-9.1]-  blend5 +3.8[+2.9,+4.7]+  blend10 +3.8[+2.9,+4.8]+  blend20 +3.7[+2.9,+4.6]+  blend40 +3.6[+2.7,+4.5]+  blend80 +3.4[+2.8,+4.0]+  mix +0.0[+0.0,+0.0]=
+clean owned=3 installed 69.2% | nofb +0.1[-1.3,+1.6]=  pop +0.0[-0.9,+0.9]=  liftd -9.0[-10.7,-7.3]-  liftr -10.9[-12.9,-9.0]-  blend5 +4.4[+3.6,+5.2]+  blend10 +4.3[+3.5,+5.1]+  blend20 +4.3[+3.5,+5.1]+  blend40 +4.0[+3.1,+5.0]+  blend80 +3.3[+2.4,+4.2]+  mix +5.4[+3.9,+6.8]+
+clean owned=4 installed 70.2% | nofb +0.8[-0.2,+1.7]=  pop -1.3[-1.9,-0.6]-  liftd -7.1[-10.9,-3.3]-  liftr -9.7[-13.8,-5.5]-  blend5 +3.8[+2.9,+4.7]+  blend10 +3.8[+3.0,+4.6]+  blend20 +3.7[+3.0,+4.4]+  blend40 +3.3[+2.6,+4.1]+  blend80 +2.7[+2.0,+3.4]+  mix +5.4[+4.5,+6.3]+
+  judged share 25%: installed 74.2%  nofb 74.2%  pop 73.0%  liftd 63.8%  liftr 61.1%  blend5 77.7%  blend10 77.7%  blend20 77.6%  blend40 77.1%  blend80 76.4%  mix 78.2%
+  not judged share 75%: installed 68.0%  nofb 65.5%  pop 68.0%  liftd 54.8%  liftr 52.9%  blend5 70.7%  blend10 70.7%  blend20 70.7%  blend40 70.7%  blend80 70.4%  mix 70.2%
+
+## shop near: accuracy (installed) and difference vs installed, %p [95%] over 10 seeds
+clean owned=all installed 30.6% | nofb +16.9[+15.1,+18.6]+  pop -6.5[-7.3,-5.8]-  liftd +19.3[+16.6,+22.0]+  liftr +17.6[+14.4,+20.7]+  blend5 +15.0[+13.5,+16.6]+  blend10 +15.2[+13.6,+16.7]+  blend20 +15.5[+13.9,+17.0]+  blend40 +15.5[+14.0,+17.0]+  blend80 +15.1[+13.5,+16.7]+  mix +8.8[+8.1,+9.6]+
+mixed owned=all installed 30.9% | nofb +16.8[+15.0,+18.5]+  pop -7.1[-8.2,-6.0]-  liftd +17.2[+14.2,+20.1]+  liftr +16.0[+12.8,+19.2]+  blend5 +14.7[+12.8,+16.5]+  blend10 +14.8[+12.9,+16.6]+  blend20 +14.9[+13.1,+16.7]+  blend40 +15.0[+13.1,+16.8]+  blend80 +14.3[+12.7,+16.0]+  mix +15.2[+13.4,+17.1]+
+bronze owned=all installed 32.1% | nofb +12.2[+9.9,+14.6]+  pop -8.7[-10.1,-7.3]-  liftd +13.7[+10.4,+17.0]+  liftr +12.3[+8.6,+15.9]+  blend5 +10.3[+8.5,+12.1]+  blend10 +10.4[+8.5,+12.3]+  blend20 +10.7[+8.8,+12.6]+  blend40 +10.8[+8.8,+12.9]+  blend80 +10.5[+8.5,+12.4]+  mix +12.5[+9.9,+15.2]+
+clean owned=1 installed 24.1% | nofb +15.3[+13.0,+17.6]+  pop +0.0[+0.0,+0.0]=  liftd +17.8[+14.4,+21.1]+  liftr +15.8[+12.3,+19.3]+  blend5 +13.1[+11.3,+14.9]+  blend10 +13.3[+11.5,+15.2]+  blend20 +13.7[+12.0,+15.5]+  blend40 +14.1[+12.3,+15.9]+  blend80 +14.3[+12.5,+16.1]+  mix +0.0[+0.0,+0.0]=
+clean owned=2 installed 26.3% | nofb +20.4[+18.2,+22.7]+  pop -2.2[-2.7,-1.8]-  liftd +23.4[+20.3,+26.6]+  liftr +21.7[+17.8,+25.5]+  blend5 +18.8[+16.4,+21.2]+  blend10 +19.0[+16.5,+21.4]+  blend20 +19.4[+17.0,+21.9]+  blend40 +19.5[+16.9,+22.1]+  blend80 +19.1[+16.6,+21.6]+  mix +0.0[+0.0,+0.0]=
+clean owned=3 installed 31.9% | nofb +18.4[+16.4,+20.5]+  pop -7.9[-9.7,-6.2]-  liftd +21.0[+17.9,+24.0]+  liftr +19.4[+15.9,+22.9]+  blend5 +16.5[+15.0,+18.0]+  blend10 +16.6[+15.0,+18.2]+  blend20 +16.7[+15.1,+18.3]+  blend40 +16.7[+15.1,+18.3]+  blend80 +16.1[+14.3,+17.9]+  mix +21.2[+19.5,+22.8]+
+clean owned=4 installed 40.6% | nofb +13.1[+10.9,+15.3]+  pop -16.6[-18.4,-14.8]-  liftd +14.7[+11.2,+18.2]+  liftr +13.1[+9.4,+16.7]+  blend5 +11.5[+9.7,+13.3]+  blend10 +11.5[+9.7,+13.2]+  blend20 +11.7[+10.0,+13.3]+  blend40 +11.4[+9.6,+13.2]+  blend80 +10.5[+8.2,+12.8]+  mix +14.6[+12.3,+16.9]+
+  judged share 25%: installed 54.4%  nofb 54.4%  pop 26.0%  liftd 55.1%  liftr 53.4%  blend5 52.9%  blend10 53.0%  blend20 53.1%  blend40 52.7%  blend80 51.8%  mix 55.1%
+  not judged share 75%: installed 23.3%  nofb 44.7%  pop 23.3%  liftd 47.0%  liftr 45.5%  blend5 42.6%  blend10 42.8%  blend20 43.1%  blend40 43.3%  blend80 43.0%  mix 36.7%
+
+## stop rule on blend40 gap (thresholds from seeds 1-10), test seeds 41-50
+shop | cover target | share recommended | accuracy | of those: fit-build share / acc | popular share / acc
+rand | 20% | 24% | 93.9% | 81% / 94.5% | 19% / 91.2%
+rand | 30% | 36% | 92.6% | 81% / 93.7% | 19% / 88.1%
+rand | 40% | 48% | 90.6% | 78% / 92.0% | 22% / 85.3%
+rand | 50% | 58% | 88.5% | 76% / 90.6% | 24% / 81.9%
+rand | 60% | 68% | 86.0% | 72% / 89.1% | 28% / 78.0%
+near | 20% | 11% | 84.4% | 88% / 84.1% | 12% / 86.4%
+near | 30% | 19% | 80.5% | 86% / 79.9% | 14% / 83.2%
+near | 40% | 28% | 75.7% | 87% / 75.2% | 13% / 78.0%
+near | 50% | 38% | 71.2% | 88% / 70.8% | 12% / 73.1%
+near | 60% | 49% | 66.3% | 88% / 66.1% | 12% / 67.6%
+no-answer shop none: recommended anyway 20%: 2.7%  30%: 5.8%  40%: 10.4%  50%: 16.8%  60%: 25.3%   (installed 'judged' share 24.5%)
+no-answer shop nonenear: recommended anyway 20%: 4.8%  30%: 10.1%  40%: 17.8%  50%: 27.7%  60%: 39.7%   (installed 'judged' share 24.5%)
+exit=0

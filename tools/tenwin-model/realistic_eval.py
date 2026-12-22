@@ -64,6 +64,15 @@ class Hero:
         np.fill_diagonal(B, 0.0)
         self.B = B
         self.ease_seconds = time.perf_counter() - t
+        # EASE on cards seen in >= 2 boards only (cheaper inverse for C#); other cards score 0
+        keep = np.flatnonzero(dfp >= 2)
+        t = time.perf_counter()
+        P2 = np.linalg.inv(C[np.ix_(keep, keep)] + lam * np.eye(len(keep)))
+        B2 = -P2 / np.diag(P2)
+        np.fill_diagonal(B2, 0.0)
+        self.B2 = np.zeros_like(B)
+        self.B2[np.ix_(keep, keep)] = B2
+        self.ease2_seconds = time.perf_counter() - t
 
     def installed(self, owned, fallback=True):
         """Return (scores over all items, judged) like TenWinFitAdvisor.Rank."""
@@ -108,6 +117,9 @@ class Hero:
 
     def pmi_scores(self, owned):
         return self._pooled(owned, self.pmi)
+
+    def ease2_scores(self, owned):
+        return self._pooled(owned, self.B2)
 
     def ease_scores(self, owned):
         return self._pooled(owned, self.B)
@@ -174,6 +186,8 @@ def evaluate(rows, heroes, model, tasks, methods):
                     cache[base] = model.scores(hero, np.array(uniq))
                 elif base == "pmi":
                     cache[base] = H.pmi_scores(uniq)
+                elif base == "ease2":
+                    cache[base] = H.ease2_scores(uniq)
                 elif base == "ease":
                     cache[base] = H.ease_scores(uniq)
             sc = cache[base] + noise
@@ -215,7 +229,7 @@ def main():
     seeds = parse_seeds(a.seeds)
     print(f"window {d['window']} boards {len(rows)} seeds {seeds} pmi-alpha {a.pmi_alpha} ease-lambda {a.ease_lambda}")
     cfgs = [(al, la) for al in a.pmi_alpha for la in a.ease_lambda]
-    methods = ["installed", "old", "nofb", "pmi", "nb", "ease", "mix-pmi", "mix-nb", "mix-ease"]
+    methods = ["installed", "old", "nofb", "pmi", "nb", "ease", "ease2", "mix-pmi", "mix-nb", "mix-ease", "mix-ease2"]
     if not a.no_model:
         methods[2:2] = ["model", "mix-model"]
     acc = {}  # (cfg, method, cond, k|all, metric) -> per-seed list
