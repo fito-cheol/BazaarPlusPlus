@@ -19,7 +19,12 @@ public static class Scoring
                 }
         }
         var seeds = runs.Values.Select(x => x.Keys.ToHashSet()).Aggregate((a, b) => { a.IntersectWith(b); return a; }).Order().ToList();
-        Console.WriteLine($"{split}: 세 에이전트가 모두 끝낸 시드 {seeds.Count}개");
+        Console.WriteLine($"{split}: 모든 에이전트가 끝낸 시드 {seeds.Count}개");
+        if (seeds.Count == 0)
+        {
+            Console.Error.WriteLine("비교할 결과가 없습니다. 먼저 play로 같은 시드를 돌리세요.");
+            return 1;
+        }
         Console.WriteLine();
         Console.WriteLine("| 에이전트 | 판 | 끝까지 진행 | 불법 선택 | 평균 승수 (95% 구간) | 10승 비율 (95% 구간) | 전투 중 계산 불가 |");
         Console.WriteLine("|---|---|---|---|---|---|---|");

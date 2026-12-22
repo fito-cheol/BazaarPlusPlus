@@ -10,17 +10,17 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
 {
     public static OpponentPool Pool = new([]);
 
-    public int Opponents { get; init; } = Knob("AI_OPPONENTS", 4);
-    public int Seeds { get; init; } = Knob("AI_SEEDS", 2);
-    public int Rollouts { get; init; } = Knob("AI_ROLLOUTS", 2);
-    public double FitWeight { get; init; } = Knob("AI_FIT_PCT", 3) / 100.0;
-    public double GoldWeight { get; init; } = Knob("AI_GOLD_PERMILLE", 3) / 1000.0;
+    public int Opponents { get; init; } = Knob("RUNAI_OPPONENTS", 4);
+    public int Seeds { get; init; } = Knob("RUNAI_SEEDS", 2);
+    public int Rollouts { get; init; } = Knob("RUNAI_ROLLOUTS", 2);
+    public double FitWeight { get; init; } = Knob("RUNAI_FIT_PCT", 3) / 100.0;
+    public double GoldWeight { get; init; } = Knob("RUNAI_GOLD_PERMILLE", 3) / 1000.0;
 
     /// <summary>개발용 조정 손잡이. 시험용 측정은 기본값(코드에 적힌 값)으로만 한다.</summary>
     private static int Knob(string name, int fallback) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : fallback;
 
-    public string Name => "ai" + Environment.GetEnvironmentVariable("AI_TAG");
+    public string Name => "ai" + Environment.GetEnvironmentVariable("RUNAI_TAG");
 
     private readonly Dictionary<string, (double Score, double Blocked)> _cache = [];
     private int _rerolls;

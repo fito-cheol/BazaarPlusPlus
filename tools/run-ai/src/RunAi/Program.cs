@@ -38,10 +38,10 @@ switch (args.FirstOrDefault())
         var agentName = args[1];
         var test = args[2] == "test";
         var (from, to) = (int.Parse(args[3]), int.Parse(args[4]));
-        // 시험용 측정은 코드에 적힌 기본값으로만 한다. 개발용 조정 손잡이(AI_*)가 켜져 있으면 멈춘다.
-        if (test && Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k => k.StartsWith("AI_", StringComparison.Ordinal)))
+        // 시험용 측정은 코드에 적힌 기본값으로만 한다. 개발용 조정 손잡이(RUNAI_*)가 켜져 있으면 멈춘다.
+        if (test && Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k => k.StartsWith("RUNAI_", StringComparison.Ordinal)))
         {
-            Console.Error.WriteLine("시험용 측정에는 AI_* 환경 변수를 쓸 수 없습니다.");
+            Console.Error.WriteLine("시험용 측정에는 RUNAI_* 환경 변수를 쓸 수 없습니다.");
             return 2;
         }
         var (rules, fighter, _) = Load(test);
