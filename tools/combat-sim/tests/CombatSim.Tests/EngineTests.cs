@@ -132,6 +132,19 @@ public class EngineTests
     }
 
     [Fact]
+    public void 작은_회복도_화상을_적어도_1_줄인다()
+    {
+        // 화상 8에 회복 5: 5%는 0.25라 반올림하면 0이지만, 실제로는 8 → 7(62e5 82프레임).
+        var (_, _, states) = Run(
+            new() { ["h"] = Definition(Ability(Fired, Act("TActionPlayerHeal", Self))) },
+            [Card("a", "h", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("HealAmount", 5)])],
+            player: new() { ["Burn"] = 8, ["Health"] = 500 });
+        var (_, _, baseline) = Run([], [], player: new() { ["Burn"] = 8, ["Health"] = 500 });
+        // 화상이 10프레임마다 스스로 줄어드는 것과 겹치지 않게, 회복이 없을 때와 비교한다.
+        Assert.Equal(baseline[45]["P.Burn"] - 1, states[45]["P.Burn"]);
+    }
+
+    [Fact]
     public void 화상은_방어막에_절반만_들어가고_1이면_멈춘다()
     {
         var (_, _, states) = Run([], [], opponent: new() { ["Burn"] = 7, ["Shield"] = 1000 });

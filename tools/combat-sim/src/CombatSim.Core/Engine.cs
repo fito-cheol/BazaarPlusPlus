@@ -506,10 +506,11 @@ public sealed class Engine
         var before = target.V[Attr.Health];
         var after = Math.Min(target.V[Attr.HealthMax], before + amount);
         SetVital(target, Attr.Health, Math.Max(before, after), source);
-        // 회복량의 5%만큼 화상과 독을 줄인다. 남는 값을 짝수 쪽으로 반올림한다(192, 회복 90 → 188 관찰).
+        // 회복량의 5%만큼 화상과 독을 줄인다. 남는 값을 짝수 쪽으로 반올림하고, 적어도 1은 줄인다
+        // (192, 회복 90 → 188 / 화상 8, 회복 5 → 7 관찰).
         foreach (var status in new[] { Attr.Burn, Attr.Poison })
-            if (cleanse && target.V[status] > 0)
-                SetVital(target, status, Math.Max(0, Clamp(target.V[status] - (amount * 0.05))), source);
+            if (cleanse && amount > 0 && target.V[status] > 0)
+                SetVital(target, status, Math.Max(0, Math.Min(target.V[status] - 1, Clamp(target.V[status] - (amount * 0.05)))), source);
         if (before + amount > target.V[Attr.HealthMax])
             Raise(new GameEvent
             {
