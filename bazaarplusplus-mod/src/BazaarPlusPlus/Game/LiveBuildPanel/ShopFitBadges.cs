@@ -117,10 +117,11 @@ internal sealed class ShopFitBadges : MonoBehaviour
         var stashMask = TheBazaar.Data.Run?.Player?.Stash?.Container is { } stash
             ? (int)(stash.UnlockedSockets & TenWinPlacementAdvisor.AllUnlocked)
             : (int?)null;
-        int? free = unlocked is { } mask && stashMask is { } stashOpen
-            ? CountBits(mask) - walk.Board.Sum(card => SizeOf(card.Size))
-                + CountBits(stashOpen) - walk.Stash.Sum(card => SizeOf(card.Size))
-            : null;
+        int? boardFree = unlocked is { } mask ? CountBits(mask) - walk.Board.Sum(card => SizeOf(card.Size)) : null;
+        int? stashFree = stashMask is { } stashOpen ? CountBits(stashOpen) - walk.Stash.Sum(card => SizeOf(card.Size)) : null;
+        int? free = boardFree + stashFree;
+        // One card sits on the board or in the stash: the larger free area decides.
+        int? place = boardFree is { } onBoard && stashFree is { } inStash ? Math.Max(onBoard, inStash) : null;
         var tomorrow = Tomorrow(walk.Board.Concat(walk.Stash));
         var economy = walk.Shop.Where(card => ShopCardTraits.Of(card.TemplateId).Economy).Select(card => card.TemplateId).ToHashSet();
         var day = TheBazaar.Data.Run?.Day is { } runDay ? (int)runDay : (int?)null;
@@ -131,13 +132,16 @@ internal sealed class ShopFitBadges : MonoBehaviour
             gold,
             free,
             tomorrow,
-            ShopActionAdvisor.GoldTarget(walk.Hero?.ToString(), day)
+            ShopActionAdvisor.GoldTarget(walk.Hero?.ToString(), day),
+            place
         );
         BppLog.InfoEvent(
             new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.shop_action.slots"),
             ("board_mask", unlocked),
             ("stash_mask", stashMask),
             ("free", free),
+            ("place", place),
+            ("basis", result.Basis.ToString()),
             ("tomorrow", tomorrow.Count),
             ("kind", action.Kind.ToString())
         );
@@ -171,11 +175,12 @@ internal sealed class ShopFitBadges : MonoBehaviour
             _badges.Add(
                 new Badge(
                     controller,
-                    economy.Contains(card.TemplateId)
-                        ? L.Resolve(new LocalizedTextSet("economy", "经济", null, "Ökonomie", "economia", "경제", "economia"))
-                        : isTop && placement != null
+                    (economy.Contains(card.TemplateId)
+                        ? L.Resolve(new LocalizedTextSet("economy", "经济", null, "Ökonomie", "economia", "경제", "economia")) + " "
+                        : string.Empty)
+                        + (isTop && placement != null
                             ? TenWinPlacementAdvisor.BadgeText(value, placement)
-                            : $"{value}%",
+                            : $"{value}%"),
                     isTop
                 )
             );

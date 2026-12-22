@@ -19,40 +19,49 @@ public sealed class TenWinFitAdvisorTests
     ) => Enumerable.Range(0, count).Select(_ => (IReadOnlyCollection<Guid>)items).ToArray();
 
     [Fact]
-    public void RanksShopItemsByShareOfBuildsWithAllOwnedItems()
+    public void RanksShopItemsOverTheFortyClosestBuilds()
     {
-        var builds = Repeat(15, Owned, Good)
-            .Concat(Repeat(5, Owned, Bad))
+        var builds = Repeat(25, Owned, Owned2, Good)
+            .Concat(Repeat(15, Owned, Owned2, Bad))
             .Concat(Repeat(30, Bad, Other))
             .ToArray();
 
-        var result = TenWinFitAdvisor.Rank(builds, new[] { Owned }, new[] { Bad, Good });
+        var result = TenWinFitAdvisor.Rank(builds, new[] { Owned, Owned2 }, new[] { Bad, Good });
 
-        Assert.Equal(TenWinFitBasis.AllOwned, result.Basis);
-        Assert.Equal(20, result.SampleCount);
+        Assert.Equal(TenWinFitBasis.Nearest, result.Basis);
+        Assert.Equal(40, result.SampleCount);
         Assert.Equal(Good, result.Fits[0].TemplateId);
-        Assert.Equal(75, result.Fits[0].Percent);
-        Assert.Equal(25, result.Fits[1].Percent);
+        Assert.Equal(62, result.Fits[0].Percent); // 62.5, banker rounding
+        Assert.Equal(38, result.Fits[1].Percent);
     }
 
     [Fact]
-    public void FallsBackToHalfOwnedThenHero()
+    public void RareSharedCardsWeighMoreThanCommonOnes()
     {
-        // Only 5 builds hold both owned items; 25 hold at least one.
-        var builds = Repeat(5, Owned, Owned2, Good)
-            .Concat(Repeat(20, Owned, Bad))
-            .Concat(Repeat(10, Other))
+        var rare = G(6);
+        // Rare+Owned (score log 4 + log 1.6) beats Owned+Owned2 (log 1.6 + log 2.67).
+        var builds = Repeat(20, rare, Owned, Good)
+            .Concat(Repeat(30, Owned, Owned2, Bad))
+            .Concat(Repeat(30, Other))
             .ToArray();
 
-        var half = TenWinFitAdvisor.Rank(builds, new[] { Owned, Owned2 }, new[] { Good, Bad });
-        Assert.Equal(TenWinFitBasis.HalfOwned, half.Basis);
-        Assert.Equal(25, half.SampleCount);
-        Assert.Equal(Bad, half.Fits[0].TemplateId);
+        var result = TenWinFitAdvisor.Rank(builds, new[] { rare, Owned, Owned2 }, new[] { Good, Bad });
 
-        var hero = TenWinFitAdvisor.Rank(builds, new[] { G(9) }, new[] { Other });
+        Assert.Equal(TenWinFitBasis.Nearest, result.Basis);
+        Assert.Equal(20, result.Fits.Single(fit => fit.TemplateId == Good).MatchCount);
+        Assert.Equal(20, result.Fits.Single(fit => fit.TemplateId == Bad).MatchCount);
+    }
+
+    [Fact]
+    public void FallsBackToHeroWhenClosestBuildsShareUnderTwoCards()
+    {
+        var builds = Repeat(10, Owned, Good).Concat(Repeat(60, Owned2, Bad)).ToArray();
+
+        var hero = TenWinFitAdvisor.Rank(builds, new[] { Owned, Owned2 }, new[] { Good, Bad });
+
         Assert.Equal(TenWinFitBasis.Hero, hero.Basis);
-        Assert.Equal(35, hero.SampleCount);
-        Assert.Equal(29, hero.Fits[0].Percent);
+        Assert.Equal(70, hero.SampleCount);
+        Assert.Equal(86, hero.Fits[0].Percent);
     }
 
     [Fact]

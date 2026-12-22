@@ -33,6 +33,9 @@ public enum ShopActionKind
     /// <summary>No shop card appears in the similar ten-win builds.</summary>
     NoMatch,
 
+    /// <summary>The closest builds share too few owned cards: no similar build to judge by.</summary>
+    NotSimilar,
+
     /// <summary>Gold, prices or free slots could not be read.</summary>
     Unknown,
 }
@@ -51,6 +54,12 @@ public sealed record ShopAction(
     int? GoldTarget
 )
 {
+    /// <summary>The sample is the closest builds to the owned cards (false: whole hero).</summary>
+    public bool Similar { get; init; }
+
+    /// <summary>The suggested card is an economy card.</summary>
+    public bool CardIsEconomy { get; init; }
+
     /// <summary>Slots to clear before tomorrow's items arrive (null: no warning).</summary>
     public int? ClearForTomorrow =>
         Tomorrow is { Count: > 0, CountUnknown: false } items
@@ -73,6 +82,8 @@ public static class ShopActionAdvisor
     /// <summary>Minimum fit for a buy; the card must also beat its hero-wide share.</summary>
     public const int MinimumPercent = 10;
 
+    // free: board + stash free slots (tomorrow's small items); place: the larger of the board's and
+    // the stash's free slots, since one card sits in one of them.
     public static ShopAction Recommend(
         IReadOnlyList<IReadOnlyCollection<Guid>> heroBuilds,
         IReadOnlyCollection<Guid> owned,
@@ -80,27 +91,42 @@ public static class ShopActionAdvisor
         int? gold,
         int? free,
         TomorrowItems? tomorrow,
-        int? goldTarget
+        int? goldTarget,
+        int? place = null
     )
     {
-        var economy = shop.Where(o => o.Economy).Select(o => o.TemplateId).Distinct().ToArray();
-        var candidates = shop.Where(o => !o.Economy && !owned.Contains(o.TemplateId))
+        place ??= free;
+        var candidates = shop.Where(o => !owned.Contains(o.TemplateId))
             .GroupBy(o => o.TemplateId)
             .ToDictionary(g => g.Key, g => g.First());
         var fits = TenWinFitAdvisor.Rank(heroBuilds, owned, candidates.Keys);
+        var similar = fits.Basis == TenWinFitBasis.Nearest;
+        int HeroPercent(Guid id) =>
+            TenWinFitAdvisor.Rank(heroBuilds, Array.Empty<Guid>(), new[] { id }).Fits[0].Percent;
+        bool Passes(TenWinFit fit) =>
+            similar && fit.Percent >= MinimumPercent && fit.Percent >= HeroPercent(fit.TemplateId);
+        // Economy cards below the threshold: ten-win stats cannot price them.
+        var economy = fits.Fits.Where(fit => candidates[fit.TemplateId].Economy && !Passes(fit)).Select(fit => fit.TemplateId).ToArray();
         ShopAction Make(ShopActionKind kind, TenWinFit? card = null, int hero = 0, int? price = null, int? left = null, int? shortBy = null, int size = 1) =>
-            new(kind, card, hero, price, left, shortBy, fits.SampleCount, economy, free, tomorrow, goldTarget) { BoughtSize = size };
+            new(kind, card, hero, price, left, shortBy, fits.SampleCount, economy, free, tomorrow, goldTarget)
+            {
+                BoughtSize = size,
+                Similar = similar,
+                CardIsEconomy = card != null && candidates[card.TemplateId].Economy,
+            };
 
         if (gold is not { } money || fits.SampleCount == 0)
             return Make(ShopActionKind.Unknown);
         var best = fits.Fits.FirstOrDefault();
         if (best == null || best.MatchCount == 0)
             return Make(ShopActionKind.NoMatch);
-        var heroPercent = TenWinFitAdvisor.Rank(heroBuilds, Array.Empty<Guid>(), new[] { best.TemplateId }).Fits[0].Percent;
-        if (best.Percent < MinimumPercent || best.Percent < heroPercent)
+        var heroPercent = HeroPercent(best.TemplateId);
+        if (!similar)
+            return Make(ShopActionKind.NotSimilar, best, heroPercent);
+        if (!Passes(best))
             return Make(ShopActionKind.Weak, best, heroPercent);
         var offer = candidates[best.TemplateId];
-        if (offer.Price is not { } price || free is not { } open)
+        if (offer.Price is not { } price || place is not { } open)
             return Make(ShopActionKind.Unknown, best, heroPercent);
         if (price > money)
             return Make(ShopActionKind.ShortGold, best, heroPercent, price, money, price - money);
@@ -121,7 +147,9 @@ public static class ShopActionAdvisor
         var first = new List<string>();
         var name = action.Card is { } c ? nameOf(c.TemplateId) : string.Empty;
         var shares = action.Card is { } card
-            ? F(T("this build {0}% · whole hero {1}% (n={2})", "지금 빌드 {0}% · 영웅 전체 {1}% (n={2})"), N(card.Percent), N(action.HeroPercent), N(action.SampleCount))
+            ? action.Similar
+                ? F(T("used by {0} of the {1} ten-win builds closest to mine · whole hero {2}%", "내 카드와 가장 비슷한 10승 빌드 {1}개 중 {0}개가 씀 · 영웅 전체 {2}%"), N(card.MatchCount), N(action.SampleCount), N(action.HeroPercent))
+                : F(T("whole-hero ten-win builds {0}%", "영웅 전체 10승 빌드 {0}%"), N(action.HeroPercent))
             : null;
         switch (action.Kind)
         {
@@ -136,7 +164,10 @@ public static class ShopActionAdvisor
                 first.Add(F(T("{0} fits but needs {1} more slot(s)", "{0}가 맞지만 {1}칸 부족"), name, N(action.Short!.Value)));
                 break;
             case ShopActionKind.Weak:
-                first.Add(F(T("Cannot judge · best card is used by only {0}% of similar ten-win builds", "판단 불가 · 가장 맞는 카드도 비슷한 10승 빌드 {0}%만 씀"), N(action.Card!.Percent)));
+                first.Add(F(T("Cannot judge · best card is used by only {0} of the {1} closest ten-win builds", "판단 불가 · 가장 맞는 카드도 내 카드와 가장 비슷한 10승 빌드 {1}개 중 {0}개만 씀"), N(action.Card!.MatchCount), N(action.SampleCount)));
+                break;
+            case ShopActionKind.NotSimilar:
+                first.Add(T("Cannot judge · no similar build", "판단 불가 · 비슷한 빌드 없음") + " · " + name);
                 break;
             case ShopActionKind.NoMatch:
                 first.Add(T("Cannot judge · no shop card appears in similar ten-win builds", "판단 불가 · 비슷한 10승 빌드에 나온 상점 카드 없음"));
@@ -145,6 +176,8 @@ public static class ShopActionAdvisor
                 first.Add(T("Cannot judge (gold, price or slots unreadable)", "판단 불가 (골드·가격·칸을 못 읽음)"));
                 break;
         }
+        if (action.CardIsEconomy && action.Kind is ShopActionKind.Buy or ShopActionKind.ShortGold or ShopActionKind.NoRoom)
+            first.Add(T("economy card", "경제 카드"));
         if (shares != null)
             first.Add(shares);
 
@@ -166,7 +199,11 @@ public static class ShopActionAdvisor
         }
         if (action.Kind == ShopActionKind.Buy && action.GoldTarget is { } target && action.GoldLeft < target)
             second.Add(F(T("{0} below the guide's {1}-gold target", "공략 목표 {1}골드보다 {0} 적음"), N(target - action.GoldLeft!.Value), N(target)));
-        second.Add(T("% = share of similar ten-win builds using the card", "% = 비슷한 10승 빌드가 쓰는 비율"));
+        second.Add(
+            action.Similar
+                ? F(T("% = share of the {0} ten-win builds closest to mine using the card", "% = 내 카드와 가장 비슷한 10승 빌드 {0}개 중 쓰는 비율"), N(action.SampleCount))
+                : T("% = share of the hero's ten-win builds using the card", "% = 영웅 전체 10승 빌드가 쓰는 비율")
+        );
         return new[] { string.Join(" · ", first), string.Join(" · ", second) };
     }
 

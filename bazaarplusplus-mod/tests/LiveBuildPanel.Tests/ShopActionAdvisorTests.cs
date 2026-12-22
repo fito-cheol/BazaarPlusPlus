@@ -17,16 +17,20 @@ public sealed class ShopActionAdvisorTests
     private static IEnumerable<IReadOnlyCollection<Guid>> N(int count, params Guid[] cards) =>
         Enumerable.Range(0, count).Select(_ => (IReadOnlyCollection<Guid>)cards);
 
-    // Owning A leaves 31 builds: Good 20 (65%, hero 20%), Weak 10 (32%, hero 40%), Rare 1 (3%).
-    private static readonly IReadOnlyCollection<Guid>[] Builds = N(20, A, Good)
-        .Concat(N(10, A, Weak))
-        .Concat(N(1, A, Rare))
+    private static readonly Guid B = G(7);
+    private static readonly Guid[] Owned = { A, B };
+
+    // The 40 builds closest to A+B: Good 20 (50%, hero 20%), Weak 10 (25%, hero 40%), Rare 1.
+    private static readonly IReadOnlyCollection<Guid>[] Builds = N(20, A, B, Good)
+        .Concat(N(10, A, B, Weak))
+        .Concat(N(1, A, B, Rare))
+        .Concat(N(9, A, B))
         .Concat(N(30, Weak))
-        .Concat(N(39, Other))
+        .Concat(N(30, Other))
         .ToArray();
 
     private static ShopAction Run(int? gold, int? free, params ShopOffer[] shop) =>
-        ShopActionAdvisor.Recommend(Builds, new[] { A }, shop, gold, free, null, null);
+        ShopActionAdvisor.Recommend(Builds, Owned, shop, gold, free, null, null);
 
     private static string Text(ShopAction action) =>
         string.Join("\n", ShopActionAdvisor.Describe(action, id => id == Good ? "Good" : id == Coin ? "Coin" : "Card"));
@@ -38,7 +42,7 @@ public sealed class ShopActionAdvisorTests
         Assert.Equal(ShopActionKind.Buy, action.Kind);
         Assert.Equal(Good, action.Card!.TemplateId);
         Assert.Equal(4, action.GoldLeft);
-        Assert.Contains("this build 65% · whole hero 20%", Text(action));
+        Assert.Contains("used by 20 of the 40 ten-win builds closest to mine · whole hero 20%", Text(action));
     }
 
     [Fact]
@@ -66,11 +70,11 @@ public sealed class ShopActionAdvisorTests
     {
         var action = Run(10, 2, new ShopOffer(Rare, 3));
         Assert.Equal(ShopActionKind.Weak, action.Kind);
-        Assert.StartsWith("Cannot judge · best card is used by only 3%", Text(action));
+        Assert.StartsWith("Cannot judge · best card is used by only 1 of the 40", Text(action));
     }
 
     [Fact]
-    public void EconomyCardIsFlaggedNotRanked()
+    public void EconomyCardBelowThresholdIsFlaggedNotRanked()
     {
         var action = Run(10, 2, new ShopOffer(Coin, 1, Economy: true), new ShopOffer(Good, 6));
         Assert.Equal(Good, action.Card!.TemplateId);
@@ -79,15 +83,43 @@ public sealed class ShopActionAdvisorTests
     }
 
     [Fact]
+    public void EconomyCardAboveThresholdIsSuggestedAndMarked()
+    {
+        var action = Run(10, 2, new ShopOffer(Good, 6, Economy: true));
+        Assert.Equal(ShopActionKind.Buy, action.Kind);
+        Assert.True(action.CardIsEconomy);
+        Assert.Empty(action.Economy);
+        Assert.Contains("economy card · used by 20", Text(action));
+    }
+
+    [Fact]
+    public void NoSimilarBuildMeansNoBuy()
+    {
+        var action = ShopActionAdvisor.Recommend(Builds, new[] { A }, new[] { new ShopOffer(Good, 6) }, 10, 2, null, null);
+        Assert.Equal(ShopActionKind.NotSimilar, action.Kind);
+        Assert.Contains("Cannot judge · no similar build", Text(action));
+        Assert.Contains("whole-hero ten-win builds 20%", Text(action));
+    }
+
+    [Fact]
+    public void PlacementNeedsOneAreaLargeEnough()
+    {
+        // 1 free board + 1 free stash = 2 total, but a medium card fits in neither.
+        var action = ShopActionAdvisor.Recommend(Builds, Owned, new[] { new ShopOffer(Good, 6, 2) }, 10, 2, null, null, place: 1);
+        Assert.Equal(ShopActionKind.NoRoom, action.Kind);
+        Assert.Equal(1, action.Short);
+    }
+
+    [Fact]
     public void WarnsToClearSlotsForTomorrowsItems()
     {
         var shop = new[] { new ShopOffer(Good, 6) };
-        var action = ShopActionAdvisor.Recommend(Builds, new[] { A }, shop, 10, 2, new TomorrowItems(2, false, 1), null);
+        var action = ShopActionAdvisor.Recommend(Builds, Owned, shop, 10, 2, new TomorrowItems(2, false, 1), null);
         Assert.Equal(1, action.ClearForTomorrow);
         Assert.Contains("2 items tomorrow · 1 free → clear 1", Text(action));
         Assert.Contains("1 card(s) also give items each hour", Text(action));
 
-        var unknown = ShopActionAdvisor.Recommend(Builds, new[] { A }, shop, 10, 2, new TomorrowItems(0, true, 0), null);
+        var unknown = ShopActionAdvisor.Recommend(Builds, Owned, shop, 10, 2, new TomorrowItems(0, true, 0), null);
         Assert.Contains("tomorrow's item count unknown", Text(unknown));
     }
 
@@ -96,7 +128,7 @@ public sealed class ShopActionAdvisorTests
     {
         // 2 items: one medium (2 slots), one of unknown size (1 slot) → 3 slots; 2 free, buy 1 → clear 2.
         var items = new TomorrowItems(2, false, 0, Slots: 3, SizeUnknown: 1);
-        var action = ShopActionAdvisor.Recommend(Builds, new[] { A }, new[] { new ShopOffer(Good, 6) }, 10, 2, items, null);
+        var action = ShopActionAdvisor.Recommend(Builds, Owned, new[] { new ShopOffer(Good, 6) }, 10, 2, items, null);
         Assert.Equal(2, action.ClearForTomorrow);
         Assert.Contains("clear 2 (1 of unknown size, counted as 1 slot)", Text(action));
     }
@@ -106,7 +138,7 @@ public sealed class ShopActionAdvisorTests
     {
         Assert.Equal(20, ShopActionAdvisor.GoldTarget("Jules", 4));
         Assert.Null(ShopActionAdvisor.GoldTarget("Vanessa", 4));
-        var action = ShopActionAdvisor.Recommend(Builds, new[] { A }, new[] { new ShopOffer(Good, 6) }, 10, 2, null, 20);
+        var action = ShopActionAdvisor.Recommend(Builds, Owned, new[] { new ShopOffer(Good, 6) }, 10, 2, null, 20);
         Assert.Equal(ShopActionKind.Buy, action.Kind);
         Assert.Contains("16 below the guide's 20-gold target", Text(action));
     }
@@ -117,7 +149,7 @@ public sealed class ShopActionAdvisorTests
         var lines = ShopActionAdvisor.Describe(Run(10, 2, new ShopOffer(Good, 6)), _ => "X");
         Assert.True(lines.Count <= 2);
         Assert.All(lines, line => Assert.DoesNotContain("\n", line));
-        Assert.Contains("% = share of similar ten-win builds", lines[1]);
+        Assert.Contains("% = share of the 40 ten-win builds closest to mine", lines[1]);
         Assert.DoesNotContain("win rate", string.Join(" ", lines));
     }
 
