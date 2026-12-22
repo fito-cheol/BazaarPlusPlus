@@ -202,7 +202,17 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
 
     // ---------------- 적용 ----------------
 
+    /// <summary>지금 Apply의 로그(실제 판에서만, 앞보기에서는 null). 합치기·등급 올림을 남긴다. 결정에는 쓰지 않는다.</summary>
+    [ThreadStatic] private static List<string>? _log;
+
     public void Apply(RunState s, GameAction a, IFighter fighter, Random rng, List<string>? log = null)
+    {
+        _log = log;
+        try { ApplyInner(s, a, fighter, rng, log); }
+        finally { _log = null; }
+    }
+
+    private void ApplyInner(RunState s, GameAction a, IFighter fighter, Random rng, List<string>? log)
     {
         switch (a.Kind)
         {
@@ -276,7 +286,11 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             case "Upgrade":
                 var target = s.Items.FirstOrDefault(i => i.Id == o.Name);
                 if (target != null)
+                {
+                    var from = target.Tier;
                     target.Tier = Math.Min(target.Tier + 1, data.TierRange(target.Template).High);
+                    _log?.Add($"    등급 올림 {target.Name} {GameData.Tiers[from]}→{GameData.Tiers[target.Tier]}");
+                }
                 break;
         }
     }
@@ -288,6 +302,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         if (fuse != null)
         {
             fuse.Tier++;
+            _log?.Add($"    합치기 {fuse.Name} → {GameData.Tiers[Math.Min(fuse.Tier, GameData.Tiers.Length - 1)]}");
             return true;
         }
         var size = ItemSize(template);
@@ -311,6 +326,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             Id = $"v{s.NextId++}", Template = template, Name = GameData.Str(def, "InternalName"),
             Type = GameData.Str(def, "Type"), Tier = tier, Size = GameData.SizeOf(GameData.Str(def, "Size")),
             Section = section, Socket = socket, Tags = GameData.Strs(def, "Tags"), HiddenTags = GameData.Strs(def, "HiddenTags"),
+            Heroes = GameData.Strs(def, "Heroes"),
         };
     }
 
@@ -468,10 +484,8 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 return;
             case "PedestalEncounter":
                 s.Xp += Int(def, "ExperienceAwardUponSelection");
-                var upgradable = s.Items.Where(i => i.Tier < data.TierRange(i.Template).High).ToList();
-                if (upgradable.Count > 0)
-                    s.Pending.Add(new PendingPick("받침대", upgradable.Select(i =>
-                        new Offer("Upgrade", i.Template, i.Id, i.Tier + 1, 0)).ToList(), true, true));
+                if (Pedestal(s, def) is { } pedestal)
+                    s.Pending.Add(pedestal);
                 CheckLevel(s, rng);
                 AfterSelection(s, rng);
                 return;
@@ -579,6 +593,25 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     }
 
     /// <summary>
+    /// 받침대: 카드 자료의 Behavior와 SelectionCriteria를 따른다.
+    /// 올리기(TPedestalBehaviorUpgrade)는 조건(예: B1&B2는 Bronze만)에 맞는 아이템 중 하나를 한 등급 올리는 고르기다.
+    /// 인챈트 받침대는 인챈트를 아직 넣지 않아 아무것도 하지 않고 못 푼 효과로 센다(예전에는 등급 올림으로 바꿔 줬다).
+    /// </summary>
+    private PendingPick? Pedestal(RunState s, JsonElement def)
+    {
+        var behavior = def.TryGetProperty("Behavior", out var b) && b.ValueKind == JsonValueKind.Object ? GameData.Str(b, "$type") : "";
+        if (behavior != "TPedestalBehaviorUpgrade")
+        {
+            Spawner.Count("pedestal " + behavior);
+            return null;
+        }
+        var criteria = def.TryGetProperty("SelectionCriteria", out var c) ? c : default;
+        var targets = s.Items.Where(i => i.Tier < data.TierRange(i.Template).High && Spawner.CardCondition(criteria, i)).ToList();
+        return targets.Count == 0 ? null : new PendingPick("받침대", targets.Select(i =>
+            new Offer("Upgrade", i.Template, i.Id, i.Tier + 1, 0)).ToList(), true, true);
+    }
+
+    /// <summary>
     /// 고르기 안에서 고른 것이 만남이면(레벨업의 Argenta·Chef Brolin·Silver Loot 등) 그 만남의 선택지를 바로 다음 고르기로 연다.
     /// 근거: 기록 레벨업에서 Chef Brolin을 고르면 「[EncounterStep] Add Stove」와 아이템 고르기가 이어진다(b59051c3·e26c46a0 2일 4시).
     /// 받침대(Pedestal)형은 만남 고르기와 같이 아이템 하나의 등급을 올리는 고르기로 줄인다(추정, 받침대 만남과 같은 가정).
@@ -589,10 +622,8 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         var type = GameData.Str(def, "Type");
         if (type == "PedestalEncounter")
         {
-            var upgradable = s.Items.Where(i => i.Tier < data.TierRange(i.Template).High).ToList();
-            if (upgradable.Count > 0)
-                s.Pending.Insert(0, new PendingPick("받침대", upgradable.Select(i =>
-                    new Offer("Upgrade", i.Template, i.Id, i.Tier + 1, 0)).ToList(), true, true));
+            if (Pedestal(s, def) is { } pedestal)
+                s.Pending.Insert(0, pedestal);
             return;
         }
         if (type != "EventEncounter" || !def.TryGetProperty("SelectionContext", out var sc) || sc.ValueKind != JsonValueKind.Object

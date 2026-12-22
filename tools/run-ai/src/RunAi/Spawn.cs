@@ -364,6 +364,14 @@ public sealed class Spawner(GameData data)
             case "TCardConditionalTag":
                 hit = GameData.Strs(c, "Tags").Intersect(card.Tags).Any();
                 break;
+            case "TCardConditionalType":
+                hit = GameData.Str(c, "CardType") == card.Type;
+                break;
+            case "TCardConditionalHero":
+                // Operator Any = 이 영웅들의 카드, None = 아닌 카드(레벨업 조건과 같은 읽기).
+                var listed = GameData.Strs(c, "Heroes").Intersect(card.Heroes).Any();
+                hit = GameData.Str(c, "Operator") == "None" ? !listed : listed;
+                break;
             default:
                 Count("card condition " + GameData.Str(c, "$type"));
                 return true;

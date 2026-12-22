@@ -272,6 +272,31 @@ public class GameDataTests
     }
 
     [Fact]
+    public void B1_and_b2_upgrades_only_a_bronze_item_and_logs_it()
+    {
+        const string b1b2 = "0c410bf1-d560-4bc3-80db-ee06e882a447";
+        var rules = MakeRules();
+        var s = rules.NewRun("Karnok", new Random(1));
+        s.Items.Clear();
+        // Bronze로 시작할 수 있는 아이템 2개를 Bronze·Silver로 하나씩 둔다.
+        var bronzeCapable = Data.Value.ItemIds.Where(id => GameData.Str(Data.Value.Card(id), "Type") == "Item"
+            && GameData.Str(Data.Value.Card(id), "StartingTier") == "Bronze" && GameData.Str(Data.Value.Card(id), "Size") == "Small").Take(2).ToList();
+        Assert.True(rules.Gain(s, bronzeCapable[0], 0));
+        Assert.True(rules.Gain(s, bronzeCapable[1], 1));
+        s.Phase = Phase.Pick;
+        s.Free = true;
+        s.Offers = [new Offer("Step", b1b2, "B1&B2 - Upgrade a Bronze-tier item (Level Up)", 1, 0)];
+        rules.Apply(s, new GameAction("Pick", 0), new Always(true), new Random(1));
+        var offer = Assert.Single(s.Offers);
+        Assert.Equal("Upgrade", offer.Kind);
+        Assert.Equal(bronzeCapable[0], offer.Template);
+        var log = new List<string>();
+        rules.Apply(s, new GameAction("Pick", 0), new Always(true), new Random(1), log);
+        Assert.Equal(1, s.Items.Single(i => i.Template == bronzeCapable[0]).Tier);
+        Assert.Contains(log, l => l.Contains("등급 올림") && l.Contains("Bronze→Silver"));
+    }
+
+    [Fact]
     public void An_uncomputable_fight_ends_the_run_as_undecided()
     {
         var r = Runner.Play(MakeRules(), new RandomAgent(), new Blocked(), 3, "Jules");

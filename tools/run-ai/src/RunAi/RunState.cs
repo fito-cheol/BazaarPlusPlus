@@ -12,6 +12,7 @@ public sealed class Card
     public int Socket { get; set; } = -1;
     public List<string> Tags { get; set; } = [];
     public List<string> HiddenTags { get; set; } = [];
+    public List<string> Heroes { get; set; } = [];
 
     /// <summary>카드 효과로 오른(내린) 판매가. 표준 판매가표 값에 더한다.</summary>
     public int ValueBonus { get; set; }
