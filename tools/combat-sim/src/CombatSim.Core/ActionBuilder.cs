@@ -62,6 +62,40 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
             return PlayerEffect(card, id, action, type);
         switch (type)
         {
+            // 화상·독 제거: 대상의 화상(독)을 BurnRemoveAmount(PoisonRemoveAmount)만큼 줄이고 0 아래로는 내리지 않는다.
+            // 저장된 전투에 발동 기록이 없어 카드 정의(Healthy Heart)만 보고 만들었다. 뒤이어 나는 이벤트는 모르므로 내지 않는다.
+            case "TActionPlayerReviveHeal":
+            {
+                var targets = compiler.Players(action.GetProperty("Target"));
+                return c =>
+                {
+                    foreach (var target in targets(c))
+                    {
+                        engine.Revive(target, card.V[Attr.Id("HealAmount")], card);
+                        Traced(card, id, type, [target.Side]);
+                    }
+                };
+            }
+            case "TActionPlayerBurnRemove":
+            case "TActionPlayerPoisonRemove":
+            {
+                var status = type == "TActionPlayerBurnRemove" ? Attr.Burn : Attr.Poison;
+                var amountAttribute = Attr.Id(type == "TActionPlayerBurnRemove" ? "BurnRemoveAmount" : "PoisonRemoveAmount");
+                if (!Compiler.Missing(action, "ReferenceValue", out _))
+                    return _ => throw new UnsupportedEffectException($"{type} 참조값");
+                var targets = compiler.Players(action.GetProperty("Target"));
+                return c =>
+                {
+                    foreach (var target in targets(c))
+                    {
+                        var removed = Math.Min(target.V[status], card.V[amountAttribute]);
+                        if (removed <= 0)
+                            continue;
+                        engine.ChangePlayer(target, status, target.Base[status] - removed, card);
+                        Traced(card, id, type, [target.Side]);
+                    }
+                };
+            }
             case "TActionPlayerModifyAttribute":
             {
                 var targets = compiler.Players(action.GetProperty("Target"));
@@ -152,6 +186,24 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
                         engine.ChangeCard(
                             target, Attr.Ammo, Math.Min(target.V[Attr.AmmoMax], target.V[Attr.Ammo] + amount(c)));
                     Performed(card, id, type, list, "CardPerformedReload", "CardReloaded");
+                };
+            }
+            case "TActionCardEnchant":
+            {
+                // 정해진 인챈트를 붙인다. 이미 다른 인챈트가 있는 카드에 덮어쓰는 경우는 규칙을 몰라 계산 불가로 둔다.
+                var name = action.GetProperty("Enchantment").GetString()!;
+                var targets = compiler.Cards(
+                    action.GetProperty("Target"), _ => Count(card, "EnchantTargets"), null, id);
+                return c =>
+                {
+                    var list = targets(c);
+                    foreach (var target in list)
+                    {
+                        if (target.Enchant != null)
+                            throw new UnsupportedEffectException("인챈트 덮어쓰기");
+                        engine.Enchant(target, name);
+                    }
+                    Traced(card, id, type, list.Select(x => x.Id).ToList());
                 };
             }
             case "TActionCardEnchantRandom":

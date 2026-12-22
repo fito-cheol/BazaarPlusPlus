@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 360" width="920" height="360" font-family="Malgun Gothic, sans-serif" font-size="16" fill="#191919">
+<rect width="920" height="360" fill="#ffffff"/>
+<text x="24" y="36" font-size="19" font-weight="bold">추가 검증 28건(개발용으로 씀): 1.5단계 수정 전과 후</text>
+<text x="24" y="106">계산 가능</text>
+<rect x="330" y="80" width="364" height="22" rx="4" fill="#9aa4b1"/><text x="320" y="97" text-anchor="end" fill="#666666">전</text><text x="704" y="97">20/28</text>
+<rect x="330" y="110" width="510" height="22" rx="4" fill="#257de0"/><text x="320" y="127" text-anchor="end" fill="#666666">후</text><text x="850" y="127">28/28</text>
+<text x="24" y="196">승패 일치(계산 불가는 틀림)</text>
+<rect x="330" y="170" width="328" height="22" rx="4" fill="#9aa4b1"/><text x="320" y="187" text-anchor="end" fill="#666666">전</text><text x="668" y="187">18/28</text>
+<rect x="330" y="200" width="474" height="22" rx="4" fill="#257de0"/><text x="320" y="217" text-anchor="end" fill="#666666">후</text><text x="814" y="217">26/28</text>
+<text x="24" y="286">기록 대조 끝까지 일치</text>
+<rect x="330" y="260" width="55" height="22" rx="4" fill="#9aa4b1"/><text x="320" y="277" text-anchor="end" fill="#666666">전</text><text x="395" y="277">3/28</text>
+<rect x="330" y="290" width="273" height="22" rx="4" fill="#257de0"/><text x="320" y="307" text-anchor="end" fill="#666666">후</text><text x="613" y="307">15/28</text>
+<text x="24" y="340" fill="#666666">전: 커밋 a28dddb1(1단계 끝). 후: 이번 수정. 같은 전투로 규칙을 고쳤으므로 성능 근거가 아니다.</text></svg>

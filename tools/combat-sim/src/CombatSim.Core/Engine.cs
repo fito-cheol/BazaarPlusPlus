@@ -46,7 +46,13 @@ public sealed class Engine
     public int Day { get; }
     public int Frame { get; private set; } = -1;
     public bool SandstormActive => _sandstormTicks > 0;
+
+    /// <summary>지금까지 모래폭풍이 한쪽 플레이어에게 준 피해 합계(양쪽 같음).</summary>
+    public int SandstormDamage { get; private set; }
     public IReplayOracle? Oracle { get; init; }
+
+    /// <summary>참이면 상대는 체력이 0 아래로 내려가도 쓰러지지 않는다(허수아비 계산용).</summary>
+    public bool OpponentImmortal { get; init; }
 
     /// <summary>실행된 효과를 받아 보는 곳(대조·시험용).</summary>
     public Action<int, Card, string, string, IReadOnlyList<string>>? Trace { get; init; }
@@ -152,6 +158,30 @@ public sealed class Engine
         if (card.Enchant != null)
             foreach (var effect in EnchantEffects(Enchantment(definition, card.Enchant)))
                 yield return effect;
+        // 전투 전에 끝난 퀘스트(진행값이 목표 이상)는 보상 효과를 켠다. 보상 속성은 저장된 값에 이미 들어 있다
+        // (관찰: Blank Slate Quest_1 30/30 → 사용할 때 독 q1, Quest_3 10/20 → 화상 q3 없음).
+        if (definition.TryGetProperty("Quests", out var quests) && quests.ValueKind == JsonValueKind.Array)
+            foreach (var quest in quests.EnumerateArray())
+                foreach (var entry in quest.GetProperty("Entries").EnumerateArray())
+                {
+                    if (!entry.TryGetProperty("Target", out var target) || target.ValueKind != JsonValueKind.Number)
+                        continue;
+                    var progress = entry.GetProperty("AttributeType").GetString()!;
+                    if (card.Base[Attr.Id(progress)] < target.GetDouble())
+                    {
+                        // 끝나지 않은 퀘스트는 발동 조건마다 진행값을 바로 올린다(관찰: Rainbow Potion 화상 부여와 같은 프레임에 Quest_3 10 → 11).
+                        if (entry.TryGetProperty("Update", out var update) && update.ValueKind == JsonValueKind.Object)
+                            yield return ("Ability", "quest:" + progress, JsonDocument.Parse(
+                                "{\"Trigger\":" + entry.GetProperty("Trigger").GetRawText() + ",\"ActiveIn\":\"HandOnly\",\"Priority\":\"Immediate\",\"Action\":{\"$type\":\"TActionCardModifyAttribute\",\"Value\":" + update.GetProperty("Value").GetRawText() + ",\"AttributeType\":\"" + progress + "\",\"Operation\":\"Add\",\"Target\":{\"$type\":\"TTargetCardSelf\"}}}").RootElement);
+                        continue;
+                    }
+                    if (!entry.TryGetProperty("Reward", out var reward) || reward.ValueKind != JsonValueKind.Object)
+                        continue;
+                    foreach (var (kind, table) in new[] { ("Ability", "Abilities"), ("Aura", "Auras") })
+                        if (reward.TryGetProperty(table, out var list) && list.ValueKind == JsonValueKind.Object)
+                            foreach (var effect in list.EnumerateObject())
+                                yield return (kind, effect.Name, effect.Value);
+                }
     }
 
     private static JsonElement Enchantment(JsonElement definition, string name) =>
@@ -159,6 +189,12 @@ public sealed class Engine
             && all.TryGetProperty(name, out var enchantment)
             ? enchantment
             : throw new UnsupportedEffectException($"인챈트 정의 없음({name})");
+
+    /// <summary>카드 정의에 그 이름의 인챈트가 있는지.</summary>
+    public bool HasEnchantment(Card card, string name) =>
+        _cards.TryGetProperty(card.Data.Template, out var definition)
+        && definition.TryGetProperty("Enchantments", out var all) && all.ValueKind == JsonValueKind.Object
+        && all.TryGetProperty(name, out _);
 
     public string RollEnchantment(Card card, List<(string Name, double Weight)> pool)
     {
@@ -364,6 +400,10 @@ public sealed class Engine
                 card.Base[Attr.CooldownMax] = InferCooldown(card);
         }
         Recompute();
+        // 저장된 남은 쿨다운이 쿨다운 최대값보다 길면 최대값에서 시작한다.
+        // 관찰: Kitchen Scale 저장값 Cooldown=6000, CooldownMax=3000 → 1프레임에 2950.
+        foreach (var card in _all.Where(c => c.V[Attr.CooldownMax] > 0 && c.V[Attr.Cooldown] > c.V[Attr.CooldownMax]))
+            card.V[Attr.Cooldown] = card.V[Attr.CooldownMax];
     }
 
     private static double InferCooldown(Card card)
@@ -502,10 +542,11 @@ public sealed class Engine
         var before = target.V[Attr.Health];
         var after = Math.Min(target.V[Attr.HealthMax], before + amount);
         SetVital(target, Attr.Health, Math.Max(before, after), source);
-        // 회복량의 5%만큼 화상과 독을 줄인다. 남는 값을 짝수 쪽으로 반올림한다(192, 회복 90 → 188 관찰).
+        // 회복량의 5%만큼 화상과 독을 줄인다. 남는 값을 짝수 쪽으로 반올림하고, 적어도 1은 줄인다
+        // (192, 회복 90 → 188 / 화상 8, 회복 5 → 7 관찰).
         foreach (var status in new[] { Attr.Burn, Attr.Poison })
-            if (cleanse && target.V[status] > 0)
-                SetVital(target, status, Math.Max(0, Clamp(target.V[status] - (amount * 0.05))), source);
+            if (cleanse && amount > 0 && target.V[status] > 0)
+                SetVital(target, status, Math.Max(0, Math.Min(target.V[status] - 1, Clamp(target.V[status] - (amount * 0.05)))), source);
         if (before + amount > target.V[Attr.HealthMax])
             Raise(new GameEvent
             {
@@ -597,17 +638,34 @@ public sealed class Engine
                 return;
             ChangeCard(card, Attr.Ammo, card.V[Attr.Ammo] - 1);
         }
-        for (var i = 1; i < card.V[Attr.Multicast]; i++)
-            _casts.Add((card, Frame + (i * MulticastGap)));
-        Cast(card);
+        // 멀티캐스트는 사용 순간에 「사용 시」 이벤트를 횟수만큼 한꺼번에 낸다. 즉시 효과는 그 프레임에 횟수만큼 나가고,
+        // 나머지 효과는 같은 효과 5프레임 간격 규칙으로 f+1, f+6, …에 나간다(관찰: Gatling Gun 멀티캐스트 2, 횟수 값 0 → 2).
+        for (var i = 0; i < Math.Max(1, card.V[Attr.Multicast]); i++)
+            Cast(card, Frame + 1 + (i * MulticastGap));
     }
 
-    private void Cast(Card card)
+    private void Cast(Card card, int usedAt)
     {
-        _used.Add((card, Frame + 1));
+        _used.Add((card, usedAt));
         Raise(new GameEvent { Kind = "BeforeItemUsed", Source = card });
         Raise(new GameEvent { Kind = "CardFired", Source = card });
     }
+
+    private void ResolveDeath(Player dead)
+    {
+        var ev = new GameEvent { Kind = "PlayerDied", Player = dead };
+        Raise(ev);
+        foreach (var effect in _pending.Where(x => x.Event == ev).OrderByDescending(x => x.Ability.Priority).ToList())
+        {
+            _pending.Remove(effect);
+            if (effect.Ability.Card.Alive)
+                effect.Ability.Execute(new Context(effect.Ability.Card, ev));
+        }
+    }
+
+    /// <summary>부활: 체력을 회복량으로 맞춘다(최대 체력 이하). 카드 정의만 보고 정했다(미확인).</summary>
+    public void Revive(Player target, int amount, Card source) =>
+        SetVital(target, Attr.Health, Math.Min(target.V[Attr.HealthMax], Math.Max(target.V[Attr.Health], amount)), source);
 
     /// <summary>기본 효과 「Base Rage Effect」: 분노한 다음 프레임에 자기 아이템의 감속과 빙결이 풀린다.</summary>
     private void Cleanse(Player player)
@@ -624,7 +682,7 @@ public sealed class Engine
         _casts.RemoveAll(x => x.Frame <= Frame);
         foreach (var (card, _) in casts)
             if (card.Alive)
-                Cast(card);
+                Cast(card, Frame + 1);
     }
 
     public void Charge(Card card, int amount)
@@ -765,9 +823,14 @@ public sealed class Engine
     {
         // 파괴 직전 효과는 카드가 살아 있을 때 발동하고, 파괴된 뒤에도 실행된다(관찰: Boom Boom Bot 파괴와 같은 프레임에 피해 100).
         Raise(new GameEvent { Kind = "BeforeCardDestroyed", Source = card, TargetCards = [card] });
+        // 날던 카드는 내려오고 「비행을 멈출 때」 효과가 발동한다(관찰: Flying 1 → 0 뒤 Bird Cage 방어막, b5f5 89·93프레임).
+        if (card.V[Attr.Flying] > 0)
+        {
+            ChangeCard(card, Attr.Flying, 0);
+            Raise(new GameEvent { Kind = "CardStoppedFlying", Source = card });
+        }
         card.Alive = false;
-        // 날던 카드는 내려온다(관찰: Flying 1 → 0, 날 때만 붙던 감속·빙결 감소도 0).
-        foreach (var attribute in new[] { Attr.Haste, Attr.Slow, Attr.Freeze, Attr.Id("Flying") })
+        foreach (var attribute in new[] { Attr.Haste, Attr.Slow, Attr.Freeze })
             if (card.V[attribute] != 0)
                 ChangeCard(card, attribute, 0);
         Recompute();
@@ -791,6 +854,7 @@ public sealed class Engine
             Raise(new GameEvent { Kind = "Sandstorm" });
         _sandstormTicks++;
         var damage = _sandstormTicks <= 10 ? 1 : 1 + (2 * (_sandstormTicks - 10));
+        SandstormDamage += damage;
         DealDamage(Player, damage);
         DealDamage(Opponent, damage);
         _nextSandstorm += _sandstormTicks < 5 ? 5 : _sandstormTicks < 10 ? 4 : 3;
@@ -820,18 +884,15 @@ public sealed class Engine
                 // 사용 효과가 없는 아이템의 「사용됨」 이벤트.
                 foreach (var (card, _) in _used.Where(x => x.Frame <= Frame).ToList())
                     RaiseUsed(card);
+                // 쓰러진 쪽의 「사망 시」 효과를 그 자리에서 모두 실행한다(우선순위 무시). 부활로 체력이 0보다 커지면 전투를 이어 간다.
+                // 저장된 전투에 쓰러진 뒤 부활한 기록이 없어 카드 정의만 보고 정한 시점이다(미확인).
+                foreach (var dead in new[] { Player, Opponent }.Where(p => p.V[Attr.Health] <= 0 && !(OpponentImmortal && p == Opponent)))
+                    ResolveDeath(dead);
                 FrameEnded?.Invoke(this);
                 var playerDead = Player.V[Attr.Health] <= 0;
-                var opponentDead = Opponent.V[Attr.Health] <= 0;
+                var opponentDead = !OpponentImmortal && Opponent.V[Attr.Health] <= 0;
                 if (playerDead || opponentDead)
                 {
-                    foreach (var dead in new[] { Player, Opponent }.Where(p => p.V[Attr.Health] <= 0))
-                        if (_byKind.TryGetValue("PlayerDied", out var saves) && Frame + 1 < MaxFrames)
-                        {
-                            var ev = new GameEvent { Kind = "PlayerDied", Player = dead };
-                            if (saves.Any(a => a.Matches(new Context(a.Card, ev), ev) && a.Prerequisite(new Context(a.Card, ev))))
-                                throw new UnsupportedEffectException("발동 TTriggerOnPlayerDied(부활 등)");
-                        }
                     var playerWins = opponentDead
                         && (!playerDead || Player.V[Attr.Health] >= Opponent.V[Attr.Health]);
                     return new SimulationResult(playerWins ? Outcome.PlayerWins : Outcome.OpponentWins, Frame + 1, null);

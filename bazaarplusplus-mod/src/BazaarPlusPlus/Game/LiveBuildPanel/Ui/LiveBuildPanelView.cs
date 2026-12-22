@@ -396,6 +396,10 @@ internal sealed class LiveBuildPanelView : IDisposable
                 : row.Board.Cards.Count == 0 ? row.EmptyText
                 : row.Board.Id == BppItemBoardId.LiveShop && !snapshot.GuideActive
                     ? snapshot.ShopFitText
+                : row.Board.Id == BppItemBoardId.FinalBuild
+                && !snapshot.GuideActive
+                && snapshot.PlacementBoard != null
+                    ? snapshot.PlacementStatus
                 : string.Empty;
         }
         if (_portraitHero != snapshot.Hero)

@@ -61,7 +61,7 @@ public class EngineTests
                     foreach (var name in new[] { "Health", "Shield", "Burn", "Poison", "Rage", "Enraged", "Tempo" })
                         state[$"{p.Side}.{name}"] = p.V[Attr.Id(name)];
                 foreach (var c in e.AllCards)
-                    foreach (var name in new[] { "Cooldown", "Haste", "Slow", "Freeze", "Ammo" })
+                    foreach (var name in new[] { "Cooldown", "Haste", "Slow", "Freeze", "Ammo", "Quest_1", "DamageAmount" })
                         state[$"{c.Id}.{name}"] = c.V[Attr.Id(name)];
                 states.Add(state);
             },
@@ -129,6 +129,83 @@ public class EngineTests
         Assert.Equal((900, 97), (states[0]["O.Health"], states[0]["O.Burn"]));
         Assert.Equal((900, 97), (states[9]["O.Health"], states[9]["O.Burn"]));
         Assert.Equal((803, 95), (states[10]["O.Health"], states[10]["O.Burn"]));
+    }
+
+    private static string QuestDefinition(string reward) =>
+        Definition(Ability(Fired, Act("TActionPlayerShieldApply", Self)))[..^1]
+        + ",\"Quests\":[{\"Entries\":[{\"AttributeType\":\"Quest_1\",\"Target\":3,\"Trigger\":" + Fired
+        + ",\"Update\":{\"Value\":{\"$type\":\"TFixedValue\",\"Value\":1.0}},\"Reward\":{\"Abilities\":{\"q1\":" + reward + "}}}]}]}";
+
+    [Fact]
+    public void 끝난_퀘스트는_보상_효과를_켜고_안_끝난_퀘스트는_진행값을_올린다()
+    {
+        var definitions = new Dictionary<string, string> { ["q"] = QuestDefinition(Ability(Fired, Damage)) };
+        CardData Quest(int progress) => Card("a", "q", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("ShieldApplyAmount", 1), ("DamageAmount", 7), ("Quest_1", progress)]);
+        var (_, done, _) = Run(definitions, [Quest(3)]);
+        Assert.Contains(done, t => t.Type == "TActionPlayerDamage");
+        var (_, open, states) = Run(definitions, [Quest(1)]);
+        Assert.DoesNotContain(open, t => t.Type == "TActionPlayerDamage");
+        Assert.Equal(2, states[45]["a.Quest_1"]);
+    }
+
+    [Fact]
+    public void 쓰러지면_사망_시_부활이_체력을_회복량으로_맞추고_전투가_이어진다()
+    {
+        var died = """{"$type":"TTriggerOnPlayerDied","Subject":{"$type":"TTargetPlayerRelative","TargetMode":"Self"}}""";
+        var definitions = new Dictionary<string, string>
+        {
+            ["hit"] = Definition(Ability(Fired, Damage)),
+            ["rev"] = Definition(Ability(died, Act("TActionPlayerReviveHeal", Self))),
+        };
+        var (result, _, states) = Run(definitions,
+            [Card("o", "hit", false, attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 50)]),
+             Card("r", "rev", attrs: [("HealAmount", 300)])],
+            player: new() { ["Health"] = 10 });
+        Assert.Equal(300, states[40]["P.Health"]);
+        Assert.True(result.Frames > 41);
+    }
+
+    [Fact]
+    public void 정해진_인챈트는_붙일_수_있는_카드에만_붙는다()
+    {
+        var target = """{"$type":"TTargetCardSection","TargetSection":"SelfHand","ExcludeSelf":true,"Conditions":{"$type":"TCardConditionalEnchantmentEligible","Enchantment":"Heavy"}}""";
+        var enchant = """{"$type":"TActionCardEnchant","Enchantment":"Heavy","PreventOverride":false,"Target":""" + target + "}";
+        var heavy = Definition(Ability(Fired, Damage))[..^1]
+            + ",\"Enchantments\":{\"Heavy\":{\"Attributes\":{\"DamageAmount\":7},\"Abilities\":{},\"Auras\":{},\"Tags\":[],\"HiddenTags\":[]}}}";
+        var (_, _, states) = Run(
+            new() { ["e"] = Definition(Ability(Fired, enchant)), ["w"] = heavy, ["x"] = Definition(Ability(Fired, Damage)) },
+            [Card("a", "e", attrs: [("CooldownMax", 1000), ("Cooldown", 1000)]),
+             Card("b", "w", socket: 2, attrs: [("CooldownMax", 9000), ("Cooldown", 9000), ("DamageAmount", 3)]),
+             Card("c", "x", socket: 4, attrs: [("CooldownMax", 9000), ("Cooldown", 9000), ("DamageAmount", 3)])]);
+        Assert.Equal(10, states[30]["b.DamageAmount"]);
+        Assert.Equal(3, states[30]["c.DamageAmount"]);
+    }
+
+    [Fact]
+    public void 화상_제거는_제거량만큼_줄이고_0_아래로_내리지_않는다()
+    {
+        var definitions = new Dictionary<string, string>
+        {
+            ["r"] = Definition(Ability(Fired, Act("TActionPlayerBurnRemove", Self)), Ability(Fired, Act("TActionPlayerPoisonRemove", Self))),
+        };
+        var card = Card("a", "r", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("BurnRemoveAmount", 20), ("PoisonRemoveAmount", 50)]);
+        var (_, _, states) = Run(definitions, [card], player: new() { ["Burn"] = 30, ["Poison"] = 30, ["Health"] = 900 });
+        var (_, _, baseline) = Run([], [], player: new() { ["Burn"] = 30, ["Poison"] = 30, ["Health"] = 900 });
+        Assert.Equal(baseline[45]["P.Burn"] - 20, states[45]["P.Burn"]);
+        Assert.Equal(0, states[45]["P.Poison"]);
+    }
+
+    [Fact]
+    public void 작은_회복도_화상을_적어도_1_줄인다()
+    {
+        // 화상 8에 회복 5: 5%는 0.25라 반올림하면 0이지만, 실제로는 8 → 7(62e5 82프레임).
+        var (_, _, states) = Run(
+            new() { ["h"] = Definition(Ability(Fired, Act("TActionPlayerHeal", Self))) },
+            [Card("a", "h", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("HealAmount", 5)])],
+            player: new() { ["Burn"] = 8, ["Health"] = 500 });
+        var (_, _, baseline) = Run([], [], player: new() { ["Burn"] = 8, ["Health"] = 500 });
+        // 화상이 10프레임마다 스스로 줄어드는 것과 겹치지 않게, 회복이 없을 때와 비교한다.
+        Assert.Equal(baseline[45]["P.Burn"] - 1, states[45]["P.Burn"]);
     }
 
     [Fact]
@@ -301,6 +378,54 @@ public class EngineTests
         Assert.Equal(1000, states[99]["O.Health"]);
         Assert.Equal(999, states[100]["O.Health"]);
         Assert.Equal(998, states[105]["O.Health"]);
+    }
+
+    [Fact]
+    public void 몬스터_전투에서만_나는_효과는_걸지_않는다()
+    {
+        var pve = """{"$type":"TTriggerOnFightStarted","CombatType":"PVE"}""";
+        var pvp = """{"$type":"TTriggerOnFightStarted","CombatType":"PVP"}""";
+        var (_, _, states) = Run(
+            new() { ["t"] = Definition(Ability(pve, Damage), Ability(pvp, Damage)) },
+            [Card("a", "t", attrs: [("DamageAmount", 10)])]);
+        Assert.Equal(990, states[5]["O.Health"]);
+    }
+
+    [Fact]
+    public void 남은_쿨다운이_최대값보다_길면_최대값에서_시작한다()
+    {
+        var (_, trace, _) = Run(
+            new() { ["t"] = Definition(Ability(Fired, Damage)) },
+            [Card("a", "t", attrs: [("CooldownMax", 2000), ("Cooldown", 6000), ("DamageAmount", 10)])]);
+        Assert.Equal(40, trace.First().Frame);
+    }
+
+    [Fact]
+    public void 멀티캐스트의_즉시_효과는_사용_순간_횟수만큼_나간다()
+    {
+        var count = Act("TActionPlayerShieldApply", Self);
+        var (_, trace, _) = Run(
+            new() { ["t"] = Definition(Ability(Fired, count, "Immediate"), Ability(Fired, Damage)) },
+            [Card("a", "t", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("Multicast", 2), ("ShieldApplyAmount", 1), ("DamageAmount", 1)])]);
+        Assert.Equal([39, 39], trace.Where(t => t.Type == "TActionPlayerShieldApply").Take(2).Select(t => t.Frame));
+        Assert.Equal([40, 45], trace.Where(t => t.Type == "TActionPlayerDamage").Take(2).Select(t => t.Frame));
+    }
+
+    [Fact]
+    public void 날던_카드가_파괴되면_비행을_멈출_때_효과가_나간다()
+    {
+        var stopped = """{"$type":"TTriggerOnCardStoppedFlying","Subject":{"$type":"TTargetCardSection","TargetSection":"SelfHand"}}""";
+        var (_, trace, _) = Run(
+            new()
+            {
+                ["d"] = Definition(Ability(Fired, Act("TActionCardDisable", FoeHand))),
+                ["f"] = Definition(Ability(stopped, Damage)),
+            },
+            [Card("x", "d", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DisableTargets", 1)]),
+             Card("b", "f", false, attrs: [("CooldownMax", 9000), ("Cooldown", 9000), ("Flying", 1)]),
+             Card("w", "f", false, socket: 2, attrs: [("DamageAmount", 5)])]);
+        // 파괴된 b가 아니라 살아 있는 w의 효과가 다음 프레임에 나간다.
+        Assert.Equal(41, trace.First(t => t.Type == "TActionPlayerDamage").Frame);
     }
 
     [Fact]

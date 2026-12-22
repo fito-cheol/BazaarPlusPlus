@@ -46,6 +46,7 @@ public sealed class BuildRecommendationRepository
         if (!ReferenceEquals(corpus, _projectedCorpus))
         {
             _projectedBoards.Clear();
+            _placementBoards.Clear();
             _projectedCorpus = corpus;
         }
 
@@ -98,12 +99,15 @@ public sealed class BuildRecommendationRepository
         if (!ReferenceEquals(corpus, _projectedCorpus))
         {
             _projectedBoards.Clear();
+            _placementBoards.Clear();
             _projectedCorpus = corpus;
         }
         return corpus.BuildsFor(hero);
     }
 
     /// <summary>The native board for a library build, cached like recommendation boards.</summary>
+    private readonly Dictionary<string, BppItemBoard> _placementBoards = new();
+
     public BppItemBoard ProjectLibraryBoard(TenWinBuild build)
     {
         if (!_projectedBoards.TryGetValue(build, out var board))
@@ -111,6 +115,58 @@ public sealed class BuildRecommendationRepository
             board = ProjectBoard(build);
             _projectedBoards.Add(build, board);
         }
+        return board;
+    }
+
+    /// <summary>
+    /// The library build with its cards moved to the given 0-based slots (locked slots shift
+    /// the layout); the cached library board when no card moved. Cards not listed are left out.
+    /// </summary>
+    public BppItemBoard ProjectPlacementBoard(
+        TenWinBuild build,
+        IReadOnlyList<(Guid TemplateId, int Slot)> slots
+    )
+    {
+        // Match in left-to-right order so two copies of one card keep their own slots.
+        var unused = slots.ToList();
+        var moved = build
+            .Layout.Where(item => item.TemplateId != Guid.Empty)
+            .OrderBy(item => item.Slot ?? int.MaxValue)
+            .Select(item =>
+            {
+                var index = unused.FindIndex(s => s.TemplateId == item.TemplateId);
+                var at = index < 0 ? default : unused[index];
+                if (index >= 0)
+                    unused.RemoveAt(index);
+                return (Item: item, At: at);
+            })
+            .ToArray();
+        if (
+            moved.Length == slots.Count
+            && moved.All(entry => entry.At.TemplateId != Guid.Empty && entry.At.Slot == entry.Item.Slot)
+        )
+            return ProjectLibraryBoard(build);
+
+        var key = build.BuildId.ToString(CultureInfo.InvariantCulture)
+            + ":" + string.Join(",", slots.Select(s => s.Slot.ToString(CultureInfo.InvariantCulture)));
+        if (_placementBoards.TryGetValue(key, out var cached))
+            return cached;
+        var layout = moved
+            .Where(entry => entry.At.TemplateId != Guid.Empty)
+            .Select(entry => new TenWinLayoutItem(
+                entry.Item.TemplateId,
+                entry.At.Slot,
+                entry.Item.Tier,
+                entry.Item.EnchantName,
+                entry.Item.Size
+            ))
+            .ToArray();
+        var board = ProjectBoard(
+            new TenWinBuild(build.BuildId, build.TemplateIdSet, layout, build.Stats)
+        );
+        if (_placementBoards.Count > 64)
+            _placementBoards.Clear();
+        _placementBoards[key] = board;
         return board;
     }
 

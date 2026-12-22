@@ -409,6 +409,12 @@ public sealed class Compiler(Engine engine)
                 var wanted = Text(e, "CardType");
                 return Where((x, _) => (x.Data.Type == wanted) != not);
             }
+            case "TCardConditionalEnchantmentEligible":
+            {
+                // 그 카드 정의에 이 인챈트가 있으면 붙일 수 있다(카드 정의 기준, 기록 대조 없음).
+                var wanted = Text(e, "Enchantment");
+                return Where((x, _) => engine.HasEnchantment(x, wanted) != not);
+            }
             case "TCardConditionalHasEnchantment":
             {
                 var wanted = Missing(e, "Enchantment", out var v) ? null : v.GetString();
@@ -563,6 +569,9 @@ public sealed class Compiler(Engine engine)
         if (!Raised.Contains(kind) && !CausedByUnsupported.Contains(kind))
             throw new UnsupportedEffectException($"발동 {type}");
         HashSet<string> kinds = [kind];
+        // 기록한 전투는 모두 플레이어끼리의 전투(battles.combat_kind = PVPCombat)다. 몬스터 전투에서만 나는 발동은 걸지 않는다.
+        if (!Missing(e, "CombatType", out var combat) && combat.GetString() != "PVP")
+            return (kinds, (_, _) => false);
         if (kind == "CardFired")
             return (kinds, (c, ev) => ev.Source == c.Self);
         if (kind is "FightStarted" or "Sandstorm")

@@ -510,6 +510,25 @@ internal sealed class LiveBuildPanel : MonoBehaviour
                 snapshot.Shop.Cards.Select(card => card.TemplateId)
             );
             snapshot.ShopFitText = TenWinFitAdvisor.Describe(result, ItemName);
+            if (result.Fits.Count > 0 && result.Fits[0].MatchCount > 0)
+            {
+                var placement = TenWinPlacementAdvisor.Recommend(
+                    library,
+                    snapshot.Board.Cards.Concat(snapshot.Stash.Cards).Select(card => card.TemplateId),
+                    result.Fits[0].TemplateId,
+                    BoardSlots(snapshot.Board),
+                    ShopFitBadges.UnlockedBoardSockets()
+                );
+                if (placement != null && _recommendations != null)
+                {
+                    snapshot.PlacementBoard = _recommendations.ProjectPlacementBoard(
+                        placement.Build,
+                        placement.Cards.Select(card => (card.TemplateId, card.Slot)).ToArray()
+                    );
+                    snapshot.PlacementTitle = TenWinPlacementAdvisor.Title(placement);
+                    snapshot.PlacementStatus = TenWinPlacementAdvisor.Status(placement, ItemName);
+                }
+            }
         }
         catch (Exception error)
         {
@@ -524,7 +543,20 @@ internal sealed class LiveBuildPanel : MonoBehaviour
         return snapshot;
     }
 
-    private static string ItemName(Guid templateId)
+    // Template → current 0-based board slot, from the live board's socket positions.
+    private static Dictionary<Guid, IReadOnlyCollection<int>> BoardSlots(
+        Core.Cards.ItemBoards.BppItemBoard board
+    ) =>
+        board
+            .Cards.Where(card => card.SourceSocketId != null)
+            .GroupBy(card => card.TemplateId)
+            .ToDictionary(
+                group => group.Key,
+                group =>
+                    (IReadOnlyCollection<int>)group.Select(card => card.SourceSocketId!.Value).ToArray()
+            );
+
+    internal static string ItemName(Guid templateId)
     {
         try
         {
