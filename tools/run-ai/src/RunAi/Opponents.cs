@@ -36,9 +36,12 @@ public sealed class Opponent
         var n = 0;
         foreach (var (section, type) in new[] { ("Hand", "Item"), ("Skills", "Skill") })
         {
-            if (!player.TryGetProperty(section, out var sec) || sec.ValueKind != JsonValueKind.Object)
+            if (!player.TryGetProperty(section, out var sec))
                 continue;
-            if (!sec.TryGetProperty(section == "Hand" ? "Items" : "Skills", out var list) || list.ValueKind != JsonValueKind.Array)
+            // 손은 {"Items": [...]}, 스킬은 배열 그대로다(monsters 표). 예전에는 스킬도 객체로 읽어 몬스터 스킬이 모두 빠졌다(180마리 중 163마리가 스킬을 가짐).
+            var list = sec.ValueKind == JsonValueKind.Array ? sec
+                : sec.ValueKind == JsonValueKind.Object && sec.TryGetProperty(section == "Hand" ? "Items" : "Skills", out var inner) ? inner : default;
+            if (list.ValueKind != JsonValueKind.Array)
                 continue;
             foreach (var it in list.EnumerateArray())
             {

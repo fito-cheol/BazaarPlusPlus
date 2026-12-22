@@ -83,13 +83,31 @@ for run, day, pj in h.execute("select b.run_id,b.day,s.player_hand_json from bat
 vir = collections.defaultdict(collections.Counter)
 vir_days = collections.Counter()
 lv_vir = collections.Counter()
+counted_levelup = set()   # (시드, 로그 줄 번호): 레벨업 출처로 센 줄은 전리품 다시 세기에서 뺀다
 act = re.compile(r'^D(\d+)H\d+ (\w+) 금(\d+) Lv(\d+) (Buy|Pick) (.+?)(?:\[(\w)\])?(?: (\d+)금)? — ')
 start = re.compile(r'^D(\d+) 하루 시작: 수입 (\d+), 골드 \d+, Lv(\d+), 손 칸 \d+, 최대 체력 (\d+)')
 for l in open(play, encoding='utf-8'):
     r = json.loads(l)
     last = {'수입': 5, 'Lv': 1, 'hp': 300}
     days = set()
-    for x in r['Log']:
+    cur, levelup, sockets = 1, False, 0
+    for xi, x in enumerate(r['Log']):
+        # 합치기·등급 올림(07eed3f8부터 로그에 남음)
+        if x.startswith('    합치기 '):
+            vir[cur]['합치기'] += 1
+            continue
+        if x.startswith('    등급 올림 '):
+            vir[cur]['등급 올림(합치기 제외)'] += 1
+            continue
+        # 칸 효과 수: PvP 보드 줄의 손 카드 중 SocketEffect. 전 PvP보다 늘어난 만큼(1일은 시작 칸 효과 포함, 기록과 같은 기준).
+        mb = re.match(r'^D(\d+) PvP 보드 [^:]*: (.*?) \|', x)
+        if mb:
+            n = sum(1 for e in mb.group(2).split(';') if e and (cards.get(e.split(':')[0].lower()) or {}).get('Type') == 'SocketEffect')
+            vir[int(mb.group(1))]['칸 효과 늘어남(PvP 보드 기준)'] += max(0, n - sockets)
+            sockets = n
+            continue
+        if re.match(r'^D\d+H\d+ Choice', x):
+            levelup = False
         m = start.match(x)
         if m:
             day = int(m.group(1))
@@ -104,11 +122,18 @@ for l in open(play, encoding='utf-8'):
             continue
         day, phase, verb, name, tier, price = int(m.group(1)), m.group(2), m.group(5), m.group(6), m.group(7), m.group(8)
         days.add(day)
+        cur = day
         C = vir[day]
         j = byname.get(name) or {}
         if tier is None:
             if '(Level Up)' in name or 'Level Up' in name:
                 lv_vir[name] += 1
+                levelup = True
+            continue
+        if levelup and phase == 'Pick':
+            # 레벨업 보상에서 이어진 고르기(Argenta의 스킬, Silver item의 아이템 등)
+            C[f"{'스킬' if j.get('Type') == 'Skill' else '아이템'} 받음: 레벨업"] += 1
+            counted_levelup.add((r['Seed'], xi))
             continue
         kind = '스킬' if j.get('Type') == 'Skill' else '아이템'
         if verb == 'Buy' and price and int(price) > 0:
@@ -124,7 +149,9 @@ for l in open(play, encoding='utf-8'):
 for l in open(play, encoding='utf-8'):
     r = json.loads(l)
     loot = False
-    for x in r['Log']:
+    for xi, x in enumerate(r['Log']):
+        if (r['Seed'], xi) in counted_levelup:
+            continue
         if ' 몬스터 ' in x and x.endswith('승'):
             loot = True
             continue

@@ -318,6 +318,19 @@ public class GameDataTests
     }
 
     [Fact]
+    public void Monster_boards_include_their_skills()
+    {
+        // monsters 표의 Player.Skills는 배열이다. 180마리 중 163마리가 스킬을 가진다.
+        var withSkills = Data.Value.Monsters.Values.Count(m => m.GetProperty("Player").TryGetProperty("Skills", out var sk)
+            && sk.ValueKind == System.Text.Json.JsonValueKind.Array && sk.GetArrayLength() > 0);
+        Assert.True(withSkills > 100);
+        var encounters = Data.Value.Cards.EnumerateObject().Select(c => c.Value)
+            .Where(c => GameData.Str(c, "Type") == "CombatEncounter").ToList();
+        var boards = encounters.Select(e => Opponent.FromMonster(Data.Value, e)).Where(o => o != null).ToList();
+        Assert.Contains(boards, o => o!.Cards.Any(c => c.Section == "Skills" && c.Type == "Skill"));
+    }
+
+    [Fact]
     public void An_uncomputable_fight_ends_the_run_as_undecided()
     {
         var r = Runner.Play(MakeRules(), new RandomAgent(), new Blocked(), 3, "Jules");
