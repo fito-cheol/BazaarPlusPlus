@@ -36,6 +36,9 @@ internal sealed class ShopFitBadges : MonoBehaviour
     private string? _action;
     // The draw kind already written to the advice log for the current line (once per line).
     private string? _drawnLogged;
+    // The wrapped line for the current text, window width and font size.
+    private string? _wrapKey;
+    private string? _wrapped;
     private string? _hero;
 
     private Func<string?>? _runId;
@@ -439,7 +442,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 _key = null; // Cards dealt in after the selection is set.
                 continue;
             }
-            _badges.Add(new Badge(controller, EncounterChoiceAdvisor.Short(option, Description), choice.Pick == i));
+            _badges.Add(new Badge(controller, EncounterChoiceAdvisor.Short(option, LiveBuildPanel.ItemName), choice.Pick == i));
         }
         Advise(
             hero.ToString(),
@@ -609,12 +612,19 @@ internal sealed class ShopFitBadges : MonoBehaviour
         _style.fontSize = Mathf.Max(14, Screen.height / 45);
         if (_action != null)
         {
-            // At most two lines, top centre, clear of the shop cards.
-            var line = _style.CalcSize(new GUIContent(_action));
+            // Top centre, clear of the shop cards; lines wider than 90% of the window break at " · ".
+            var wrapKey = _action + "|" + Screen.width + "|" + _style.fontSize;
+            if (wrapKey != _wrapKey)
+            {
+                var style = _style;
+                _wrapped = LineWrap.Wrap(_action, text => style.CalcSize(new GUIContent(text)).x, Screen.width);
+                _wrapKey = wrapKey;
+            }
+            var line = _style.CalcSize(new GUIContent(_wrapped));
             var plate = new Rect((Screen.width - line.x) / 2f - 10f, Screen.height * 0.06f, line.x + 20f, line.y + 6f);
             Fill(plate, InGameTheme.Plate);
             _style.normal.textColor = InGameTheme.AccentBright;
-            GUI.Label(plate, _action, _style);
+            GUI.Label(plate, _wrapped, _style);
         }
 
         var shown = 0;
@@ -637,10 +647,11 @@ internal sealed class ShopFitBadges : MonoBehaviour
             GUI.Label(plate, badge.Text, _style);
         }
         Diagnose(draw == OverlayDrawKind.LineOnly ? "line_only" : shown > 0 ? "shown" : "offscreen");
-        if (_action != null && _drawnLogged != _action)
+        // Once per shop (key) and line: the same "cannot judge" line in the next shop is logged again.
+        if (_action != null && _drawnLogged != _key + "\n" + _action)
         {
             // The advice log says the line really reached the screen (and with what), once per line.
-            _drawnLogged = _action;
+            _drawnLogged = _key + "\n" + _action;
             Advise(_hero, new Newtonsoft.Json.Linq.JObject { ["kind"] = "drawn", ["drawn"] = OverlayDraw.Code(draw), ["badges_shown"] = shown, ["text"] = _action });
         }
 

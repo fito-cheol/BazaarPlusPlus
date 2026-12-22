@@ -142,6 +142,26 @@ def merge_repeats(lines: list[dict], commands: list[dict]) -> tuple[list[dict], 
     return out, merged, none
 
 
+def split_drawn(lines: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Lines of kind "drawn" say a suggestion reached the screen; they are not suggestions."""
+    return [l for l in lines if l.get("kind") != "drawn"], [l for l in lines if l.get("kind") == "drawn"]
+
+
+def attach_drawn(lines: list[dict], drawn: list[dict]) -> list[dict]:
+    """Marks each suggestion with "shown": 화면에 나옴 when a drawn line follows it before the next
+    suggestion, 나온 기록 없음 otherwise, 기록 없음 when the log has no drawn line at all (old logs)."""
+    out = []
+    for i, line in enumerate(lines):
+        if not drawn:
+            shown = "기록 없음"
+        else:
+            end = lines[i + 1]["t"] if i + 1 < len(lines) else None
+            hit = any(d["t"] >= line["t"] and (end is None or d["t"] < end) for d in drawn)
+            shown = "화면에 나옴" if hit else "나온 기록 없음"
+        out.append({**line, "shown": shown})
+    return out
+
+
 def bought_in_visit(line: dict, commands: list[dict]) -> list[str]:
     """Templates of this line's shop cards bought before leaving the shop (any order)."""
     shop = {s.get("instance"): s.get("template") for s in line.get("shop", []) if s.get("instance")}
@@ -208,12 +228,14 @@ def main() -> int:
     # "Where to go" lines (screen = encounter) have their own section; the shop review skips them.
     encounter_lines = [l for l in lines if l.get("screen") == "encounter"]
     lines = [l for l in lines if l.get("screen") != "encounter"]
+    lines, drawn = split_drawn(lines)
     run_id, commands, board = load_run(a.db, a.run or stem)
     test = any(l.get("test_input") for l in lines)
 
     merged = none = 0
     if run_id:
         lines, merged, none = merge_repeats(lines, commands)
+    lines = attach_drawn(lines, drawn)
     rows = []
     for i, line in enumerate(lines):
         next_t = lines[i + 1]["t"] if i + 1 < len(lines) else None
@@ -292,12 +314,12 @@ def main() -> int:
     # ---- 1. 상점마다 추천과 행동
     w("## 상점마다 추천과 행동")
     w("")
-    w("| 날 | 시 | 골드 | 추천 | 규칙 | 카드 | 비슷한 빌드 | 기준 | 영웅 전체 | 실제 행동 | 산 카드 | 끝 보드에 남음 |")
-    w("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    w("| 날 | 시 | 골드 | 추천 | 규칙 | 카드 | 비슷한 빌드 | 기준 | 영웅 전체 | 실제 행동 | 산 카드 | 끝 보드에 남음 | 화면 |")
+    w("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for r in rows:
         b = r["bought"]
         w(
-            f"| {r.get('day')} | {r.get('hour')} | {r.get('gold')} | {KIND_KO.get(r.get('kind'), r.get('kind'))} | {r.get('rule')} | {name(r.get('card'))} | {pct(r.get('card_percent'))} | {pct(r.get('threshold_percent'))} | {pct(r.get('hero_percent'))} | {r['did']} | {name(b) if b else '-'} | {('Y' if b.lower() in board else 'N') if b and board else '-'} |"
+            f"| {r.get('day')} | {r.get('hour')} | {r.get('gold')} | {KIND_KO.get(r.get('kind'), r.get('kind'))} | {r.get('rule')} | {name(r.get('card'))} | {pct(r.get('card_percent'))} | {pct(r.get('threshold_percent'))} | {pct(r.get('hero_percent'))} | {r['did']} | {name(b) if b else '-'} | {('Y' if b.lower() in board else 'N') if b and board else '-'} | {r['shown']} |"
         )
     w("")
 

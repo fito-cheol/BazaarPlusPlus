@@ -59,6 +59,9 @@ public sealed record EncounterOption(
 
     /// <summary>An event pick takes income away (borrowing): never suggested on its own.</summary>
     public bool IncomeLoss { get; init; }
+
+    /// <summary>The one item card the data gives here (free gift of a named card), else null.</summary>
+    public Guid? FixedCard { get; init; }
 }
 
 /// <summary>A row of the encounter rules ([만남 규칙] in shop-rules.txt).</summary>
@@ -75,7 +78,11 @@ public enum EncounterChoiceKind
 // Basis: "Nearest" (similar builds), "Hero" (every ten-win build of the hero, 0-1 card kinds) or null
 // (no basis for items). NextAverage: next-shop average with the same wanted cards (later today and
 // tomorrow, 3 offers, gold + income). Runner: the second item candidate when the two are close.
-public sealed record EncounterChoice(IReadOnlyList<EncounterOption> Options, EncounterChoiceKind Kind, string Rule, int? Pick, int OwnedKinds, double? Threshold, string? Basis, double? NextAverage, int? Runner = null);
+public sealed record EncounterChoice(IReadOnlyList<EncounterOption> Options, EncounterChoiceKind Kind, string Rule, int? Pick, int OwnedKinds, double? Threshold, string? Basis, double? NextAverage, int? Runner = null)
+{
+    /// <summary>encounter_item_minimum: a best item chance below it is not suggested.</summary>
+    public double ItemMinimum { get; init; } = 0.20;
+}
 
 /// <summary>
 /// The "where to go" screen (rule ③ of the managing session). Item candidates get one yardstick,
@@ -192,7 +199,11 @@ public static class EncounterChoiceAdvisor
                 if (isFree)
                 {
                     double? chance = basis == null ? null : 1 - Math.Pow(1 - (cards.Length == 0 ? 0 : (double)hits / cards.Length), limit);
-                    options.Add(new EncounterOption(candidate.Template, candidate.Instance, EncounterOptionKind.FreeItems, chance, cards.Length, hits, limit, facts?.Experience, null, basis == null ? "no_basis" : null));
+                    options.Add(new EncounterOption(candidate.Template, candidate.Instance, EncounterOptionKind.FreeItems, chance, cards.Length, hits, limit, facts?.Experience, null, basis == null ? "no_basis" : null)
+                    {
+                        // The data names the one card given (Moon Lily, Cinders): fitting or not, chance 1 or 0.
+                        FixedCard = cards.Length == 1 ? cards[0] : null,
+                    });
                 }
                 else
                     options.Add(new EncounterOption(candidate.Template, candidate.Instance, EncounterOptionKind.PaidItems, null, cards.Length, hits, limit, facts?.Experience, null, "price_unknown"));
@@ -243,26 +254,29 @@ public static class EncounterChoiceAdvisor
 
         var items = options.Select((o, i) => (o, i)).Where(x => x.o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && x.o.Chance != null).OrderByDescending(x => x.o.Chance).ToArray();
         var close = Threshold(table, "encounter_close", 0.05);
+        // A best item below this (with rerolls when there are, else the first screen) is not suggested.
+        var itemMinimum = Threshold(table, "encounter_item_minimum", 0.20);
         var best = items.FirstOrDefault();
         var runner = items.Length > 1 ? items[1] : default;
         var economyBest = options.Select((o, i) => (o, i)).Where(x => x.o.Kind == EncounterOptionKind.Economy && !x.o.IncomeLoss).OrderByDescending(x => (x.o.Gold ?? 0) + 3 * (x.o.Income ?? 0)).ThenBy(x => x.i).ToArray();
+        var low = items.Length > 0 && (best.o.RerollChance ?? best.o.Chance) < itemMinimum;
         var known = new EncounterChoiceFacts(
             Monsters: options.Count > 0 && options.All(o => o.Kind == EncounterOptionKind.Monster),
-            Better: items.Length > 0 && best.o.Chance > 0 && next is { } n1 && best.o.Chance >= n1,
+            Better: items.Length > 0 && !low && best.o.Chance > 0 && next is { } n1 && best.o.Chance >= n1,
             Close: items.Length > 1 && best.o.Chance - runner.o.Chance < close,
-            Worse: items.Length > 0 && (best.o.Chance <= 0 || next is { } n2 && best.o.Chance < n2),
+            Worse: items.Length > 0 && (low || best.o.Chance <= 0 || next is { } n2 && best.o.Chance < n2),
             Economy: economyBest.Length > 0
         );
         var rule = table?.PickEncounter(known);
         if (rule == null)
-            return new EncounterChoice(options, EncounterChoiceKind.Unknown, "table-error", null, kinds, threshold, basis, next);
+            return new EncounterChoice(options, EncounterChoiceKind.Unknown, "table-error", null, kinds, threshold, basis, next) { ItemMinimum = itemMinimum };
         int? pick = rule.Kind switch
         {
             EncounterChoiceKind.PickItem => best.i,
             EncounterChoiceKind.PickEconomy => economyBest[0].i,
             _ => null,
         };
-        return new EncounterChoice(options, rule.Kind, rule.Id, pick, kinds, threshold, basis, next, rule.Kind == EncounterChoiceKind.Close ? runner.i : null);
+        return new EncounterChoice(options, rule.Kind, rule.Id, pick, kinds, threshold, basis, next, rule.Kind == EncounterChoiceKind.Close ? runner.i : null) { ItemMinimum = itemMinimum };
     }
 
     private static string T(string en, string ko) => L.Resolve(new LocalizedTextSet(en, en, null, en, en, ko, en));
@@ -275,8 +289,11 @@ public static class EncounterChoiceAdvisor
 
     private static string Trim(string text, int max = 40) => text.Length <= max ? text : text.Substring(0, max - 1) + "…";
 
+    private static string LowText(EncounterOption best, Func<Guid, string> nameOf) =>
+        F(T("every fitting-card chance is low (best: {0} {1})", "맞는 카드가 나올 확률이 모두 낮음(가장 높은 곳 {0} {1})"), nameOf(best.Template), Percent((best.RerollChance ?? best.Chance)!.Value));
+
     /// <summary>What is known about one candidate, short (the badge above it and the second line).</summary>
-    public static string Short(EncounterOption option, Func<Guid, string?>? describe = null)
+    public static string Short(EncounterOption option, Func<Guid, string>? nameOf = null)
     {
         var facts = new List<string>();
         switch (option.Kind)
@@ -287,7 +304,10 @@ public static class EncounterChoiceAdvisor
                     facts.Add(F(T("with reroll {0}", "새로고침 포함 {0}"), Percent(r)));
                 break;
             case EncounterOptionKind.FreeItems:
-                facts.Add(T("free", "무료") + (option.Chance is { } f ? ", " + F(T("fitting card {0}", "맞는 카드 {0}"), Percent(f)) : string.Empty));
+                if (option.FixedCard is { } fixedCard && nameOf != null && option.Chance is { } fc)
+                    facts.Add(T("free", "무료") + ", " + nameOf(fixedCard) + ": " + (fc > 0 ? T("fitting card", "맞는 카드") : T("not a fitting card", "맞는 카드 아님")));
+                else
+                    facts.Add(T("free", "무료") + (option.Chance is { } f ? ", " + F(T("fitting card {0}", "맞는 카드 {0}"), Percent(f)) : string.Empty));
                 break;
             case EncounterOptionKind.PaidItems:
                 facts.Add(T("items · price unknown", "아이템 · 가격 모름"));
@@ -315,22 +335,13 @@ public static class EncounterChoiceAdvisor
                     facts.Add(T("enchant", "강화"));
                 if (option.IncomeLoss)
                     facts.Add(T("lowers income", "수입 줄어듦"));
+                // The data descriptions are English: only the kind, in the screen language, until the game's own text is read.
                 if (facts.Count == 0)
-                    // A description with an unfilled value ("Get {ability.0} ...") would show a code: name only then.
-                    facts.Add(describe?.Invoke(option.Template) is { Length: > 0 } text && !text.Contains("{") ? Trim(text) : T("event", "이벤트"));
+                    facts.Add(T("event", "이벤트"));
                 break;
         }
         return string.Join(", ", facts);
     }
-
-    private static string KindName(EncounterOption option, Func<Guid, string?>? describe) =>
-        option.Kind switch
-        {
-            EncounterOptionKind.Skills => T("skill", "스킬"),
-            EncounterOptionKind.Monster => Short(option),
-            EncounterOptionKind.PaidItems => T("paid items", "유료 아이템"),
-            _ => Short(option, describe),
-        };
 
     /// <summary>
     /// At most two lines: the suggestion (or why not) with its numbers, then every candidate's facts;
@@ -344,13 +355,14 @@ public static class EncounterChoiceAdvisor
         switch (choice.Kind)
         {
             case EncounterChoiceKind.PickItem when choice.Pick is { } i:
-                first = F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[i].Template)) + " · " + Short(choice.Options[i]) + nextText + hero;
+                first = F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[i].Template)) + " · " + Short(choice.Options[i], nameOf) + nextText + hero;
                 break;
             case EncounterChoiceKind.PickEconomy when choice.Pick is { } e:
                 var top = choice.Options.Where(o => o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && o.Chance != null).OrderByDescending(o => o.Chance).FirstOrDefault();
                 first = F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[e].Template)) + " · " + Short(choice.Options[e])
                     + (top == null ? string.Empty
                         : top.Chance <= 0 ? " · " + T("no fitting card the gold can buy", "살 수 있는 맞는 카드 없음")
+                        : (top.RerollChance ?? top.Chance) < choice.ItemMinimum ? " · " + LowText(top, nameOf)
                         : " · " + F(T("best item chance {0} below the next shops", "아이템 최고 {0}가 다음 상점보다 낮음"), Percent(top.Chance!.Value)) + nextText)
                     + hero;
                 break;
@@ -362,7 +374,10 @@ public static class EncounterChoiceAdvisor
                 first = T("Cannot judge · monsters only (rewards shown)", "판단 불가 · 몬스터만 있음(보상만 표시)");
                 break;
             case EncounterChoiceKind.NoBasis:
-                first = T("Cannot judge · no basis to compare these candidates", "판단 불가 · 이 후보들을 비교할 근거 없음") + nextText + hero;
+                var bestItem = choice.Options.Where(o => o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && o.Chance > 0).OrderByDescending(o => o.RerollChance ?? o.Chance).FirstOrDefault();
+                first = bestItem != null && (bestItem.RerollChance ?? bestItem.Chance) < choice.ItemMinimum
+                    ? T("Cannot judge", "판단 불가") + " · " + LowText(bestItem, nameOf) + hero
+                    : T("Cannot judge · no basis to compare these candidates", "판단 불가 · 이 후보들을 비교할 근거 없음") + nextText + hero;
                 break;
             default:
                 first = T("Cannot judge (rule table unreadable)", "판단 불가 (규칙 표를 못 읽음)");
@@ -377,9 +392,9 @@ public static class EncounterChoiceAdvisor
                 continue;
             var numbered = o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems or EncounterOptionKind.Economy;
             if (choice.Pick != null && !numbered)
-                compared.Add(nameOf(o.Template) + "(" + KindName(o, describe) + ")");
+                compared.Add(nameOf(o.Template));
             else
-                parts.Add(nameOf(o.Template) + ": " + Short(o, describe));
+                parts.Add(nameOf(o.Template) + ": " + Short(o, nameOf));
         }
         if (compared.Count > 0)
             parts.Add(T("not compared", "비교 못 함") + ": " + string.Join(", ", compared));

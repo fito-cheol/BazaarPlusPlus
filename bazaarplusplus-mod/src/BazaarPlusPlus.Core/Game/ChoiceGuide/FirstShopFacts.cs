@@ -17,7 +17,8 @@ public static class FirstShopFacts
         var parts = new List<string>
         {
             T("whole hero", "영웅 전체 기준") + ": "
-                + string.Join(", ", cards.OrderByDescending(c => c.HeroPercent).Select(c => c.Name + " " + N(c.HeroPercent) + "%")),
+                // At most the three highest shares are named.
+                + string.Join(", ", cards.OrderByDescending(c => c.HeroPercent).Take(3).Select(c => c.Name + " " + N(c.HeroPercent) + "%")),
         };
         if (boardFree is { } free)
             parts.Add(F(T("{0} open slot(s)", "빈칸 {0}"), N(free)));
@@ -26,7 +27,9 @@ public static class FirstShopFacts
             var price = cards.Sum(c => c.Price!.Value);
             var size = cards.Sum(c => c.Size);
             parts.Add(
-                gold is { } g
+                gold is { } have && have < price
+                    ? F(T("all {0} need {1} gold, {2} short", "{0}장 다 사려면 {1}골드, {2}골드 부족"), N(cards.Count), N(price), N(price - have))
+                    : gold is { } g
                     ? F(T("all {0}: {1} slot(s), {2} gold, {3} left", "{0}장 다 사면 {1}칸, {2}골드, {3}골드 남음"), N(cards.Count), N(size), N(price), N(g - price))
                     : F(T("all {0}: {1} slot(s), {2} gold", "{0}장 다 사면 {1}칸, {2}골드"), N(cards.Count), N(size), N(price))
             );

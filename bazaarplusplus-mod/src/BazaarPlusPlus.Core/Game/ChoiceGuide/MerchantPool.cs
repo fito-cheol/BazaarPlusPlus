@@ -323,6 +323,9 @@ public sealed class MerchantPool
                             ignoreHero = true;
                             break;
                         case "TSpawnBehaviorIgnoreTierTable":
+                        // Duplicates allowed: the same cards can come, the set does not change (gifts only).
+                        case "TSpawnBehaviorAllowDuplicates":
+                        case "TSpawnBehaviorAllowPlayerDuplicates":
                             break;
                         case var other:
                             throw new UnknownRule(other ?? "behavior");

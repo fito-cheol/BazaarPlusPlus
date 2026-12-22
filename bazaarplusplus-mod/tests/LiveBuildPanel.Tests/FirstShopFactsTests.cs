@@ -21,6 +21,17 @@ public sealed class FirstShopFactsTests
     }
 
     [Fact]
+    public void ShortGoldSaysHowMuchAndNamesTheTopThree()
+    {
+        var text = FirstShopFacts.Describe(
+            new[] { new FirstShopCard("A", 1, 5, 1), new FirstShopCard("B", 9, 5, 1), new FirstShopCard("C", 4, 5, 1), new FirstShopCard("D", 6, 5, 1) },
+            15,
+            4
+        );
+        Assert.Equal("whole hero: B 9%, D 6%, C 4% · 4 open slot(s) · all 4 need 20 gold, 5 short", text);
+    }
+
+    [Fact]
     public void UnknownPriceOrGoldLeavesTheTotalsOut()
     {
         Assert.Equal("whole hero: A 5% · all 1: 1 slot(s), 3 gold", FirstShopFacts.Describe(new[] { new FirstShopCard("A", 5, 3, 1) }, null, null));

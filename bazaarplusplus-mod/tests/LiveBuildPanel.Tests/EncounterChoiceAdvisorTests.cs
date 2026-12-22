@@ -62,6 +62,15 @@ public sealed class EncounterChoiceAdvisorTests
                       "Rules": { "SelectionIsFree": true } } }
                     """
                 ),
+                [G(62)] = JObject.Parse(
+                    """
+                    { "$type": "TCardEncounterEvent", "Type": "EventEncounter", "SelectionContext": { "SpawnContext": { "$type": "TSpawnContextQuery",
+                      "Limit": { "$type": "TFixedValue", "Value": 1.0 },
+                      "Behaviors": [ { "$type": "TSpawnBehaviorAllowDuplicates", "AllowDuplicates": true }, { "$type": "TSpawnBehaviorAllowPlayerDuplicates", "AllowPlayerDuplicates": true } ],
+                      "Groups": [ { "Filters": [ { "$type": "TSpawnFilterIdList", "Ids": ["00000000-0000-0000-0000-000000000002"] } ], "RandomWeight": 0 } ] },
+                      "Rules": { "SelectionIsFree": true } } }
+                    """
+                ),
                 [G(61)] = JObject.Parse(
                     """
                     { "$type": "TCardEncounterEvent", "Type": "EventEncounter", "SelectionContext": { "SpawnContext": { "$type": "TSpawnContextQuery",
@@ -173,6 +182,37 @@ public sealed class EncounterChoiceAdvisorTests
         var lines = EncounterChoiceAdvisor.Describe(choice, id => id.ToString());
         Assert.Contains("whole-hero basis", lines[0]);
         Assert.Contains("not compared", lines[1]);
+    }
+
+    [Fact]
+    public void AFreeNamedCardIsFittingOrNot()
+    {
+        // G(2) is not in the builds: not a fitting card, chance 0, the line names the card.
+        var choice = Advise(10, TwoKinds, 0, 50, 62);
+        Assert.Equal(G(2), choice.Options[1].FixedCard);
+        Assert.Equal(0.0, choice.Options[1].Chance);
+        Assert.Contains(G(2) + ": not a fitting card", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[1]);
+    }
+
+    [Fact]
+    public void AllChancesBelowTheMinimumAreNotSuggested()
+    {
+        // Only the free pick of G(1)/G(2) (50%), raised minimum 0.6: no item pick, no economy → S37 with the fact.
+        var choice = EncounterChoiceAdvisor.Advise(
+            Pool(),
+            new EncounterChoiceAdvisor.Input(Builds, TwoKinds, "Vanessa", 1, Array.Empty<Guid>(), 0, new double[] { 1, 0, 0, 0 },
+                new[] { new EncounterChoiceAdvisor.Candidate(G(60), "a"), new EncounterChoiceAdvisor.Candidate(G(70), "b") })
+            {
+                Income = 0,
+                Rows = Rows,
+                TomorrowTiers = new double[] { 1, 0, 0, 0 },
+                OwnedTiers = Array.Empty<int>(),
+            },
+            ShopRules.Current!.With("encounter_item_minimum", 0.6)
+        );
+        Assert.Equal(EncounterChoiceKind.NoBasis, choice.Kind);
+        Assert.Null(choice.Pick);
+        Assert.Contains("every fitting-card chance is low (best: " + G(60) + " 50%)", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
     }
 
     [Fact]
