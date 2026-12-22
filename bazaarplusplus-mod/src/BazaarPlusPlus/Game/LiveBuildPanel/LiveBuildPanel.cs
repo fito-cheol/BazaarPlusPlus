@@ -556,7 +556,7 @@ internal sealed class LiveBuildPanel : MonoBehaviour
                     (IReadOnlyCollection<int>)group.Select(card => card.SourceSocketId!.Value).ToArray()
             );
 
-    private static string ItemName(Guid templateId)
+    internal static string ItemName(Guid templateId)
     {
         try
         {

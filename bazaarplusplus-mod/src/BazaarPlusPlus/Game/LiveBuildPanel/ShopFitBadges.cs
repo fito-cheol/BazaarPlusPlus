@@ -2,6 +2,7 @@
 
 using BazaarGameShared.Domain.Core;
 using BazaarGameShared.Domain.Core.Types;
+using BazaarPlusPlus.Core.Cards.LiveCards;
 using BazaarPlusPlus.Game.ChoiceGuide;
 using BazaarPlusPlus.Game.LiveBuildPanel.Recommendations;
 using BazaarPlusPlus.GameInterop.LiveCards;
@@ -27,6 +28,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
     private float _nextRead;
     private GUIStyle? _style;
     private string? _lastDiagnosis;
+    private string? _action;
 
     internal void Initialize(BuildRecommendationRepository recommendations) =>
         _recommendations = recommendations;
@@ -79,6 +81,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
         var library = _recommendations?.HeroLibrary(walk.Hero?.ToString());
         _badges.Clear();
         _targetSlot = null;
+        _action = null;
         if (library == null || library.Count == 0)
         {
             Diagnose(library == null ? "corpus_loading" : "hero_library_empty", walk.Hero?.ToString());
@@ -112,6 +115,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
             (_targetSlot, _slotLogged) = ((placement.Slot, placement.Size), false);
         else
             Diagnose("no_placement", walk.Hero?.ToString(), key);
+        _action = Action(walk, library, placement);
         foreach (var card in walk.Shop)
         {
             if (card.InstanceId == null || !percent.TryGetValue(card.TemplateId, out var value))
@@ -136,6 +140,44 @@ internal sealed class ShopFitBadges : MonoBehaviour
         }
     }
 
+    // Gold, prices and reroll cost come from the live run; the value is corpus statistics only.
+    private static string? Action(
+        LiveCardWalk walk,
+        IReadOnlyList<TenWinBuild> library,
+        TenWinPlacement? placement
+    )
+    {
+        var player = TheBazaar.Data.Run?.Player;
+        if (player == null)
+            return null;
+        var gold = player.GetAttributeValue(EPlayerAttributeType.Gold) ?? 0;
+        var reroll = TheBazaar.Data.CurrentState?.RerollCost;
+        var builds = library
+            .Select(build => new BoardValueBuild(
+                build.TemplateIdSet,
+                build.Stats.TenWinRunCount,
+                build.Stats.CompletedRunCount
+            ))
+            .ToArray();
+        var action = ShopActionAdvisor.Recommend(
+            builds,
+            walk.Board.Concat(walk.Stash).Select(card => new ShopActionCard(card.TemplateId, Price(card, "SellPrice"))).ToArray(),
+            walk.Shop.Select(card => new ShopActionCard(card.TemplateId, Price(card, "BuyPrice"))).ToArray(),
+            gold,
+            reroll is { } cost ? (int)cost : null
+        );
+        return ShopActionAdvisor.Describe(
+            action,
+            LiveBuildPanel.ItemName,
+            placement != null && placement.CandidateTemplateId == action.Buy
+                ? TenWinPlacementAdvisor.SlotLabel(placement.Slot, placement.Size)
+                : null
+        );
+    }
+
+    private static int? Price(LiveCardRead card, string name) =>
+        card.Attributes != null && card.Attributes.TryGetValue(name, out var value) ? value : null;
+
     private void OnGUI()
     {
         if (_badges.Count == 0 || Event.current.type != EventType.Repaint)
@@ -149,6 +191,15 @@ internal sealed class ShopFitBadges : MonoBehaviour
             fontStyle = FontStyle.Bold,
         };
         _style.fontSize = Mathf.Max(14, Screen.height / 45);
+        if (_action != null)
+        {
+            // One line, top centre, clear of the shop cards.
+            var line = _style.CalcSize(new GUIContent(_action));
+            var plate = new Rect((Screen.width - line.x) / 2f - 10f, Screen.height * 0.06f, line.x + 20f, line.y + 6f);
+            Fill(plate, InGameTheme.Plate);
+            _style.normal.textColor = InGameTheme.AccentBright;
+            GUI.Label(plate, _action, _style);
+        }
 
         var shown = 0;
         foreach (var badge in _badges)
