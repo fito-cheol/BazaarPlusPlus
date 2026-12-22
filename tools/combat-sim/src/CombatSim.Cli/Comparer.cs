@@ -14,7 +14,9 @@ public sealed class Comparer(BattleData battle, ActualBattle actual, JsonElement
 
     private readonly Dictionary<string, int> _state = [];
     private readonly HashSet<string> _usedHealthLines = [];
+    private readonly HashSet<int> _usedApplies = [];
     private readonly List<string> _trace = [];
+    private Engine? _engine;
 
     public sealed record Divergence(int Frame, List<string> Differences, List<string> Trace, SimulationResult Result);
 
@@ -48,8 +50,10 @@ public sealed class Comparer(BattleData battle, ActualBattle actual, JsonElement
         }
         catch (UnsupportedEffectException e)
         {
+            _engine = null;
             return new Divergence(0, [e.Message], [], new SimulationResult(Outcome.Unsupported, 0, e.Message));
         }
+        _engine = engine;
         var result = engine.Run();
         return found != null ? found with { Result = result }
             : result.Outcome == Outcome.Unsupported ? new Divergence(result.Frames, [result.Reason!], [], result)
@@ -62,6 +66,7 @@ public sealed class Comparer(BattleData battle, ActualBattle actual, JsonElement
     private List<string> Compare(Engine engine)
     {
         _usedHealthLines.Clear();
+        _usedApplies.Clear();
         var differences = new List<string>();
         if (engine.Frame >= actual.Frames.Count)
             return ["기록이 먼저 끝남"];
@@ -153,7 +158,7 @@ public sealed class Comparer(BattleData battle, ActualBattle actual, JsonElement
         return events.Count == 0 ? null : events.SelectMany(e => e.Targets).Distinct().ToList();
     }
 
-    public bool Crit(int frame, string side, string kind, double amount, double critAmount, double current)
+    public bool Crit(int frame, string side, string kind, double amount, double critAmount, double current, string sourceId)
     {
         if (frame >= actual.Frames.Count)
             return false;
@@ -166,7 +171,33 @@ public sealed class Comparer(BattleData battle, ActualBattle actual, JsonElement
             _ => null,
         };
         if (status != null)
-            return record.D.TryGetValue($"{side}.{status}", out var change) && change[1] - current >= critAmount;
+        {
+            if (!record.D.TryGetValue($"{side}.{status}", out var change))
+                return false;
+            // 한 프레임에 같은 상태 부여가 여러 번 나면 끝값에 다 합쳐져 있다.
+            // 기록에서 이 카드의 부여 뒤에 남은 부여의 양을 더해, 치명타/아님 중 끝값에 더 가까운 쪽을 고른다. 같으면 치명타가 아니다.
+            var name = status == "HealthRegen" ? "Regen" : status;
+            var applies = record.E.Select((e, i) => (e, i))
+                .Where(x => x.e.Kind == $"Player{name}Apply" && x.e.Targets.Contains(side)).ToList();
+            var own = applies.FirstOrDefault(x => x.e.Source == sourceId && !_usedApplies.Contains(x.i));
+            if (own.e != null)
+                _usedApplies.Add(own.i);
+            var attribute = Attr.Id(name + "ApplyAmount");
+            // 치명타 확률이 100% 이상이면 두 배로, 치명타가 없는 카드는 그대로 센다.
+            var rest = applies.Where(x => own.e == null || x.i > own.i).Where(x => x.e != own.e).Select(x => x.e)
+                .Select(e => e.Source != null && _engine?.Find(e.Source) is { } card && card.Has[attribute]
+                    ? (Amount: card.V[attribute], Sure: !card.CanCrit || card.V[Attr.CritChance] <= 0 || card.V[Attr.CritChance] >= 100, Double: card.CanCrit && card.V[Attr.CritChance] >= 100)
+                    : (Amount: -1, Sure: false, Double: false))
+                .ToList();
+            var remaining = change[1] - current;
+            if (rest.Any(x => x.Amount < 0))
+                return remaining >= critAmount;
+            var fixedPart = rest.Where(x => x.Sure).Sum(x => x.Double ? 2 * x.Amount : x.Amount);
+            var open = rest.Where(x => !x.Sure).Sum(x => x.Amount);
+            double Miss(double value) => Math.Min(
+                Math.Abs(remaining - value - fixedPart - open), Math.Abs(remaining - value - fixedPart - (2 * open)));
+            return Miss(critAmount) < Miss(amount);
+        }
         var type = kind switch { "TActionPlayerDamage" => "Damage", "TActionPlayerHeal" => "Heal", _ => "Shield" };
         var lines = record.H.Select((h, i) => (Key: $"{frame}:{i}", Parts: h.Split(' ')))
             .Where(x => x.Parts[0] == side && x.Parts[1] == type && x.Parts.Contains("crit") && !_usedHealthLines.Contains(x.Key))

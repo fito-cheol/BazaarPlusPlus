@@ -235,7 +235,7 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
                     var critAmount = (int)(amount * (2 + (card.V[critBonus] / 100.0)));
                     first = fired?.Crit == null;
                     crit = fired?.Crit
-                        ?? engine.Oracle?.Crit(engine.Frame, target.Side, type, amount, critAmount, Current(target, type))
+                        ?? engine.Oracle?.Crit(engine.Frame, target.Side, type, amount, critAmount, Current(target, type), card.Id)
                         ?? engine.Random.Next(100) < card.V[Attr.CritChance];
                     if (fired != null)
                         fired.Crit = crit;

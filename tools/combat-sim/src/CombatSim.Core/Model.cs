@@ -125,5 +125,5 @@ public interface IReplayOracle
     int? TempoPhase(string side);
     List<PendingEffect> Order(int frame, List<PendingEffect> due);
     List<string>? Targets(int frame, string cardId, string abilityId);
-    bool Crit(int frame, string side, string kind, double amount, double critAmount, double current);
+    bool Crit(int frame, string side, string kind, double amount, double critAmount, double current, string sourceId);
 }
