@@ -11,6 +11,9 @@ public sealed record ShopOffer(Guid TemplateId, int? Price, int Size = 1, bool E
     /// <summary>Sell price as shown on the card (null: unreadable).</summary>
     public int? Sell { get; init; }
 
+    /// <summary>Average chance that a next shop shows a wanted, affordable card (SaveGold only).</summary>
+    public double? NextShops { get; init; }
+
     /// <summary>A fixed daily gain read from card data (null: formula only or not economy).</summary>
     public EconomyGain? Gain { get; init; }
 }
@@ -48,6 +51,9 @@ public enum ShopActionKind
 
     /// <summary>No ten-win buy; an economy card with a fixed gain is affordable and has room.</summary>
     EconomyBuy,
+
+    /// <summary>Nothing fits here and the next shops are clearly better: keep the gold.</summary>
+    SaveGold,
 }
 
 public sealed record ShopAction(
@@ -86,6 +92,9 @@ public sealed record ShopAction(
 
     public int? Sell { get; init; }
 
+    /// <summary>Average chance that a next shop shows a wanted, affordable card (SaveGold only).</summary>
+    public double? NextShops { get; init; }
+
     /// <summary>Slots the suggestion uses: the card, plus its daily items for an economy buy.</summary>
     public int Taken =>
         Kind switch
@@ -109,6 +118,31 @@ public static class ShopActionAdvisor
     /// <summary>Last day an economy card is suggested; later it only shows as a note.</summary>
     public const int LastEconomyDay = 6;
 
+    /// <summary>
+    /// How much better the next shops must look before "save gold" (0-1 chance of a wanted card).
+    /// The shop odds missed actual results by up to 26 points in a bucket (8 recorded runs, 346
+    /// shops: predicted 35% vs actual 61%), so a smaller gap is not told apart from error.
+    /// </summary>
+    public const double SaveMargin = 0.26;
+
+    /// <summary>
+    /// Cards that would pass the buy threshold (closest builds, at least the minimum, at least the
+    /// hero-wide share): what "a wanted card" means for the next shops.
+    /// </summary>
+    public static HashSet<Guid> Wanted(
+        IReadOnlyList<IReadOnlyCollection<Guid>> heroBuilds,
+        IReadOnlyCollection<Guid> owned,
+        IEnumerable<Guid> ids
+    )
+    {
+        var candidates = ids.Where(id => !owned.Contains(id)).Distinct().ToArray();
+        var fits = TenWinFitAdvisor.Rank(heroBuilds, owned, candidates);
+        if (fits.Basis != TenWinFitBasis.Nearest)
+            return new HashSet<Guid>();
+        var hero = TenWinFitAdvisor.Rank(heroBuilds, Array.Empty<Guid>(), candidates).Fits.ToDictionary(f => f.TemplateId, f => f.Percent);
+        return fits.Fits.Where(f => f.Percent >= MinimumPercent && f.Percent >= hero[f.TemplateId]).Select(f => f.TemplateId).ToHashSet();
+    }
+
     // free: board + stash free slots (tomorrow's small items); place: the larger of the board's and
     // the stash's free slots, since one card sits in one of them.
     public static ShopAction Recommend(
@@ -120,7 +154,8 @@ public static class ShopActionAdvisor
         TomorrowItems? tomorrow,
         int? goldTarget,
         int? place = null,
-        int? day = null
+        int? day = null,
+        double? nextShops = null
     )
     {
         place ??= free;
@@ -171,8 +206,16 @@ public static class ShopActionAdvisor
         // A fitting ten-win card short of gold or room keeps the gold for it: no economy buy then.
         // Economy buys only up to day 6 ("grow money early, spend it mid-run": guide k-0063 days 1-6,
         // k-0041 ready by day 6). A rule from those principles, not a measured value.
-        if (normal.Kind is ShopActionKind.Buy or ShopActionKind.ShortGold or ShopActionKind.NoRoom || day is not (>= 1 and <= LastEconomyDay))
+        if (normal.Kind is ShopActionKind.Buy or ShopActionKind.ShortGold or ShopActionKind.NoRoom)
             return normal;
+        // Save gold: nothing here passes the threshold and the next shops beat this one (no wanted
+        // card, 0) by more than the measured error. Not when the sample is not similar or unreadable.
+        ShopAction SaveOr() =>
+            normal.Kind is ShopActionKind.Weak or ShopActionKind.NoMatch && similar && nextShops is { } next && next >= SaveMargin
+                ? normal with { Kind = ShopActionKind.SaveGold, NextShops = next }
+                : normal;
+        if (day is not (>= 1 and <= LastEconomyDay))
+            return SaveOr();
         // Economy buy: only with a fixed gain from card data, enough gold, a place for the card, and
         // room left for its daily items next to the items already due tomorrow.
         var due = tomorrow is { CountUnknown: false } known ? known.SlotsNeeded : (int?)null;
@@ -196,7 +239,7 @@ public static class ShopActionAdvisor
             .ThenBy(o => o.TemplateId)
             .FirstOrDefault();
         if (pick == null)
-            return normal;
+            return SaveOr();
         if (fits.Fits.FirstOrDefault(x => x.TemplateId == pick.TemplateId) is not { } fit)
             return normal;
         return Make(ShopActionKind.EconomyBuy, fit, HeroPercent(fit.TemplateId), pick.Price, money - pick.Price!.Value, size: pick.Size) with
@@ -234,6 +277,10 @@ public static class ShopActionAdvisor
                 first.Add(T("Suggest", "추천") + ": " + EconomyValue.Describe(name, action.Price!.Value, action.Sell!.Value, action.Gain) + (slot == null ? string.Empty : " → " + F(T("slot {0}", "{0}번 칸"), slot)));
                 first.Add(F(T("{0} gold, {1} left", "{0}골드, {1}골드 남음"), N(action.Price!.Value), N(action.GoldLeft!.Value)));
                 break;
+            case ShopActionKind.SaveGold:
+                var times = Math.Max(1, (int)Math.Round(1 / action.NextShops!.Value));
+                first.Add(T("Suggest", "추천") + ": " + F(T("save gold · the next shops look better (a fitting card about 1 in {0})", "돈 모으기 · 다음 상점들이 더 나음 (약 {0}번 중 1번 맞는 카드)"), N(times)));
+                break;
             case ShopActionKind.ShortGold:
                 first.Add(F(T("{0} fits but is {1} gold short ({2} left)", "{0}가 맞지만 {1}골드 부족 ({2}골드 있음)"), name, N(action.Short!.Value), N(action.GoldLeft!.Value)));
                 break;
@@ -255,7 +302,7 @@ public static class ShopActionAdvisor
         }
         if (action.CardIsEconomy && action.Kind is ShopActionKind.Buy or ShopActionKind.ShortGold or ShopActionKind.NoRoom)
             first.Add(T("economy card", "경제 카드"));
-        if (shares != null && action.Kind != ShopActionKind.EconomyBuy)
+        if (shares != null && action.Kind is not (ShopActionKind.EconomyBuy or ShopActionKind.SaveGold))
             first.Add(shares);
 
         var second = new List<string>();

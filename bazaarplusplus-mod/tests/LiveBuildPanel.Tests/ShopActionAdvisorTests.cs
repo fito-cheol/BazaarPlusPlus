@@ -286,4 +286,26 @@ public sealed class ShopActionAdvisorTests
         var formulaOnly = new ShopOffer(Coin, 4, 1, Economy: true) { Sell = 2 };
         Assert.NotEqual(ShopActionKind.EconomyBuy, RunEconomy(20, 9, 0, formulaOnly).Kind);
     }
+
+    [Fact]
+    public void SaveGoldOnlyWhenNothingFitsAndNextShopsBeatTheMargin()
+    {
+        ShopAction With(double? next, params ShopOffer[] shop) =>
+            ShopActionAdvisor.Recommend(Builds, Owned, shop, 10, 6, new TomorrowItems(0, false, 0), null, day: 3, nextShops: next);
+        var save = With(0.34, new ShopOffer(Weak, 3));
+        Assert.Equal(ShopActionKind.SaveGold, save.Kind);
+        Assert.Equal("Suggest: save gold · the next shops look better (a fitting card about 1 in 3)", Text(save).Split('\n')[0]);
+        Assert.Equal(ShopActionKind.Weak, With(0.25, new ShopOffer(Weak, 3)).Kind); // inside the error
+        Assert.Equal(ShopActionKind.Weak, With(null, new ShopOffer(Weak, 3)).Kind); // no evidence
+        Assert.Equal(ShopActionKind.Buy, With(0.9, new ShopOffer(Good, 6)).Kind); // a fitting card here
+        Assert.Equal(ShopActionKind.ShortGold, With(0.9, new ShopOffer(Good, 12)).Kind);
+        Assert.Equal(ShopActionKind.EconomyBuy, With(0.9, new ShopOffer(Weak, 3), Register()).Kind); // economy comes first
+    }
+
+    [Fact]
+    public void WantedUsesTheBuyThreshold()
+    {
+        var wanted = ShopActionAdvisor.Wanted(Builds, Owned, new[] { Good, Weak, Rare, A });
+        Assert.Equal(new[] { Good }, wanted.ToArray());
+    }
 }
