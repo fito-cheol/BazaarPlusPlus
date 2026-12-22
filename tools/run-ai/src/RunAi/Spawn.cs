@@ -110,11 +110,15 @@ public sealed class Spawner(GameData data)
     /// 이미 가진 아이템이 상점에 뽑히면 가진 등급으로 낸다. 근거(관리 세션 집계, 시험 갈래 3판 제외): 앞 시간부터 가진 카드가
     /// 다시 나온 25장이 모두 가진 등급이었다(날짜 등급표로 따로 뽑으면 약 64%). 같은 카드를 여러 등급으로 가졌거나
     /// 가진 등급이 Diamond 이상이면 기록이 없어 미확인으로 두고 뽑은 등급 그대로 낸다. 등급 고정 묶음은 건드리지 않는다.
+    /// 새로고침 없는 유료 화면은 기록 6장 중 2장이 다른 등급(b59051c3 12일)이라 걸지 않는다. 무료 보상은 기록이 0장이라 미확인(걸지 않음).
     /// RUNAI_OWNED_TIER=0이면 끈다(개발용 비교).
     /// </summary>
+    /// <summary>가진 카드 등급 맞춤을 쓸지. 새로고침이 있는 돈 내는 상점 화면에서만 켠다(Rules.BuildOffers).</summary>
+    public bool MatchOwnedTier { get; init; }
+
     private Pick Owned(Pick p, JsonElement group, RunState run)
     {
-        if (Environment.GetEnvironmentVariable("RUNAI_OWNED_TIER") == "0" || HasBehavior(group, "TSpawnBehaviorTier")
+        if (!MatchOwnedTier || Environment.GetEnvironmentVariable("RUNAI_OWNED_TIER") == "0" || HasBehavior(group, "TSpawnBehaviorTier")
             || GameData.Str(data.Card(p.Template), "Type") != "Item")
             return p;
         var tiers = run.Items.Where(i => i.Template == p.Template).Select(i => i.Tier).Distinct().ToList();

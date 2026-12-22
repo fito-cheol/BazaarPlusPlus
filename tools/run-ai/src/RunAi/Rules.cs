@@ -162,7 +162,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 s.Gold -= s.RerollCost;
                 if (s.RerollsLeft > 0)
                     s.RerollsLeft--;
-                s.Offers = Discount(s, BuildOffers(s, s.RerollQuery!, rng), rng);
+                s.Offers = Discount(s, BuildOffers(s, s.RerollQuery!, rng, !s.Free), rng);
                 break;
             case "Exit":
                 EndSelection(s, rng);
@@ -394,7 +394,8 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             s.Multiple = Bool(rules, "CanSelectMultiple");
             s.CanExit = rules.ValueKind != JsonValueKind.Object || Bool(rules, "CanExit");
             var query = new JsonQuery(o.Template, "SelectionContext.SpawnContext");
-            s.Offers = Discount(s, BuildOffers(s, query, rng), rng);
+            var rerollable = rules.ValueKind == JsonValueKind.Object && rules.TryGetProperty("RerollRules", out var rr0) && rr0.ValueKind == JsonValueKind.Object;
+            s.Offers = Discount(s, BuildOffers(s, query, rng, !s.Free && rerollable), rng);
             if (rules.ValueKind == JsonValueKind.Object && rules.TryGetProperty("RerollRules", out var rr) && rr.ValueKind == JsonValueKind.Object)
             {
                 s.RerollQuery = query;
@@ -416,12 +417,14 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         {"Groups":[{"Filters":[{"$type":"TSpawnFilterQuery","Constraints":{"$type":"ConstraintCardType","Types":["Skill"],"IsNot":false}}],"RandomWeight":1}]}
         """).RootElement;
 
-    private List<Offer> BuildOffers(RunState s, JsonQuery q, Random rng)
+    private List<Offer> BuildOffers(RunState s, JsonQuery q, Random rng, bool matchOwned = false)
     {
         var node = data.Card(q.CardId);
         foreach (var part in q.Path.Split('.'))
             node = node.GetProperty(part);
-        return new Spawner(data).Run(node, s, rng).Select(p => ToOffer(s, p, s.Free)).ToList();
+        // 가진 카드 등급 맞춤은 새로고침이 있는 돈 내는 상점에만 건다(기록 28장 모두 같은 등급).
+        // 새로고침 없는 유료 화면은 6장 중 2장이 다른 등급(b59051c3 12일, 같은 카드가 Silver·Gold로 함께 나옴)이라 걸지 않는다.
+        return new Spawner(data) { MatchOwnedTier = matchOwned }.Run(node, s, rng).Select(p => ToOffer(s, p, s.Free)).ToList();
     }
 
     /// <summary>

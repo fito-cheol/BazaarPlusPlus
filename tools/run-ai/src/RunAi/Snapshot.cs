@@ -92,7 +92,7 @@ public sealed partial class Rules
     /// <summary>기록된 상점과 같은 상인·날짜·영웅으로 가상 상점을 한 번 뽑는다(분포 비교용).</summary>
     public List<Offer> SampleShop(RunState s, Random rng) =>
         s.Encounter != null && data.HasCard(s.Encounter)
-            ? BuildOffers(s, new JsonQuery(s.Encounter, "SelectionContext.SpawnContext"), rng)
+            ? BuildOffers(s, new JsonQuery(s.Encounter, "SelectionContext.SpawnContext"), rng, !s.Free && s.RerollQuery != null)
             : [];
 
     public (int Low, int High) TierRangeOf(string template) => data.TierRange(template);
