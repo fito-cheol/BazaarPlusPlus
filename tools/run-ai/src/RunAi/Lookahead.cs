@@ -15,6 +15,15 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     public int Rollouts { get; init; } = Knob("RUNAI_ROLLOUTS", 2);
     public double FitWeight { get; init; } = Knob("RUNAI_FIT_PCT", 3) / 100.0;
     public double GoldWeight { get; init; } = Knob("RUNAI_GOLD_PERMILLE", 3) / 1000.0;
+
+    /// <summary>
+    /// 골드 가치가 줄어드는 마지막 날(RUNAI_GOLD_UNTIL, 0이면 끔). 켜면 골드 1의 가치 = GoldWeight × (마지막 날 − 오늘) / (마지막 날 − 1)이고
+    /// 마지막 날부터 0이다. 남은 상점이 적을수록 들고 있는 골드를 쓸 기회가 줄어드는 것을 나타낸다(줄어드는 모양은 추정).
+    /// </summary>
+    public int GoldUntil { get; init; } = Knob("RUNAI_GOLD_UNTIL", 0);
+
+    private double GoldWeightAt(int day) =>
+        GoldUntil <= 1 ? GoldWeight : GoldWeight * Math.Clamp((GoldUntil - day) / (double)(GoldUntil - 1), 0, 1);
     public bool SellBlocked { get; init; } = Knob("RUNAI_SELL_BLOCKED", 0) == 1;
 
     /// <summary>며칠 앞까지 판 밖 카드 효과(시간·날짜 시작)와 수입을 미리 돌려 볼지. 0이면 보지 않는다.</summary>
@@ -239,7 +248,7 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         if (detail.Score is not { } score)
             return (null, detail.Reason);
         var stashValue = s.Items.Where(i => i.Section == "Stash").Sum(i => (i.Tier + 1) * i.Size) * 0.002;
-        return (score + s.Gold * GoldWeight + s.Level * 0.01 + stashValue + s.Pending.Count * 0.02
+        return (score + s.Gold * GoldWeightAt(s.Day) + s.Level * 0.01 + stashValue + s.Pending.Count * 0.02
             + TiedWeight * Tied(s) + GrowthWeight * Growth(s) + RuleBonus(s), null);
     }
 
@@ -365,12 +374,12 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             return null;
         if (NextShopGain(s, bv, rng, 3) is not { } next)
             return null;
-        var gain = next - s.RerollCost * GoldWeight;
+        var gain = next - s.RerollCost * GoldWeightAt(s.Day);
         if (gain <= Math.Max(0, currentGain) + 0.0005)
             return null;
         _rerolls++;
         var cap = _rerolls == RerollCap ? " [새로고침 상한 도달]" : "";
-        return (reroll, $"[새로고침] 새 상점 기대 이득 {next:F3} − 비용 {s.RerollCost}금 가치 {s.RerollCost * GoldWeight:F3} = {gain:F3} > 지금 최선 {Math.Max(0, currentGain):F3} (골드 {s.Gold}, {_rerolls}번째){cap}");
+        return (reroll, $"[새로고침] 새 상점 기대 이득 {next:F3} − 비용 {s.RerollCost}금 가치 {s.RerollCost * GoldWeightAt(s.Day):F3} = {gain:F3} > 지금 최선 {Math.Max(0, currentGain):F3} (골드 {s.Gold}, {_rerolls}번째){cap}");
     }
 
     /// <summary>잡음 확인(RUNAI_NOISE=1): 고른 행동의 이득을 다른 시드 묶음으로 다시 잰다. 처음 잰 이득과 함께 이유 끝에 붙인다.</summary>
