@@ -106,6 +106,9 @@ public static class ShopActionAdvisor
     /// <summary>Minimum fit for a buy; the card must also beat its hero-wide share.</summary>
     public const int MinimumPercent = 10;
 
+    /// <summary>Last day an economy card is suggested; later it only shows as a note.</summary>
+    public const int LastEconomyDay = 6;
+
     // free: board + stash free slots (tomorrow's small items); place: the larger of the board's and
     // the stash's free slots, since one card sits in one of them.
     public static ShopAction Recommend(
@@ -116,7 +119,8 @@ public static class ShopActionAdvisor
         int? free,
         TomorrowItems? tomorrow,
         int? goldTarget,
-        int? place = null
+        int? place = null,
+        int? day = null
     )
     {
         place ??= free;
@@ -164,7 +168,10 @@ public static class ShopActionAdvisor
         if (gold is not { } money)
             return Make(ShopActionKind.Unknown);
         var normal = Normal(money);
-        if (normal.Kind == ShopActionKind.Buy)
+        // A fitting ten-win card short of gold or room keeps the gold for it: no economy buy then.
+        // Economy buys only up to day 6 ("grow money early, spend it mid-run": guide k-0063 days 1-6,
+        // k-0041 ready by day 6). A rule from those principles, not a measured value.
+        if (normal.Kind is ShopActionKind.Buy or ShopActionKind.ShortGold or ShopActionKind.NoRoom || day is not (>= 1 and <= LastEconomyDay))
             return normal;
         // Economy buy: only with a fixed gain from card data, enough gold, a place for the card, and
         // room left for its daily items next to the items already due tomorrow.
@@ -182,7 +189,10 @@ public static class ShopActionAdvisor
                 && f - o.Size - g.Items - d >= 0
                 && EconomyValue.Breakeven(p, sl, g) is not null
             )
-            .OrderBy(o => EconomyValue.Breakeven(o.Price!.Value, o.Sell!.Value, o.Gain))
+            // Day-based cards first: hour-start counts (Masterpiece) cannot be compared with days,
+            // since how many hours start a day is unconfirmed. Then the shortest break-even.
+            .OrderBy(o => o.Gain!.Earn == EconomyEarn.SellPerHour)
+            .ThenBy(o => EconomyValue.Breakeven(o.Price!.Value, o.Sell!.Value, o.Gain))
             .ThenBy(o => o.TemplateId)
             .FirstOrDefault();
         if (pick == null)

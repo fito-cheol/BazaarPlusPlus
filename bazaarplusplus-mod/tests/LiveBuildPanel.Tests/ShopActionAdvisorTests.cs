@@ -224,7 +224,39 @@ public sealed class ShopActionAdvisorTests
         new(Coin, price, 2, Economy: true) { Sell = 2, Gain = new EconomyGain(EconomyEarn.WalletPerDay, 3) { Items = 3 } };
 
     private static ShopAction RunEconomy(int gold, int free, int due, params ShopOffer[] shop) =>
-        ShopActionAdvisor.Recommend(Builds, Owned, shop, gold, free, new TomorrowItems(due, false, 0), null);
+        RunOnDay(3, gold, free, due, shop);
+
+    private static ShopAction RunOnDay(int day, int gold, int free, int due, params ShopOffer[] shop) =>
+        ShopActionAdvisor.Recommend(Builds, Owned, shop, gold, free, new TomorrowItems(due, false, 0), null, day: day);
+
+    [Fact]
+    public void EconomyBuyOnlyUpToDaySix()
+    {
+        Assert.Equal(ShopActionKind.EconomyBuy, RunOnDay(6, 10, 6, 1, Register()).Kind);
+        var late = RunOnDay(7, 10, 6, 1, Register());
+        Assert.NotEqual(ShopActionKind.EconomyBuy, late.Kind);
+        Assert.Contains(Coin, late.Economy); // still listed as a note
+        Assert.NotEqual(ShopActionKind.EconomyBuy, ShopActionAdvisor.Recommend(Builds, Owned, new[] { Register() }, 10, 6, new TomorrowItems(1, false, 0), null).Kind);
+    }
+
+    [Fact]
+    public void FittingCardShortOfGoldOrRoomKeepsTheGold()
+    {
+        // Good fits but costs 12 with 10 gold: no economy buy instead.
+        Assert.Equal(ShopActionKind.ShortGold, RunEconomy(10, 9, 0, new ShopOffer(Good, 12), Register()).Kind);
+        // Good (size 3) fits but only 2 slots in one place.
+        var noRoom = ShopActionAdvisor.Recommend(Builds, Owned, new[] { new ShopOffer(Good, 6, 3), Register() }, 20, 9, new TomorrowItems(0, false, 0), null, place: 2, day: 3);
+        Assert.Equal(ShopActionKind.NoRoom, noRoom.Kind);
+    }
+
+    [Fact]
+    public void DayBasedCardComesBeforeHourCount()
+    {
+        var hourly = new ShopOffer(Weak, 8, 2, Economy: true) { Sell = 4, Gain = new EconomyGain(EconomyEarn.SellPerHour, 4) };
+        var daily = Register(4) with { Gain = new EconomyGain(EconomyEarn.WalletPerDay, 1) { Items = 1 } }; // 2 days vs 1 hour start
+        var action = RunEconomy(20, 9, 0, hourly, daily);
+        Assert.Equal(Coin, action.Card!.TemplateId);
+    }
 
     [Fact]
     public void EconomyBuyWhenNoTenWinBuyAndRoomForItsItems()

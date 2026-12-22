@@ -142,7 +142,8 @@ internal sealed class ShopFitBadges : MonoBehaviour
             free,
             tomorrow,
             ShopActionAdvisor.GoldTarget(walk.Hero?.ToString(), day),
-            place
+            place,
+            day
         );
         BppLog.InfoEvent(
             new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.shop_action.slots"),

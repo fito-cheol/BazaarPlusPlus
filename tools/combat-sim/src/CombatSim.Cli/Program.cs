@@ -34,8 +34,10 @@ switch (args.FirstOrDefault())
     case "coverage":
         Coverage();
         return 0;
+    case "fresh":
+        return Fresh();
     default:
-        Console.Error.WriteLine("사용법: extract | log | diverge [전투 앞글자] | score [dev|test|extra|holdout] | dummy | coverage");
+        Console.Error.WriteLine("사용법: extract | log | diverge [전투 앞글자] | score [dev|test|extra|holdout] | fresh | dummy | coverage");
         return 2;
 }
 
@@ -292,6 +294,97 @@ void DummyTargets()
     return (
         JsonSerializer.Deserialize<BattleData>(File.ReadAllText(Path.Combine(local, set, id + ".battle.json")))!,
         JsonSerializer.Deserialize<ActualBattle>(File.ReadAllText(Path.Combine(local, set, id + ".actual.json")))!);
+}
+
+// 엔진을 고칠 때 보지 않은 전투(seen-battles.json에 없는 것)만 채점한다. 기록 폴더와 게임 자료는 읽기만 한다.
+int Fresh()
+{
+    using var seenFile = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "seen-battles.json")));
+    var seen = seenFile.RootElement.GetProperty("seen").EnumerateArray().Select(e => e.GetString()!).ToHashSet();
+    var replays = Path.Combine(game, "BazaarPlusPlusV6", "CombatReplays");
+    var ids = new List<string>();
+    using (var db = Extractor.OpenReadOnly(Path.Combine(game, "BazaarPlusPlusV6", "bazaarplusplus.db")))
+    {
+        using var command = db.CreateCommand();
+        command.CommandText = "select battle_id from battles order by recorded_at_ms";
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+            ids.Add(reader.GetString(0));
+    }
+    var fresh = ids.Where(id => !seen.Contains(id) && File.Exists(Path.Combine(replays, id + ".payload.mpack.gz"))).ToList();
+    var commit = Environment.GetEnvironmentVariable("COMBAT_SIM_COMMIT") ?? GitHead();
+    Console.WriteLine($"엔진 커밋 {commit} | 기록 전체 {ids.Count}건, 본 전투 {seen.Count}건, 안 본 전투(재생 기록 있음) {fresh.Count}건");
+    if (fresh.Count == 0)
+        return 0;
+    // 게임이 새 카드 자료를 받았으면 그 판을 하나 더 보관한다(게임 캐시는 복사만 한다).
+    var cache = Environment.GetEnvironmentVariable("BAZAAR_GAMEDATA_DB")
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "LocalLow", "Tempo Storm", "The Bazaar", "prod", "cache", "GameData.db");
+    var since = new DateTimeOffset(File.GetLastWriteTimeUtc(cache)).ToUnixTimeMilliseconds();
+    var versions = Directory.EnumerateFiles(Path.Combine(local, "cards"), "*.json").Select(f => long.Parse(Path.GetFileNameWithoutExtension(f))).ToList();
+    if (versions.Max() < since && File.GetLastWriteTimeUtc(cache) > File.GetLastWriteTimeUtc(Path.Combine(local, "GameData.db")))
+    {
+        File.Copy(cache, Path.Combine(local, "GameData.db"), overwrite: true);
+        Console.WriteLine($"새 카드 자료 {Extractor.ExtractCards(Path.Combine(local, "GameData.db"), Path.Combine(local, "cards", $"{since}.json"))}장 → {since}.json");
+        cardVersions.Clear();
+    }
+    Directory.CreateDirectory(Path.Combine(local, "fresh"));
+    var rows = new List<(string Id, Prediction Row, string Replay)>();
+    using (var db = Extractor.OpenReadOnly(Path.Combine(game, "BazaarPlusPlusV6", "bazaarplusplus.db")))
+        foreach (var id in fresh)
+        {
+            var (battle, actual) = Extractor.ReadBattle(id, Path.Combine(replays, id + ".payload.mpack.gz"), db, CardsAt);
+            File.WriteAllText(Path.Combine(local, "fresh", id + ".battle.json"), JsonSerializer.Serialize(battle, json));
+            File.WriteAllText(Path.Combine(local, "fresh", id + ".actual.json"), JsonSerializer.Serialize(actual, json));
+            var cards = CardsAt(battle.RecordedAtMs);
+            var row = Scorer.Predict(battle, actual, cards);
+            string replay;
+            try
+            {
+                var d = new Comparer(battle, actual, cards).FirstDivergence();
+                replay = d == null ? "끝까지 일치" : $"{d.Frame}프레임에서 어긋남";
+            }
+            catch (Exception e) when (e is ArgumentOutOfRangeException or UnsupportedEffectException)
+            {
+                replay = $"대조 오류({e.GetType().Name})";
+            }
+            rows.Add((id, row, replay));
+            Console.WriteLine($"{id[..4]} 실제 {(row.ActualWin ? "승" : "패")} | "
+                + (row.Computable
+                    ? $"예측 {(row.PredictedWin ? "승" : "패")} 승률 {row.WinRate:P0}(조합 범위 {row.MinWinRate:P0}~{row.MaxWinRate:P0}) {(row.Correct ? "일치" : "불일치")}"
+                    : $"판단 불가({string.Join(", ", row.Reasons)})")
+                + " | 기록 대조: " + replay);
+        }
+    var decided = rows.Where(r => r.Row.Computable).ToList();
+    Console.WriteLine($"전투 {rows.Count}건 | 판단 불가 {rows.Count - decided.Count}건 | 승패 일치 {decided.Count(r => r.Row.Correct)}/{decided.Count}(판단한 것만) | 기록과 끝까지 일치 {rows.Count(r => r.Replay == "끝까지 일치")}/{rows.Count}");
+    File.WriteAllText(Path.Combine(local, $"fresh-score-{DateTime.Now:yyyyMMdd-HHmm}.json"), JsonSerializer.Serialize(new
+    {
+        commit,
+        battles = rows.Count,
+        undecided = rows.Count - decided.Count,
+        correct = decided.Count(r => r.Row.Correct),
+        decided = decided.Count,
+        replayMatched = rows.Count(r => r.Replay == "끝까지 일치"),
+        rows = rows.Select(r => new { r.Id, r.Row, r.Replay }),
+    }, json));
+    return 0;
+}
+
+string GitHead()
+{
+    try
+    {
+        using var git = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("git", "rev-parse --short HEAD")
+        {
+            RedirectStandardOutput = true, WorkingDirectory = root,
+        })!;
+        var head = git.StandardOutput.ReadToEnd().Trim();
+        git.WaitForExit();
+        return head;
+    }
+    catch (System.ComponentModel.Win32Exception)
+    {
+        return "알 수 없음";
+    }
 }
 
 List<string> Split(string set)
