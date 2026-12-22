@@ -21,6 +21,14 @@ public sealed record ShopFacts(
     string Merge = "none"
 );
 
+/// <summary>Facts the encounter rules ([만남 규칙]) are matched against.</summary>
+/// <param name="Cards">The owned card kinds have a buy threshold (not 「-」).</param>
+/// <param name="Mixed">Some candidate has no chance (skill, event, monster, unreadable).</param>
+/// <param name="Chance">Some candidate has a chance above 0.</param>
+public sealed record EncounterChoiceFacts(bool Cards, bool Mixed, bool Chance);
+
+public sealed record EncounterRule(string Id, string Name, IReadOnlyDictionary<string, string> When, EncounterChoiceKind Kind, string Basis);
+
 public sealed record ShopRule(string Id, string Name, IReadOnlyDictionary<string, string> When, ShopActionKind Kind, string Basis);
 
 /// <summary>
@@ -77,6 +85,17 @@ public sealed class ShopRules
     /// <summary>Buy threshold by owned card kinds: (from, to, percent; null = no suggestion).</summary>
     public IReadOnlyList<(int From, int To, double? Percent)> BuyBands { get; }
 
+    public IReadOnlyList<EncounterRule> EncounterRules { get; private set; } = Array.Empty<EncounterRule>();
+
+    public static readonly string[] EncounterColumns = { "cards", "mixed", "chance" };
+
+    /// <summary>The first matching encounter rule, or null if none matches.</summary>
+    public EncounterRule? PickEncounter(EncounterChoiceFacts facts)
+    {
+        var values = new Dictionary<string, string> { ["cards"] = facts.Cards ? "Y" : "N", ["mixed"] = facts.Mixed ? "Y" : "N", ["chance"] = facts.Chance ? "Y" : "N" };
+        return EncounterRules.FirstOrDefault(rule => rule.When.All(cell => values[cell.Key] == cell.Value));
+    }
+
     private ShopRules(IReadOnlyList<ShopRule> rules, IReadOnlyDictionary<string, double> thresholds, IReadOnlyList<(int, int, double?)> bands)
     {
         Rules = rules;
@@ -89,13 +108,13 @@ public sealed class ShopRules
         BuyBands.FirstOrDefault(b => ownedKinds >= b.From && ownedKinds <= b.To) is var band && band != default ? band.Percent : null;
 
     /// <summary>The same rules with other buy bands (tools and tests compare settings).</summary>
-    public ShopRules WithBands(params (int From, int To, double? Percent)[] bands) => new(Rules, Thresholds, bands);
+    public ShopRules WithBands(params (int From, int To, double? Percent)[] bands) => new(Rules, Thresholds, bands) { EncounterRules = EncounterRules };
 
     public double Threshold(string name) => Thresholds[name];
 
     /// <summary>The same rules with one threshold changed (tools and tests compare settings).</summary>
     public ShopRules With(string name, double value) =>
-        new(Rules, new Dictionary<string, double>(Thresholds.ToDictionary(p => p.Key, p => p.Value)) { [name] = value }, BuyBands);
+        new(Rules, new Dictionary<string, double>(Thresholds.ToDictionary(p => p.Key, p => p.Value)) { [name] = value }, BuyBands) { EncounterRules = EncounterRules };
 
     /// <summary>The first matching rule, or null if none matches.</summary>
     public ShopRule? Pick(ShopFacts facts)
@@ -131,6 +150,7 @@ public sealed class ShopRules
         var rules = new List<ShopRule>();
         var thresholds = new Dictionary<string, double>();
         var bands = new List<(int, int, double?)>();
+        var encounterRules = new List<EncounterRule>();
         string? section = null;
         string[]? header = null;
         var lineNo = 0;
@@ -175,6 +195,25 @@ public sealed class ShopRules
                     throw new FormatException($"line {lineNo}: id '{id}' empty or repeated");
                 rules.Add(new ShopRule(id, Cell("이름"), when, kind, Cell("근거")));
             }
+            else if (section == "[만남 규칙]")
+            {
+                var when = new Dictionary<string, string>();
+                foreach (var column in EncounterColumns)
+                {
+                    var value = Cell(column);
+                    if (value.Length == 0)
+                        continue;
+                    if (value is not ("Y" or "N"))
+                        throw new FormatException($"line {lineNo}: {column} = '{value}'");
+                    when[column] = value;
+                }
+                if (!Enum.TryParse<EncounterChoiceKind>(Cell("추천"), out var kind) || kind == EncounterChoiceKind.Unknown)
+                    throw new FormatException($"line {lineNo}: 추천 = '{Cell("추천")}'");
+                var id = Cell("id");
+                if (id.Length == 0 || rules.Any(r => r.Id == id) || encounterRules.Any(r => r.Id == id))
+                    throw new FormatException($"line {lineNo}: id '{id}' empty or repeated");
+                encounterRules.Add(new EncounterRule(id, Cell("이름"), when, kind, Cell("근거")));
+            }
             else if (section == "[기준]")
             {
                 if (!double.TryParse(Cell("값"), NumberStyles.Float, CultureInfo.InvariantCulture, out var value) || value < 0)
@@ -218,6 +257,6 @@ public sealed class ShopRules
         }
         if (bands.Count == 0 || next <= 99)
             throw new FormatException("buy bands must reach 99 cards");
-        return new ShopRules(rules, thresholds, bands);
+        return new ShopRules(rules, thresholds, bands) { EncounterRules = encounterRules };
     }
 }

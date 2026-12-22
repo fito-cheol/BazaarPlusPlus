@@ -29,6 +29,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
     private BuildRecommendationRepository? _recommendations;
     private string? _key;
     private readonly ShopNextOdds _next = new();
+    private readonly LatestJob<EncounterChoice> _encounterJob = new();
     private float _nextRead;
     private GUIStyle? _style;
     private string? _lastDiagnosis;
@@ -109,6 +110,8 @@ internal sealed class ShopFitBadges : MonoBehaviour
         _readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         // Any selection state with item cards: the merchant shop is not always a ChoiceState.
         var walk = LiveCardSnapshotReader.Walk();
+        if (walk != null && walk.Shop.Count == 0 && ReadEncounters(walk))
+            return;
         if (walk == null || walk.Shop.Count == 0)
         {
             Diagnose(walk == null ? "no_run" : "no_shop_items", walk?.Hero?.ToString());
@@ -326,6 +329,108 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 )
             );
         }
+    }
+
+    // The "where to go" screen: candidates from the selection set, the suggestion worked out off the
+    // main thread (same data as the next-shop odds). Returns false when this is not such a screen.
+    private bool ReadEncounters(LiveCardWalk walk)
+    {
+        if (AppState.CurrentState is not ChoiceState || TheBazaar.Data.CurrentState?.SelectionSet is not { Count: > 0 } set)
+            return false;
+        var candidates = new List<EncounterChoiceAdvisor.Candidate>();
+        foreach (var entry in set)
+            if (!string.IsNullOrEmpty(entry)
+                && TheBazaar.Data.Entities.TryGetValue(new InstanceId(entry), out var card)
+                && card != null
+                && card.TemplateId != Guid.Empty
+                && card is not BazaarGameClient.Domain.Models.Cards.ItemCard)
+                candidates.Add(new EncounterChoiceAdvisor.Candidate(card.TemplateId, entry));
+        if (candidates.Count == 0)
+            return false;
+        var owned = walk.Board.Concat(walk.Stash).Select(card => card.TemplateId).ToArray();
+        var gold = TheBazaar.Data.Run?.Player?.GetAttributeValue(EPlayerAttributeType.Gold);
+        var data = ShopNextOdds.Data();
+        var jobKey = "enc|" + walk.Hero + "|" + string.Join(",", candidates.Select(c => c.Instance)) + "|" + string.Join(",", owned.OrderBy(id => id)) + "|" + gold;
+        // The data arriving or the calculation finishing re-runs this read.
+        var key = jobKey + "|" + (data != null) + "|" + _encounterJob.Done(jobKey);
+        if (key == _key)
+            return true;
+        _key = key;
+        _badges.Clear();
+        _targetSlot = null;
+        _action = null;
+        var library = _recommendations?.HeroLibrary(walk.Hero?.ToString());
+        if (library == null || data is not { } loaded || walk.Hero is not { } hero || TheBazaar.Data.Run?.Day is not { } runDay)
+        {
+            _key = null; // Data still loading: try again.
+            Diagnose("encounter_waiting", walk.Hero?.ToString());
+            return true;
+        }
+        if (_encounterJob.Key != jobKey)
+        {
+            var day = (int)runDay;
+            var source = new GameDataDayTierSource();
+            var context = source.Capture();
+            IReadOnlyList<double>? tiers = context.Status == GameDataDayTierStatus.Available && context.Manager != null
+                && source.ReadWeights(context.Manager, context.GameModeId, day, out var w) == GameDataDayTierStatus.Available
+                ? new double[] { w.Bronze, w.Silver, w.Gold, w.Diamond }
+                : null;
+            var skills = TheBazaar.Data.Run?.Player?.Skills?.Cast<BazaarGameClient.Domain.Models.Cards.Card>().Select(card => card.TemplateId).ToArray() ?? Array.Empty<Guid>();
+            var input = new EncounterChoiceAdvisor.Input(library.Select(build => build.TemplateIdSet).ToArray(), owned, hero.ToString(), day, skills, gold, tiers, candidates);
+            _encounterJob.Start(jobKey, () => EncounterChoiceAdvisor.Advise(loaded.Pool, input), error => BppLog.WarnEvent(
+                new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.encounter_choice.failed"),
+                ("error", error.GetType().Name + ": " + error.Message)));
+            _key = null;
+            return true;
+        }
+        if (_encounterJob.Result(jobKey) is not { } choice)
+        {
+            if (!_encounterJob.Done(jobKey))
+                _key = null;
+            return true;
+        }
+        _action = string.Join("\n", EncounterChoiceAdvisor.Describe(choice, LiveBuildPanel.ItemName));
+        var numbers = choice.Kind != EncounterChoiceKind.FewCards;
+        for (var i = 0; i < choice.Options.Count; i++)
+        {
+            var option = choice.Options[i];
+            if (option.Instance == null)
+                continue;
+            if (FindController(option.Instance) is not { } controller)
+            {
+                _key = null; // Cards dealt in after the selection is set.
+                continue;
+            }
+            _badges.Add(new Badge(controller, EncounterChoiceAdvisor.Short(option, numbers), choice.Pick == i));
+        }
+        Advise(
+            hero.ToString(),
+            new Newtonsoft.Json.Linq.JObject
+            {
+                ["screen"] = "encounter",
+                ["kind"] = choice.Kind.ToString(),
+                ["rule"] = choice.Rule,
+                ["owned_kinds"] = choice.OwnedKinds,
+                ["threshold_percent"] = choice.Threshold,
+                ["card"] = choice.Pick is { } p ? choice.Options[p].Template.ToString() : null,
+                ["choices"] = new Newtonsoft.Json.Linq.JArray(choice.Options.Select(o => new Newtonsoft.Json.Linq.JObject
+                {
+                    ["instance"] = o.Instance,
+                    ["template"] = o.Template.ToString(),
+                    ["type"] = o.Kind.ToString(),
+                    ["chance"] = o.Chance,
+                    ["cards"] = o.Cards,
+                    ["wanted"] = o.Wanted,
+                    ["limit"] = o.Limit,
+                    ["experience"] = o.Experience,
+                    ["gold_reward"] = o.Gold,
+                    ["reason"] = o.Reason,
+                })),
+                ["owned"] = new Newtonsoft.Json.Linq.JArray(owned.Select(id => id.ToString())),
+                ["text"] = _action,
+            }
+        );
+        return true;
     }
 
     // Day-start items of the owned cards (all work from the stash too). A count kept in a card

@@ -205,6 +205,9 @@ def main() -> int:
         return names.get(str(tid).lower(), str(tid)) if tid else "-"
 
     stem, lines = load_advice(Path(a.advice), a.run)
+    # "Where to go" lines (screen = encounter) have their own section; the shop review skips them.
+    encounter_lines = [l for l in lines if l.get("screen") == "encounter"]
+    lines = [l for l in lines if l.get("screen") != "encounter"]
     run_id, commands, board = load_run(a.db, a.run or stem)
     test = any(l.get("test_input") for l in lines)
 
@@ -348,6 +351,27 @@ def main() -> int:
     w("")
     for k, cnt in did.most_common():
         w(f"- {k}: {cnt}")
+
+    # "Where to go" screens: suggestion and the player's next SelectEncounter (reference only).
+    w("")
+    w("### 어디로 갈지(만남 후보)")
+    w("")
+    if not encounter_lines:
+        w("- 기록 없음")
+    else:
+        w("| 시각 | 규칙 | 추천 | 사용자 선택 | 같음 |")
+        w("|---|---|---|---|---|")
+        same = known = 0
+        for l in encounter_lines:
+            ids = {c.get("instance"): c.get("template") for c in l.get("choices", [])}
+            went = next((c for c in commands if c["t"] >= l["t"] and c["command"] == "SelectEncounter"), None)
+            picked = ids.get((went or {}).get("args", {}).get("id")) if went else None
+            if picked:
+                known += 1
+                same += picked == l.get("card")
+            w(f"| {l.get('t')} | {l.get('rule')} | {name(l.get('card')) if l.get('card') else '판단 불가'} | {name(picked) if picked else '-'} | {'예' if picked and picked == l.get('card') else '-'} |")
+        w("")
+        w(f"- 사용자 선택을 맞춘 화면 {known}곳 중 추천과 같음 {same}곳(정답이 아니라 참고)")
 
     text = "\n".join(out) + "\n"
     if a.out:

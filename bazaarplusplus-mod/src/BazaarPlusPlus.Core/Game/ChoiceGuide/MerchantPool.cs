@@ -27,6 +27,12 @@ public enum MerchantPoolKind
     Shop,
 }
 
+/// <summary>Encounter card facts from the data: its type, whether the pick is free, and the amounts it names.</summary>
+public sealed record EncounterFacts(string? Type, bool Free, int? Experience, int? CombatGold, int? CombatExperience, int? Limit);
+
+/// <summary>Cards an encounter hands out (Kind Shop = items), or its skills; Unknown with the rule it could not read.</summary>
+public sealed record GiftResult(MerchantPoolKind Kind, IReadOnlyList<MerchantCard> Cards, IReadOnlyList<Guid> Skills, string? Reason = null);
+
 public sealed record MerchantPoolResult(MerchantPoolKind Kind, IReadOnlyList<MerchantGroup> Groups, string? Reason = null);
 
 /// <summary>
@@ -46,6 +52,8 @@ public sealed class MerchantPool
     private readonly Dictionary<Guid, Item> _items = new();
     private readonly Dictionary<Guid, (string[] Tags, string[] HiddenTags)> _tags = new();
     private readonly Dictionary<Guid, JObject> _contexts = new();
+    private readonly Dictionary<Guid, EncounterFacts> _encounters = new();
+    private readonly HashSet<Guid> _skills = new();
     private readonly Dictionary<string, string> _strings = new(StringComparer.Ordinal);
     private readonly int?[,] _standard = new int?[3, 4];
 
@@ -121,6 +129,21 @@ public sealed class MerchantPool
                 start,
                 listed,
                 prices
+            );
+        }
+        var type = Str(Child(card, "$type"));
+        if (type == "TCardSkill")
+            _skills.Add(id);
+        if (type != null && type.StartsWith("TCardEncounter", StringComparison.Ordinal))
+        {
+            var rules = Child(Child(card, "SelectionContext"), "Rules");
+            _encounters[id] = new EncounterFacts(
+                Str(Child(card, "Type")),
+                Bool(Child(rules, "SelectionIsFree")),
+                Int(Child(card, "ExperienceAwardUponSelection")),
+                Int(Child(card, "RewardCombatGold")),
+                Int(Child(card, "RewardCombatXp")),
+                Int(Child(Child(Child(card, "SelectionContext"), "SpawnContext")?["Limit"], "Value"))
             );
         }
         if (Child(Child(card, "SelectionContext"), "SpawnContext") is JObject context)
@@ -219,6 +242,111 @@ public sealed class MerchantPool
         }
     }
 
+    /// <summary>What the card data says about an encounter (null: not an encounter card).</summary>
+    public EncounterFacts? Encounter(Guid id) => _encounters.TryGetValue(id, out var facts) ? facts : null;
+
+    public bool IsSkill(Guid id) => _skills.Contains(id);
+
+    /// <summary>
+    /// The cards an encounter that hands out cards (not a merchant) can show, with the tiers each can
+    /// come at. Every candidate counts equally: the data gives no weights. Items: Kind Shop with one
+    /// group; skills only: NotShop with the skill ids in <see cref="GiftResult.Skills"/>. Any rule it
+    /// does not know gives Unknown. Merchants keep using <see cref="Resolve"/>, unchanged.
+    /// </summary>
+    public GiftResult Gift(Guid encounter, MerchantState state)
+    {
+        if (!_contexts.TryGetValue(encounter, out var context))
+            return new GiftResult(MerchantPoolKind.NotShop, Array.Empty<MerchantCard>(), Array.Empty<Guid>());
+        try
+        {
+            if (Str(Child(context, "$type")) != "TSpawnContextQuery")
+                throw new UnknownRule(Str(Child(context, "$type")) ?? "context");
+            var cards = new Dictionary<Guid, int[]>();
+            var skills = new HashSet<Guid>();
+            var outer = Objects(Child(context, "Behaviors")).ToArray();
+            foreach (var group in Objects(Child(context, "Groups")))
+            {
+                if (!Objects(Child(group, "Prerequisites")).All(p => Prerequisite(p, state)))
+                    continue;
+                var behaviors = outer.Concat(Objects(Child(group, "Behaviors"))).ToArray();
+                int[]? onlyTiers = null;
+                var heroes = new HashSet<string>(state.Heroes);
+                var ignoreHero = false;
+                foreach (var behavior in behaviors)
+                {
+                    switch (Str(Child(behavior, "$type")))
+                    {
+                        case "TSpawnBehaviorTier":
+                            if (Bool(Child(behavior, "IsNot")))
+                                throw new UnknownRule("tier IsNot");
+                            onlyTiers = Strings(Child(behavior, "Tiers")).Select(TierIndex).Where(t => t >= 0).ToArray();
+                            break;
+                        case "TSpawnBehaviorIncludeCommonAndHero":
+                            heroes.Add("Common");
+                            break;
+                        case "TSpawnBehaviorIgnoreHero":
+                            ignoreHero = true;
+                            break;
+                        case "TSpawnBehaviorIgnoreTierTable":
+                            break;
+                        case var other:
+                            throw new UnknownRule(other ?? "behavior");
+                    }
+                }
+                void AddItem(Guid id)
+                {
+                    var tiers = onlyTiers == null ? _items[id].Tiers.ToArray() : _items[id].Tiers.Intersect(onlyTiers).ToArray();
+                    if (tiers.Length > 0)
+                        cards[id] = cards.TryGetValue(id, out var have) ? have.Union(tiers).ToArray() : tiers;
+                }
+                foreach (var filter in Objects(Child(group, "Filters")))
+                {
+                    switch (Str(Child(filter, "$type")))
+                    {
+                        case "TSpawnFilterIdList":
+                            foreach (var text in Strings(Child(filter, "Ids")))
+                                if (Guid.TryParse(text, out var guid))
+                                {
+                                    if (_items.ContainsKey(guid))
+                                        AddItem(guid);
+                                    else if (_skills.Contains(guid))
+                                        skills.Add(guid);
+                                    else if (_encounters.ContainsKey(guid))
+                                        throw new NotShopRule(); // Leads to further steps: an event.
+                                    else
+                                        throw new UnknownRule("id not an item or skill");
+                                }
+                            break;
+                        case "TSpawnFilterQuery":
+                            if (Child(filter, "Constraints") is not JObject constraints)
+                                throw new UnknownRule("query");
+                            if (!Mentions(constraints, "Item"))
+                                throw new UnknownRule("query without items");
+                            foreach (var pair in _items)
+                                if ((ignoreHero || pair.Value.Heroes.Any(heroes.Contains)) && Matches(constraints, pair.Value, gift: true))
+                                    AddItem(pair.Key);
+                            break;
+                        default:
+                            throw new UnknownRule(Str(Child(filter, "$type")) ?? "filter");
+                    }
+                }
+            }
+            if (cards.Count > 0 && skills.Count > 0)
+                throw new UnknownRule("items and skills");
+            if (cards.Count > 0)
+                return new GiftResult(MerchantPoolKind.Shop, cards.Select(p => new MerchantCard(p.Key, p.Value) { StartTier = _items[p.Key].StartTier }).ToArray(), Array.Empty<Guid>());
+            return new GiftResult(MerchantPoolKind.NotShop, Array.Empty<MerchantCard>(), skills.ToArray());
+        }
+        catch (NotShopRule)
+        {
+            return new GiftResult(MerchantPoolKind.NotShop, Array.Empty<MerchantCard>(), Array.Empty<Guid>());
+        }
+        catch (UnknownRule rule)
+        {
+            return new GiftResult(MerchantPoolKind.Unknown, Array.Empty<MerchantCard>(), Array.Empty<Guid>(), rule.Message);
+        }
+    }
+
     private static bool Overlaps(IEnumerable<string> have, JToken? wanted) => Strings(wanted).Any(have.Contains);
 
     private static bool Mentions(JObject constraint, string type) =>
@@ -230,12 +358,14 @@ public sealed class MerchantPool
             _ => true,
         };
 
-    private static bool Matches(JObject constraint, Item card)
+    // gift: also reads ConstraintTier (encounters that hand out cards); merchants keep treating it as unknown.
+    private static bool Matches(JObject constraint, Item card, bool gift = false)
     {
         bool result = Str(Child(constraint, "$type")) switch
         {
-            "ConstraintAnd" => Objects(Child(constraint, "Constraints")).All(c => Matches(c, card)),
-            "ConstraintOr" => Objects(Child(constraint, "Constraints")).Any(c => Matches(c, card)),
+            "ConstraintAnd" => Objects(Child(constraint, "Constraints")).All(c => Matches(c, card, gift)),
+            "ConstraintOr" => Objects(Child(constraint, "Constraints")).Any(c => Matches(c, card, gift)),
+            "ConstraintTier" when gift => Strings(Child(constraint, "Tiers")).Any(t => TierIndex(t) is var i && i >= 0 && card.Tiers.Contains(i)),
             "ConstraintCardType" => Strings(Child(constraint, "Types")).Contains("Item"),
             "ConstraintSize" => card.Size != null && Strings(Child(constraint, "Sizes")).Contains(card.Size),
             "ConstraintHero" => Overlaps(card.Heroes, Child(constraint, "Heroes")),

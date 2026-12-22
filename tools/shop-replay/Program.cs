@@ -4,6 +4,7 @@
 // dotnet run -c Release -- <GameData.db> <cases.json> <lib.json> [--mod-names]
 // dotnet run -c Release -- merge-mask <builds.json> [seeds 201..208]  (see MergeMask.cs)
 // dotnet run -c Release -- shops <GameData.db> <decisions folder> <builds.json> [--all]  (see Shops.cs)
+// dotnet run -c Release -- encounters <GameData.db> <decisions folder> <builds.json>  (see Encounters.cs)
 //   cases.json: [{ "h": hero as the mod names it, "hero": hero as card data names it, "day", "skills",
 //                  "own", "money", "nx": [average, ...] or null (expected, optional) }]
 //   lib.json:   { hero: [[card ids of one ten-win build], ...] }
@@ -15,7 +16,7 @@ using Newtonsoft.Json.Linq;
 
 if (args.Length > 1 && args[0] == "merge-mask")
     return MergeMask.Run(args);
-var shopsMode = args.Length > 0 && args[0] == "shops";
+var shopsMode = args.Length > 0 && args[0] is "shops" or "encounters";
 var dbPath = shopsMode ? args[1] : args.Length > 0 ? args[0] : "";
 if (args.Length < 3)
 {
@@ -63,6 +64,8 @@ if (shopsMode)
         r => Guid.Parse(Text(r[0])),
         r => JObject.Parse(Text(r[1])) is var j ? (string?)MerchantPool.Child(MerchantPool.Child(MerchantPool.Child(j, "Localization"), "Title"), "Text") ?? (string?)MerchantPool.Child(j, "InternalName") ?? "?" : "?"
     );
+    if (args[0] == "encounters")
+        return Encounters.Run(args, pool, tiers, id => names.GetValueOrDefault(id, id.ToString()));
     return Shops.Run(args, pool, rows, tiers, id => names.GetValueOrDefault(id, id.ToString()));
 }
 var lib = JObject.Parse(File.ReadAllText(args[2])).Properties()
