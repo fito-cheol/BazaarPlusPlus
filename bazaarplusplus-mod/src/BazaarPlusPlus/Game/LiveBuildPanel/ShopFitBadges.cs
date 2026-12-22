@@ -232,7 +232,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
         var placement = chosen is { } pick && action.Kind != ShopActionKind.Merge ? PlacementFor(pick) : null;
         if (placement != null)
             (_targetSlot, _slotLogged) = ((placement.Slot, placement.Size), false);
-        else if (chosen != null)
+        else if (chosen != null && action.Kind != ShopActionKind.Merge)
             Diagnose("no_placement", walk.Hero?.ToString(), key);
         // Line 1: the action. Line 2 (optional): tier timing of the most used missing card.
         // Line 3: stock, gold and the badge legend.

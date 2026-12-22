@@ -429,7 +429,51 @@ public sealed class ShopActionAdvisorTests
         // No free slot: the new card is "no room"; the merge needs none, but the order is unproven, so it is a note.
         Assert.Equal(ShopActionKind.NoRoom, action.Kind);
         Assert.Equal(Good, action.Card!.TemplateId);
-        Assert.Contains("M merge also possible · no slot used", TextM(action).Split('\n')[1]);
+        Assert.Contains("M merge also possible · no slot used · 4 gold", TextM(action).Split('\n')[1]);
+    }
+
+    private static ShopAction RunMFree(int gold, params ShopOffer[] shop) =>
+        ShopActionAdvisor.Recommend(BuildsM, OwnedM, shop, gold, 4, new TomorrowItems(0, false, 0), null, day: 3,
+            ownedTiers: new Dictionary<Guid, IReadOnlyCollection<string>> { [M] = new[] { "Silver" } });
+
+    private static string? Second(ShopAction action) => TextM(action).Split('\n').Skip(1).FirstOrDefault();
+
+    [Theory]
+    [InlineData(10, "M merge also possible · no slot used · 4 gold")] // 6 + 4 ≤ 10: both
+    [InlineData(8, "one of the two: merge M · no slot used · 4 gold")] // 2 left after Good: one of them
+    [InlineData(6, "one of the two: merge M · no slot used · 4 gold")] // nothing left after Good
+    public void MergeNoteNextToABuyChecksTheGold(int gold, string note)
+    {
+        var action = RunMFree(gold, new ShopOffer(Good, 6), new ShopOffer(M, 4) { Tier = "Silver" });
+        Assert.Equal(ShopActionKind.Buy, action.Kind);
+        Assert.Contains(note, Second(action));
+    }
+
+    [Fact]
+    public void NoMergeNoteWithoutAPriceOrWhenTheGoldIsShort()
+    {
+        // Price unread.
+        var unread = RunMFree(10, new ShopOffer(Good, 6), new ShopOffer(M, null) { Tier = "Silver" });
+        Assert.DoesNotContain("merge", Second(unread) ?? "");
+        // Buy: merge dearer than all the gold.
+        var dear = RunMFree(10, new ShopOffer(Good, 6), new ShopOffer(M, 11) { Tier = "Silver" });
+        Assert.Equal(ShopActionKind.Buy, dear.Kind);
+        Assert.DoesNotContain("merge", Second(dear) ?? "");
+        // NoRoom: merge dearer than the gold.
+        var noRoom = RunM(3, "Silver", new ShopOffer(Good, 2), new ShopOffer(M, 4) { Tier = "Silver" });
+        Assert.Equal(ShopActionKind.NoRoom, noRoom.Kind);
+        Assert.DoesNotContain("merge", Second(noRoom) ?? "");
+    }
+
+    [Fact]
+    public void ShortGoldMergeNoteSaysHowShortTheNewCardGets()
+    {
+        var action = RunMFree(5, new ShopOffer(Good, 6), new ShopOffer(M, 4) { Tier = "Silver" });
+        Assert.Equal(ShopActionKind.ShortGold, action.Kind);
+        Assert.Contains("M merge also possible · no slot used · 4 gold · then Good is 5 gold short", Second(action));
+        // Short of the merge too: no note.
+        var none = RunMFree(3, new ShopOffer(Good, 6), new ShopOffer(M, 4) { Tier = "Silver" });
+        Assert.DoesNotContain("merge", Second(none) ?? "");
     }
 
     [Theory]

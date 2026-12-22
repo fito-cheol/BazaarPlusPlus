@@ -409,6 +409,33 @@ public static class ShopActionAdvisor
         return action with { Rule = rule.Id };
     }
 
+    // The merge note next to a new-card suggestion: only with a read price the gold covers.
+    // Buy: compared with the gold left after the new card too (both, or one of the two; no order).
+    // ShortGold: buying the merge takes from the gold saved for the new card, so say how short it gets.
+    private static string? MergeNote(ShopAction action, Func<Guid, string> nameOf, string newName)
+    {
+        if (action.MergeCard is not { Offer.Price: { } price } merge || action.GoldLeft is not { } left)
+            return null;
+        var card = nameOf(merge.Offer.TemplateId);
+        var also = F(T("{0} merge also possible · no slot used · {1} gold", "{0} 합치기도 가능 · 칸 안 씀 · {1}골드"), card, N(price));
+        switch (action.Kind)
+        {
+            case ShopActionKind.Buy:
+                var money = left + action.Price!.Value;
+                return price <= left ? also
+                    : price <= money ? F(T("one of the two: merge {0} · no slot used · {1} gold", "둘 중 하나: {0} 합치기 · 칸 안 씀 · {1}골드"), card, N(price))
+                    : null;
+            case ShopActionKind.NoRoom:
+                return price <= left ? also : null;
+            case ShopActionKind.ShortGold:
+                return price <= left
+                    ? also + F(T(" · then {0} is {1} gold short", " · 사면 {0}까지 {1}골드 부족"), newName, N(action.Short!.Value + price))
+                    : null;
+            default:
+                return null;
+        }
+    }
+
     private static string MergeText(MergeOption merge, string name) =>
         F(T("merge {0} · {1} → {2} · no slot used", "{0} 합치기 · {1} → {2} · 칸 안 씀"), name, merge.Tier, merge.NextTier);
 
@@ -489,8 +516,8 @@ public static class ShopActionAdvisor
         var second = new List<string>();
         // A new card is suggested and a merge also passes: keep the suggestion, note the merge
         // (no evidence for an order between the two).
-        if (action.MergeCard is { } also && action.Kind is ShopActionKind.Buy or ShopActionKind.ShortGold or ShopActionKind.NoRoom)
-            second.Add(F(T("{0} merge also possible · no slot used", "{0} 합치기도 가능 · 칸 안 씀"), nameOf(also.Offer.TemplateId)));
+        if (MergeNote(action, nameOf, name) is { } note)
+            second.Add(note);
         foreach (var id in action.Economy)
             second.Add(F(T("{0}: economy card · ten-win stats cannot price it", "{0}: 경제 카드 · 10승 통계로는 값어치를 알 수 없음"), nameOf(id)));
         if (action.Tomorrow is { } items)
