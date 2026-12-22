@@ -37,6 +37,16 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     /// <summary>개발용 「100골드쯤에서 경제 카드 줄이기」 시험: 골드가 이 값 이상이면 손의 경제 카드(숨은 태그 Value·EconomyReference)마다 RuleWeight만큼 뺀다. 0이면 끔.</summary>
     public int EconomyCutGold { get; init; } = Knob("RUNAI_ECON_CUT", 0);
 
+    /// <summary>
+    /// 사용자 기준(k-0063~k-0065) 시험용, 개발용 손잡이. RUNAI_SPEND = 1(초반 경제 우선)·2(팔아서 사지 않음)·4(다음 상점보다 못하면 저축)의 합.
+    /// ① 1~6일에 경제 카드(숨은 태그 Value·EconomyReference)마다 RuleWeight를 더한다.
+    /// ② 상점·보상 단계에서 판매를 후보에서 뺀다.
+    /// ③ 지금 상점의 최선 이득이 새 상점(새로고침으로 뽑은 표본 2개)의 평균 최선 이득보다 낮으면 사지 않고 나간다.
+    /// </summary>
+    public int Spend { get; init; } = Knob("RUNAI_SPEND", 0);
+
+    private static bool IsEconomy(Card c) => c.HiddenTags.Any(t => t is "Value" or "EconomyReference");
+
     /// <summary>개발용 조정 손잡이. 시험용 측정은 기본값(코드에 적힌 값)으로만 한다.</summary>
     private static int Knob(string name, int fallback) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : fallback;
@@ -85,11 +95,39 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             if (sell.a != null)
                 return (sell.a, $"[계산 불가 회피] {s.Items[sell.a.Index].Name}을 팔아 보드를 계산 가능하게 함");
         }
+        if ((Spend & 2) != 0 && s.Phase != Phase.Choice)
+            legal = legal.Where(a => a.Kind != "Sell").ToList();
         return s.Phase switch
         {
             Phase.Choice => ChooseEncounter(s, legal, rng),
             _ => ChooseTake(s, legal, rng, Opponents, Seeds),
         };
+    }
+
+    /// <summary>③: 같은 상인이 새로 뽑을 상점의 최선 이득 평균(표본 2개, 지금 골드 기준).</summary>
+    private double? NextShopGain(RunState s, double baseValue, Random rng)
+    {
+        if (s.RerollQuery == null)
+            return null;
+        var gains = new List<double>();
+        for (var k = 0; k < 2; k++)
+        {
+            var c = s.Clone();
+            c.Gold += c.RerollCost; // 새로고침 비용은 빼지 않고 다음 시간의 같은 상점처럼 본다.
+            rules.Apply(c, new GameAction("Reroll"), NoFight.Instance, new Random(rng.Next()));
+            var best = 0.0;
+            for (var i = 0; i < c.Offers.Count; i++)
+            {
+                if (!rules.CanTake(c, c.Offers[i]))
+                    continue;
+                var t = c.Clone();
+                rules.Apply(t, new GameAction(c.Phase == Phase.Shop ? "Buy" : "Pick", i), NoFight.Instance, new Random(1));
+                if (Evaluate(t, Opponents, Seeds).Value is { } v)
+                    best = Math.Max(best, v - baseValue);
+            }
+            gains.Add(best);
+        }
+        return gains.Average();
     }
 
     /// <summary>검토용: 배치·정리 행동 없이 지금 단계의 본 선택만 고른다.</summary>
@@ -119,7 +157,8 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     private int Tied(RunState s) => s.Items.Sum(rules.SellPrice);
 
     private double RuleBonus(RunState s) =>
-        (Rule is { } r && r.Applies(s) ? RuleWeight * s.Items.Count(i => r.Cards.Contains(i.Template)) : 0)
+        ((Spend & 1) != 0 && s.Day <= 6 ? RuleWeight * s.Items.Count(IsEconomy) : 0)
+        + (Rule is { } r && r.Applies(s) ? RuleWeight * s.Items.Count(i => r.Cards.Contains(i.Template)) : 0)
         - (EconomyCutGold > 0 && s.Gold >= EconomyCutGold
             ? RuleWeight * s.Items.Count(i => i.Section == "Hand" && i.HiddenTags.Any(t => t is "Value" or "EconomyReference")) : 0);
 
@@ -182,6 +221,9 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
                 return (takes[0], "남은 선택지가 하나");
             return (Undecided, $"지금 보드와 모든 후보가 판단 불가({baseWhy}){note}");
         }
+        if ((Spend & 4) != 0 && best != null && exit != null && s.Phase == Phase.Shop && !s.Free && bestValue > bv
+            && NextShopGain(s, bv, rng) is { } next && bestValue - bv < next)
+            return (exit, $"[저축] 이 상점 최선 이득 {bestValue - bv:F3} < 새 상점 기대 이득 {next:F3}, 돈을 모음{note}");
         // 무료 보상은 판 가치가 크게 떨어지지 않으면 받는다(골드·나중 가치). 떨어지면 건너뛴다.
         if (best != null && (bestValue > bv + 0.0005 || exit == null || (s.Phase == Phase.Pick && bestValue > bv - 0.01)))
         {

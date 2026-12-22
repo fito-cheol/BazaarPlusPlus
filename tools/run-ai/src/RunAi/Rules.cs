@@ -43,6 +43,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         "몬스터에게 지면 보상 없음(명성 손실 0은 game_modes 근거)",
         "카드에 없는 등급이 나오면 가장 가까운 등급",
         "상점 새로고침은 횟수 제한 없이 같은 값(기록 105건 중 91건 일치)",
+        "상점 할인: Valpak 전부, 다른 상인은 19% 확률로 한 장만 표준가 75% 버림(기록에서 잰 비율, 같은 기록으로 일치율도 잼)",
         "판매가는 카드 정의의 등급별 판매가(없으면 표준표) + 카드 효과로 오른 값(기록과 69% 일치)",
         "판 밖 카드 효과 중 판매가 올리기·카드 주기·플레이어 속성·등급 올리기만 실행, 대상이 자신·왼쪽·오른쪽이 아닌 것은 못 푼 효과로 셈",
         "날짜·시간 시작에 받는 카드가 손·보관함 어디에도 들어가지 않으면 받지 못함(기록 근거 없음)",
@@ -161,7 +162,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 s.Gold -= s.RerollCost;
                 if (s.RerollsLeft > 0)
                     s.RerollsLeft--;
-                s.Offers = BuildOffers(s, s.RerollQuery!, rng);
+                s.Offers = Discount(s, BuildOffers(s, s.RerollQuery!, rng), rng);
                 break;
             case "Exit":
                 EndSelection(s, rng);
@@ -393,7 +394,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             s.Multiple = Bool(rules, "CanSelectMultiple");
             s.CanExit = rules.ValueKind != JsonValueKind.Object || Bool(rules, "CanExit");
             var query = new JsonQuery(o.Template, "SelectionContext.SpawnContext");
-            s.Offers = BuildOffers(s, query, rng);
+            s.Offers = Discount(s, BuildOffers(s, query, rng), rng);
             if (rules.ValueKind == JsonValueKind.Object && rules.TryGetProperty("RerollRules", out var rr) && rr.ValueKind == JsonValueKind.Object)
             {
                 s.RerollQuery = query;
@@ -421,6 +422,25 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         foreach (var part in q.Path.Split('.'))
             node = node.GetProperty(part);
         return new Spawner(data).Run(node, s, rng).Select(p => ToOffer(s, p, s.Free)).ToList();
+    }
+
+    /// <summary>
+    /// 상점 할인. 근거(결정 기록 8판, 상점 215번): 할인 69장 모두 구매가 = 표준가 × 75% 버림.
+    /// Valpak은 30장 모두 할인. 다른 상인은 205번 중 39번(19%)에서 세 장 중 한 장만 할인(기록에서 잰 비율, 어느 카드인지는 무작위로 둠).
+    /// 보정에 쓴 판과 일치율을 잰 판이 같다(따로 뗀 검증 판 없음).
+    /// </summary>
+    private List<Offer> Discount(RunState s, List<Offer> offers, Random rng)
+    {
+        if (s.Free || s.Encounter == null || !offers.Any(o => o.Kind is "Item" or "Skill" && o.Price > 0))
+            return offers;
+        static Offer Cut(Offer o) => o with { Price = o.Price * 3 / 4 };
+        if (GameData.Str(data.Card(s.Encounter), "InternalName") == "Valpak")
+            return offers.Select(o => o.Kind is "Item" or "Skill" ? Cut(o) : o).ToList();
+        if (rng.NextDouble() >= 0.19)
+            return offers;
+        var paid = offers.Select((o, i) => (o, i)).Where(x => x.o.Kind is "Item" or "Skill" && x.o.Price > 0).ToList();
+        var pick = paid[rng.Next(paid.Count)].i;
+        return offers.Select((o, i) => i == pick ? Cut(o) : o).ToList();
     }
 
     private Offer ToOffer(RunState s, Spawner.Pick p, bool free)

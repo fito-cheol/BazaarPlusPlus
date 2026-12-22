@@ -13,7 +13,7 @@ public interface IAgent
 /// <summary>기준 1: 합법 행동을 고르게 무작위로 고른다.</summary>
 public sealed class RandomAgent : IAgent
 {
-    public string Name => "random";
+    public string Name => "random" + Environment.GetEnvironmentVariable("RUNAI_TAG");
 
     public (GameAction, string) Choose(RunState s, IReadOnlyList<GameAction> legal, Random rng) =>
         (legal[rng.Next(legal.Count)], "무작위");
@@ -62,7 +62,7 @@ public sealed class TenWinStats
 /// <summary>기준 2: 10승 적합도만 따른다. 상점·보상에서 적합도가 가장 높은 것을 사고, 만남은 무작위로 고른다.</summary>
 public sealed class TenWinAgent(TenWinStats stats) : IAgent
 {
-    public string Name => "tenwin";
+    public string Name => "tenwin" + Environment.GetEnvironmentVariable("RUNAI_TAG");
 
     public (GameAction, string) Choose(RunState s, IReadOnlyList<GameAction> legal, Random rng)
     {

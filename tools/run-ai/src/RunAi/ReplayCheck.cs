@@ -59,6 +59,13 @@ public static class ReplayCheck
                         {
                             T("가격: 상점 가격이 표준 가격표와 같음").Add(Int(it, "buy") == std, $"{tag} 실제 {Int(it, "buy")} 표 {std}");
                             T("골드: 구매 뒤 골드 = 직전 − 표준 가격").Add(G(a) == G(b) - std, $"{tag} 실제 {G(b)}→{G(a)} 예측 {G(b) - std}");
+                            // 할인 규칙(표준가 75% 버림)을 허용하면: 가격이 표준가 또는 할인가.
+                            var cut = std * 3 / 4;
+                            T("가격: 상점 가격 = 표준가 또는 할인가(75% 버림)").Add(Int(it, "buy") == std || Int(it, "buy") == cut, $"{tag} 실제 {Int(it, "buy")} 표 {std} 할인 {cut}");
+                            T("골드: 구매 뒤 골드 = 직전 − 표준가 또는 할인가").Add(G(a) == G(b) - std || G(a) == G(b) - cut, $"{tag} 실제 {G(b)}→{G(a)} 표 {std} 할인 {cut}");
+                            // 기록값 기준: 상점에 적힌 가격을 그대로 냈는가(규칙이 아니라 골드 계산만 봄).
+                            if (Int(it, "buy") is { } shown)
+                                T("골드(기록값 기준): 구매 뒤 골드 = 직전 − 상점에 적힌 가격").Add(G(a) == G(b) - shown, $"{tag} 실제 {G(b)}→{G(a)} 적힌 값 {shown}");
                         }
                         // 합법성: 돈이 되고(무료 제외), 손이나 보관함에 들어갈 칸이 있거나 합칠 수 있음.
                         var afford = free || G(b) >= (Int(it, "buy") ?? std);
@@ -73,6 +80,8 @@ public static class ReplayCheck
                             break;
                         var std = data.CardPrice(Str(it, "template"), "Item", GameData.SizeOf(Str(it, "size")), Array.IndexOf(GameData.Tiers, Str(it, "tier")), buy: false);
                         T("골드: 판매 뒤 골드 = 직전 + 표준 판매가").Add(G(a) == G(b) + std, $"{tag} 실제 {G(b)}→{G(a)} 예측 {G(b) + std}");
+                        if (Int(it, "sell") is { } shownSell)
+                            T("골드(기록값 기준): 판매 뒤 골드 = 직전 + 카드에 적힌 판매가").Add(G(a) == G(b) + shownSell, $"{tag} 실제 {G(b)}→{G(a)} 적힌 값 {shownSell}");
                         T("합법: 판 카드가 보유 아이템임").Add(Str(it, "type") == "Item", tag);
                         break;
                     }
@@ -82,6 +91,9 @@ public static class ReplayCheck
                         var start = rr.ValueKind == JsonValueKind.Object && rr.TryGetProperty("StartingCost", out var sc) ? sc.GetInt32() : -1;
                         T("골드: 새로고침 뒤 골드 = 직전 − 시작 비용").Add(G(a) == G(b) - start, $"{tag} 실제 {G(b)}→{G(a)} 예측 {G(b) - start}");
                         T("합법: 새로고침할 돈이 있음").Add(G(b) >= start, tag);
+                        var shownCost = Int(b, "reroll_cost");
+                        if (shownCost is { } sc2)
+                            T("골드(기록값 기준): 새로고침 뒤 골드 = 직전 − 기록된 지금 비용").Add(G(a) == G(b) - sc2, $"{tag} 실제 {G(b)}→{G(a)} 적힌 값 {sc2}");
                         break;
                     }
                     case "MoveItem":

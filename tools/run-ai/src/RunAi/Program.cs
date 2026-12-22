@@ -52,6 +52,12 @@ switch (args.FirstOrDefault())
         Directory.CreateDirectory(dir);
         var fileName = MakeAgent(agentName, rules, fighter).Name;
         var path = Path.Combine(dir, $"{fileName}-{args[2]}-{from}-{to}.jsonl");
+        // 지난 결과를 지우지 않는다: 같은 이름이 있으면 멈추고 RUNAI_TAG로 새 이름을 쓰게 한다.
+        if (File.Exists(path))
+        {
+            Console.Error.WriteLine($"이미 있는 결과입니다: {path}. RUNAI_TAG로 다른 이름을 주세요(예: RUNAI_TAG=-v2).");
+            return 3;
+        }
         using var w = new StreamWriter(path);
         var sw = Stopwatch.StartNew();
         var gate = new object();
