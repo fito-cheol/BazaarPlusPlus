@@ -10,7 +10,26 @@ public enum Outcome
     Unsupported,
 }
 
-public sealed record SimulationResult(Outcome Outcome, int Frames, string? Reason);
+public sealed record SimulationResult(Outcome Outcome, int Frames, string? Reason)
+{
+    /// <summary>이 계산에서 카드 변신이 일어났는지. 일어났으면 모르는 가정을 모두 돌려 봐야 한다.</summary>
+    public bool Transformed { get; init; }
+}
+
+/// <summary>
+/// 카드 변신에서 정의로 정해지지 않는 규칙 세 가지. 저장된 전투에 변신 장면이 없어 확인하지 못했다(미확인).
+/// 정의의 InheritTier·InheritEnchantment가 있으면 그 값을 쓰고 이 가정은 쓰지 않는다.
+/// </summary>
+public sealed record TransformAssumption(bool KeepEnchant, bool KeepCooldownProgress, bool KeepOriginalTier)
+{
+    public static readonly TransformAssumption Default = new(false, false, false);
+
+    public static IReadOnlyList<TransformAssumption> All { get; } =
+        [.. from e in new[] { false, true } from c in new[] { false, true } from t in new[] { false, true } select new TransformAssumption(e, c, t)];
+
+    public override string ToString() =>
+        $"인챈트 {(KeepEnchant ? "유지" : "버림")}, 쿨다운 {(KeepCooldownProgress ? "진행 비율 유지" : "0부터")}, 등급 {(KeepOriginalTier ? "원래 카드" : "새 카드 시작")}";
+}
 
 /// <summary>
 /// 50ms 프레임 단위 전투 계산기. 같은 입력과 시드는 항상 같은 결과를 낸다.
@@ -88,6 +107,109 @@ public sealed class Engine
     }
 
     public Card? Find(string id) => _byId.GetValueOrDefault(id);
+
+    /// <summary>변신에서 정의로 정해지지 않는 규칙.</summary>
+    public TransformAssumption Assumption { get; init; } = TransformAssumption.Default;
+
+    public bool Transformed { get; private set; }
+
+    private static readonly string[] TierOrder = ["Bronze", "Silver", "Gold", "Diamond", "Legendary"];
+
+    /// <summary>카드 자료 전체(변신 후보 검색용).</summary>
+    public IEnumerable<(string Id, JsonElement Definition)> Definitions() =>
+        _cards.EnumerateObject().Select(p => (p.Name, p.Value));
+
+    public JsonElement Definition(string id) => _cards.GetProperty(id);
+
+    /// <summary>
+    /// 카드를 다른 카드로 바꾼다. 새 카드는 같은 자리에 왼쪽부터 놓고, 너비 합이 원래 카드와 다르면 계산 불가다.
+    /// inheritTier·inheritEnchant가 null이면 Assumption을 쓴다.
+    /// </summary>
+    public void Transform(Card old, IReadOnlyList<string> templates, bool? inheritTier, bool? inheritEnchant)
+    {
+        if (!old.Alive || templates.Count == 0)
+            return;
+        if (_byKind.ContainsKey("CardTransformed") || _byKind.ContainsKey("CardAfterTransform"))
+            throw new UnsupportedEffectException("변신 뒤 발동");
+        var list = old.Data.Type == "SocketEffect" ? old.Owner.SocketEffects : old.InStash ? old.Owner.Stash : old.Owner.Hand;
+        var index = list.IndexOf(old);
+        var definitions = templates.Select(t => _cards.GetProperty(t)).ToList();
+        int WidthOf(string size) => size switch { "Large" => 3, "Medium" => 2, _ => 1 };
+        if (index < 0 || definitions.Sum(d => WidthOf(d.GetProperty("Size").GetString()!)) != old.Width)
+            throw new UnsupportedEffectException("변신 자리 맞지 않음");
+        Transformed = true;
+        old.Alive = false;
+        list.RemoveAt(index);
+        var order = _cooldownOrder.IndexOf(old);
+        var socket = old.Data.Socket;
+        var made = new List<Card>();
+        for (var n = 0; n < templates.Count; n++)
+        {
+            var definition = definitions[n];
+            var tier = (inheritTier ?? Assumption.KeepOriginalTier) ? old.Data.Tier : definition.GetProperty("StartingTier").GetString()!;
+            if (!definition.GetProperty("Tiers").TryGetProperty(tier, out _))
+                throw new UnsupportedEffectException($"변신 카드에 {tier} 등급 없음");
+            var attrs = new Dictionary<string, int>();
+            foreach (var name in TierOrder.TakeWhile(t => t != tier).Append(tier))
+                if (definition.GetProperty("Tiers").TryGetProperty(name, out var step))
+                    foreach (var attribute in step.GetProperty("Attributes").EnumerateObject())
+                        attrs[attribute.Name] = (int)attribute.Value.GetDouble();
+            var enchant = (inheritEnchant ?? Assumption.KeepEnchant) ? old.Enchant : null;
+            var size = definition.GetProperty("Size").GetString()!;
+            var data = new CardData
+            {
+                Id = $"{old.Id}~{n}",
+                Template = templates[n],
+                Name = definition.GetProperty("InternalName").GetString()!,
+                Type = definition.GetProperty("Type").GetString()!,
+                IsPlayer = old.Data.IsPlayer,
+                Section = old.Data.Section,
+                Socket = socket,
+                Size = size,
+                Tier = tier,
+                Tags = [.. Compiler.Strings(definition, "Tags")],
+                HiddenTags = [.. Compiler.Strings(definition, "HiddenTags")],
+                Heroes = [.. Compiler.Strings(definition, "Heroes")],
+                Attrs = attrs,
+            };
+            socket += WidthOf(size);
+            var card = new Card
+            {
+                Data = data,
+                Owner = old.Owner,
+                Width = WidthOf(size),
+                BaseTags = [.. data.Tags],
+                HiddenTags = [.. data.HiddenTags],
+                Heroes = [.. data.Heroes],
+            };
+            card.Tags = card.BaseTags;
+            foreach (var (name, value) in attrs)
+                card.Set(Attr.Id(name), value);
+            var max = card.Base[Attr.CooldownMax];
+            var progress = Assumption.KeepCooldownProgress && old.V[Attr.CooldownMax] > 0
+                ? (double)old.V[Attr.Cooldown] / old.V[Attr.CooldownMax]
+                : 1;
+            if (max > 0)
+                card.Set(Attr.Cooldown, Math.Round(max * progress));
+            list.Insert(index + n, card);
+            _all.Add(card);
+            _byId[card.Id] = card;
+            if (order >= 0)
+                _cooldownOrder.Insert(order + n + 1, card);
+            AddEffects(card, Effects(definition, card));
+            if (enchant != null)
+            {
+                if (!HasEnchantment(card, enchant))
+                    throw new UnsupportedEffectException("변신 카드에 같은 인챈트 없음");
+                Enchant(card, enchant);
+            }
+            made.Add(card);
+        }
+        foreach (var card in made)
+            for (var i = 0; i < Attr.Max; i++)
+                card.V[i] = card.Unscaled[i] = (int)card.Base[i];
+        Recompute();
+    }
 
     // ---- 읽어 들이기 ----
 
@@ -901,22 +1023,25 @@ public sealed class Engine
                 {
                     var playerWins = opponentDead
                         && (!playerDead || Player.V[Attr.Health] >= Opponent.V[Attr.Health]);
-                    return new SimulationResult(playerWins ? Outcome.PlayerWins : Outcome.OpponentWins, Frame + 1, null);
+                    return new SimulationResult(playerWins ? Outcome.PlayerWins : Outcome.OpponentWins, Frame + 1, null) { Transformed = Transformed };
                 }
             }
-            return new SimulationResult(Outcome.Timeout, MaxFrames, "120초 초과");
+            return new SimulationResult(Outcome.Timeout, MaxFrames, "120초 초과") { Transformed = Transformed };
         }
         catch (UnsupportedEffectException e)
         {
-            return new SimulationResult(Outcome.Unsupported, Frame, e.Message);
+            return new SimulationResult(Outcome.Unsupported, Frame, e.Message) { Transformed = Transformed };
         }
     }
 
-    public static SimulationResult Simulate(BattleData battle, JsonElement cards, int seed)
+    public static SimulationResult Simulate(BattleData battle, JsonElement cards, int seed) =>
+        Simulate(battle, cards, seed, TransformAssumption.Default);
+
+    public static SimulationResult Simulate(BattleData battle, JsonElement cards, int seed, TransformAssumption assumption)
     {
         try
         {
-            return new Engine(battle, cards, seed).Run();
+            return new Engine(battle, cards, seed) { Assumption = assumption }.Run();
         }
         catch (UnsupportedEffectException e)
         {

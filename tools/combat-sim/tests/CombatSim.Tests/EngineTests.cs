@@ -217,6 +217,47 @@ public class EngineTests
         Assert.True(both > alone);
     }
 
+    /// <summary>쓰면 자기 자신을 "y"로 바꾸는 카드와, 등급별 피해가 다른 "y" 정의.</summary>
+    private static WinRange TransformRange(int bronzeDamage, int goldDamage)
+    {
+        var transform = """{"$type":"TActionCardTransform","Target":{"$type":"TTargetCardSelf"},"SpawnContext":{"$type":"TSpawnContextQuery","SelectionMethod":"Sequential","Limit":{"$type":"TFixedValue","Value":1.0},"Groups":[{"$type":"TSpawnGroup","Filters":[{"$type":"TSpawnFilterIdList","Ids":["y"]}],"SelectionMethod":"Random","RandomWeight":0}],"Behaviors":[]}}""";
+        var y = "{\"Type\":\"Item\",\"InternalName\":\"y\",\"Size\":\"Small\",\"StartingTier\":\"Bronze\",\"Tags\":[],\"HiddenTags\":[],\"Heroes\":[],"
+            + "\"Tiers\":{\"Bronze\":{\"AbilityIds\":[\"0\"],\"AuraIds\":[],\"Attributes\":{\"CooldownMax\":1000,\"Multicast\":1,\"DamageAmount\":" + bronzeDamage + "}},"
+            + "\"Gold\":{\"AbilityIds\":[\"0\"],\"AuraIds\":[],\"Attributes\":{\"DamageAmount\":" + goldDamage + "}}},"
+            + "\"Abilities\":{\"0\":" + Ability(Fired, Damage) + "},\"Auras\":{}}";
+        var definitions = new Dictionary<string, string> { ["x"] = Definition(Ability(Fired, transform)).Replace("\"Bronze\":", "\"Gold\":"), ["y"] = y, ["o"] = Definition(Ability(Fired, Damage)) };
+        using var json = JsonDocument.Parse("{" + string.Join(",", definitions.Select(d => $"\"{d.Key}\":{d.Value}")) + "}");
+        var me = Card("x", "x", attrs: [("CooldownMax", 1000), ("Cooldown", 1000)]);
+        me.Tier = "Gold";
+        var stats = new Dictionary<string, int> { ["Health"] = 1000, ["HealthMax"] = 1000, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 };
+        var battle = new BattleData
+        {
+            Cards = [me, Card("o", "o", false, attrs: [("CooldownMax", 1000), ("Cooldown", 1000), ("DamageAmount", 50)])],
+            Player = new(stats), Opponent = new(stats),
+        };
+        return WinRange.Compute(battle, json.RootElement.Clone(), 20);
+    }
+
+    [Fact]
+    public void 변신_가정_조합이_모두_같은_승패면_판정한다()
+    {
+        var range = TransformRange(500, 900);
+        Assert.True(range.TransformedRuns == 20, string.Join(" / ", range.Results.Select(r => $"{r.Outcome} {r.Reason}").Distinct()));
+        Assert.Equal(8, range.Combos.Count);
+        Assert.False(range.Split);
+        Assert.Equal(1.0, range.MinWinRate);
+    }
+
+    [Fact]
+    public void 변신_가정_조합끼리_승패가_갈리면_판단_불가다()
+    {
+        // 원래 등급(Gold)을 이어받으면 이기고, 새 카드 시작 등급(Bronze)이면 진다.
+        var range = TransformRange(1, 900);
+        Assert.True(range.Split);
+        Assert.Equal(0.0, range.MinWinRate);
+        Assert.Equal(1.0, range.MaxWinRate);
+    }
+
     [Fact]
     public void 화상_제거는_제거량만큼_줄이고_0_아래로_내리지_않는다()
     {

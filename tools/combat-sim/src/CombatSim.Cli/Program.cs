@@ -213,6 +213,13 @@ void Diverge(string? only)
             + (d == null ? "끝까지 일치" : $"@{d.Frame} 어긋남, 계산 결과 {d.Result.Outcome} {d.Result.Frames} {d.Result.Reason}"));
         foreach (var line in d?.Differences.Take(only == null ? 4 : 30) ?? [])
             Console.WriteLine("   " + line);
+        // 변신이 나온 전투는 모르는 가정 8가지를 기록과 하나씩 대조한다. 맞는 조합이 그 가정의 첫 근거가 된다.
+        if (Engine.Simulate(battle, CardsAt(battle.RecordedAtMs), 1).Transformed)
+            foreach (var assumption in TransformAssumption.All)
+            {
+                var t = new Comparer(battle, actual, CardsAt(battle.RecordedAtMs), assumption).FirstDivergence();
+                Console.WriteLine($"   변신 가정 [{assumption}]: " + (t == null ? "끝까지 일치" : $"@{t.Frame} 어긋남"));
+            }
         if (only != null)
             foreach (var line in d?.Trace ?? [])
                 Console.WriteLine("   " + line);

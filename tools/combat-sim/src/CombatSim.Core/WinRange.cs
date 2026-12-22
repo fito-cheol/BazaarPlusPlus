@@ -1,0 +1,45 @@
+using System.Text.Json;
+
+namespace CombatSim.Core;
+
+/// <summary>가정 조합 하나의 승률.</summary>
+public sealed record AssumptionRate(TransformAssumption Assumption, double WinRate, double UnsupportedRate);
+
+/// <summary>
+/// 여러 시드의 승률. 변신이 일어난 시드는 모르는 가정 8가지를 같은 시드로 모두 돌린다.
+/// 조합끼리 승패(승률 50% 초과 여부)가 갈리면 Decided가 false다.
+/// </summary>
+public sealed record WinRange(
+    int Runs, int TransformedRuns, double WinRate, double MinWinRate, double MaxWinRate, double UnsupportedRate,
+    IReadOnlyList<AssumptionRate> Combos, IReadOnlyList<SimulationResult> Results)
+{
+    public bool Split => (MinWinRate > 0.5) != (MaxWinRate > 0.5);
+
+    public static WinRange Compute(BattleData battle, JsonElement cards, int runs)
+    {
+        var results = new SimulationResult[runs];
+        Parallel.For(0, runs, seed => results[seed] = Engine.Simulate(battle, cards, seed));
+        var transformed = Enumerable.Range(0, runs).Where(i => results[i].Transformed).ToList();
+        IReadOnlyList<AssumptionRate> combos = [Rate(TransformAssumption.Default, results)];
+        if (transformed.Count > 0)
+            combos = [.. TransformAssumption.All.AsParallel().AsOrdered().Select(assumption =>
+            {
+                var copy = (SimulationResult[])results.Clone();
+                foreach (var seed in transformed)
+                    copy[seed] = Engine.Simulate(battle, cards, seed, assumption);
+                return Rate(assumption, copy);
+            })];
+        var main = combos.First(c => c.Assumption == TransformAssumption.Default);
+        return new WinRange(
+            runs, transformed.Count, main.WinRate, combos.Min(c => c.WinRate), combos.Max(c => c.WinRate),
+            combos.Max(c => c.UnsupportedRate), combos, results);
+    }
+
+    private static AssumptionRate Rate(TransformAssumption assumption, IReadOnlyList<SimulationResult> results)
+    {
+        var valid = results.Where(r => r.Outcome != Outcome.Unsupported).ToList();
+        var wins = valid.Count(r => r.Outcome == Outcome.PlayerWins);
+        return new AssumptionRate(
+            assumption, valid.Count == 0 ? 0 : (double)wins / valid.Count, 1 - ((double)valid.Count / results.Count));
+    }
+}
