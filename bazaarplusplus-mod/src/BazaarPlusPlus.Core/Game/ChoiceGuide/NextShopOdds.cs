@@ -1,5 +1,7 @@
 #nullable enable
 
+using BazaarPlusPlus.Core.GameState;
+
 namespace BazaarPlusPlus.Game.ChoiceGuide;
 
 /// <summary>One row of the day_hours table: the encounters one hour of a day can bring.</summary>
@@ -14,6 +16,48 @@ public sealed record DayHourRow(Guid SetId, int Day, IReadOnlyList<Guid> Encount
 public static class NextShopOdds
 {
     public sealed record Result(double Average, double Low, double High, int Shops, int Unknown);
+
+    /// <summary>Game state read on the main thread; the work below runs off it.</summary>
+    public sealed record Input(
+        IReadOnlyList<IReadOnlyCollection<Guid>> Builds,
+        IReadOnlyCollection<Guid> Owned,
+        string Hero,
+        int Day,
+        IReadOnlyCollection<Guid> Skills,
+        int Money,
+        Guid? Current,
+        IReadOnlyDictionary<int, IReadOnlyList<double>> DayTiers
+    );
+
+    /// <summary>Every name card data may use for a hero (The Dragons: "TheDragons" and "Hero8").</summary>
+    public static IReadOnlyCollection<string> HeroNames(string hero) =>
+        TheDragonsHeroId.IsAlias(hero) ? new[] { TheDragonsHeroId.CanonicalId, TheDragonsHeroId.LegacyId } : new[] { hero };
+
+    /// <summary>
+    /// The whole next-shop step: the set, the cards the next shops can offer, which of them are
+    /// wanted (the buy threshold) and affordable with wallet plus income, and the average.
+    /// </summary>
+    public static Result? Run(MerchantPool pool, IReadOnlyList<DayHourRow> rows, Input input)
+    {
+        if (PickSet(rows, input.Day, input.Current) is not { } set)
+            return null;
+        var state = new MerchantState(HeroNames(input.Hero), input.Day, input.Skills, input.Owned);
+        var offered = rows.Where(r => r.SetId == set && (r.Day == input.Day || r.Day == input.Day + 1))
+            .SelectMany(r => r.Encounters)
+            .Distinct()
+            .SelectMany(e => pool.Resolve(e, state).Groups.SelectMany(g => g.Cards).Select(c => c.TemplateId))
+            .Distinct()
+            .ToArray();
+        var wanted = ShopActionAdvisor.Wanted(input.Builds, input.Owned, offered);
+        return Compute(
+            pool,
+            rows,
+            set,
+            state,
+            day => input.DayTiers.TryGetValue(day, out var tiers) ? tiers : null,
+            (card, tier) => wanted.Contains(card) && pool.BuyPrice(card, tier) is { } price && price <= input.Money
+        );
+    }
 
     /// <summary>The run's set: the one whose rows for today hold the current encounter, else the largest.</summary>
     public static Guid? PickSet(IReadOnlyList<DayHourRow> rows, int day, Guid? current) =>

@@ -278,8 +278,7 @@ public static class ShopActionAdvisor
                 first.Add(F(T("{0} gold, {1} left", "{0}골드, {1}골드 남음"), N(action.Price!.Value), N(action.GoldLeft!.Value)));
                 break;
             case ShopActionKind.SaveGold:
-                var times = Math.Max(1, (int)Math.Round(1 / action.NextShops!.Value));
-                first.Add(T("Suggest", "추천") + ": " + F(T("save gold · the next shops look better (a fitting card about 1 in {0})", "돈 모으기 · 다음 상점들이 더 나음 (약 {0}번 중 1번 맞는 카드)"), N(times)));
+                first.Add(T("Suggest", "추천") + ": " + T("save gold · the next shops look better", "돈 모으기 · 다음 상점들이 더 나음") + " (" + Odds(action.NextShops!.Value) + ")");
                 break;
             case ShopActionKind.ShortGold:
                 first.Add(F(T("{0} fits but is {1} gold short ({2} left)", "{0}가 맞지만 {1}골드 부족 ({2}골드 있음)"), name, N(action.Short!.Value), N(action.GoldLeft!.Value)));
@@ -330,6 +329,15 @@ public static class ShopActionAdvisor
         );
         return new[] { string.Join(" · ", first), string.Join(" · ", second) };
     }
+
+    /// <summary>
+    /// "about 1 in N" with N rounded up, so it never reads better than the chance (42% → 1 in 3);
+    /// from 50% on "1 in 2 or better", since "1 in 1" would read as certain.
+    /// </summary>
+    public static string Odds(double chance) =>
+        chance >= 0.5
+            ? T("a fitting card 1 in 2 or better", "2번 중 1번 이상 맞는 카드")
+            : F(T("a fitting card about 1 in {0}", "약 {0}번 중 1번 맞는 카드"), N((int)Math.Ceiling(1 / Math.Max(chance, 1e-9) - 1e-9)));
 
     /// <summary>Jules guide economy targets (day → gold). Other heroes have none.</summary>
     public static int? GoldTarget(string? hero, int? day) =>

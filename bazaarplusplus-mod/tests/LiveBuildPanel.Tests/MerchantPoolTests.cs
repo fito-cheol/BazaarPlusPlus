@@ -43,7 +43,7 @@ public sealed class MerchantPoolTests
             }
         );
 
-    private static MerchantState State(params Guid[] skills) => new("Vanessa", 3, skills, Array.Empty<Guid>());
+    private static MerchantState State(params Guid[] skills) => new(new[] { "Vanessa" }, 3, skills, Array.Empty<Guid>());
 
     [Fact]
     public void QueryTakesTheHerosOwnCardsOnly()
@@ -116,4 +116,76 @@ public sealed class MerchantPoolTests
         var poor = NextShopOdds.Compute(Pool(), rows, G(70), State(), _ => new double[] { 1, 0, 0, 0 }, (id, t) => id == G(1) && Pool().BuyPrice(id, t) <= 2, slots: 1)!;
         Assert.Equal(0.0, poor.Average, 6);
     }
+
+    [Fact]
+    public void JsonNullsCountAsMissing()
+    {
+        var cards = new Dictionary<Guid, JObject>
+        {
+            [G(60)] = JObject.Parse("""{ "$type": "TCardEncounterEvent", "SelectionContext": null, "Tags": null }"""),
+            [G(61)] = JObject.Parse("""{ "$type": "TCardEncounterEvent", "SelectionContext": { "SpawnContext": null } }"""),
+            [G(62)] = JObject.Parse(
+                """{ "$type": "TCardItem", "SpawningEligibility": "Always", "Size": "Small", "Heroes": ["Vanessa"], "Tags": null, "HiddenTags": null, "Tiers": { "Bronze": { "Attributes": null }, "Silver": null } }"""
+            ),
+            [G(63)] = JObject.Parse(
+                """{ "$type": "TCardEncounterEvent", "SelectionContext": { "SpawnContext": { "$type": "TSpawnContextQuery", "Limit": null, "Groups": [ { "Filters": [ { "$type": "TSpawnFilterQuery", "Constraints": { "$type": "ConstraintAnd", "Constraints": [ { "$type": "ConstraintCardType", "Types": ["Item"], "IsNot": null } ] } } ], "Prerequisites": null, "Behaviors": null, "RandomWeight": 1 } ] } } }"""
+            ),
+        };
+        var pool = new MerchantPool(cards, JObject.Parse("""{ "ItemBuyPrices": null }"""));
+        Assert.Equal(MerchantPoolKind.NotShop, pool.Resolve(G(60), State()).Kind);
+        Assert.Equal(MerchantPoolKind.NotShop, pool.Resolve(G(61), State()).Kind);
+        var shop = pool.Resolve(G(63), State());
+        Assert.Equal(MerchantPoolKind.Shop, shop.Kind);
+        Assert.Equal(new[] { 0 }, shop.Groups[0].Cards.Single().Tiers);
+        Assert.Null(pool.BuyPrice(G(62), 0));
+    }
+
+    [Fact]
+    public void TheDragonsMatchEitherName()
+    {
+        var cards = new Dictionary<Guid, JObject> { [G(1)] = Item("Medium", "Hero8"), [G(50)] = Merchant };
+        var names = NextShopOdds.HeroNames("TheDragons");
+        Assert.Contains("Hero8", names);
+        Assert.Contains("TheDragons", names);
+        var state = new MerchantState(names, 3, Array.Empty<Guid>(), Array.Empty<Guid>());
+        Assert.Equal(G(1), new MerchantPool(cards).Resolve(G(50), state).Groups[0].Cards.Single().TemplateId);
+        cards[G(1)] = Item("Medium", "TheDragons");
+        Assert.Equal(G(1), new MerchantPool(cards).Resolve(G(50), state).Groups[0].Cards.Single().TemplateId);
+    }
+
+    [Fact]
+    public async Task LateResultIsDroppedAndFailureGivesNoResultOnce()
+    {
+        var gates = new List<TaskCompletionSource<string?>>();
+        var runs = new List<Task<string?>>();
+        var job = new LatestJob<string>(work =>
+        {
+            var gate = new TaskCompletionSource<string?>();
+            gates.Add(gate);
+            var run = gate.Task.ContinueWith(_ => work(), TaskScheduler.Default);
+            runs.Add(run);
+            return run;
+        });
+        job.Start("shop1", () => "old", _ => { });
+        job.Start("shop2", () => "new", _ => { });
+        gates[0].SetResult(null);
+        Assert.Equal("old", await runs[0]);
+        Assert.False(job.Done("shop1"));
+        Assert.Null(job.Result("shop2"));
+
+        var errors = 0;
+        var inline = new LatestJob<string>(work => Task.FromResult(work()));
+        inline.Start("shop3", () => throw new InvalidOperationException("boom"), _ => errors++);
+        inline.Start("shop3", () => throw new InvalidOperationException("boom"), _ => errors++);
+        Assert.True(inline.Done("shop3"));
+        Assert.Null(inline.Result("shop3"));
+        Assert.Equal(1, errors);
+    }
+
+    [Theory]
+    [InlineData(0.26, "a fitting card about 1 in 4")]
+    [InlineData(0.42, "a fitting card about 1 in 3")]
+    [InlineData(0.50, "a fitting card 1 in 2 or better")]
+    [InlineData(0.70, "a fitting card 1 in 2 or better")]
+    public void OddsNeverReadBetterThanTheChance(double chance, string text) => Assert.Equal(text, ShopActionAdvisor.Odds(chance));
 }
