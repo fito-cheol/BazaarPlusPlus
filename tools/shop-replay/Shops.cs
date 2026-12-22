@@ -47,6 +47,9 @@ static class Shops
         // whether a fitting card showed within the next 3 shops of the run. Counted on every screen
         // (as before) and on first screens only. stderr only.
         var visits = new List<(string Run, string Shop, bool First, double? Average, Guid[] Owned, IReadOnlyList<IReadOnlyCollection<Guid>> Builds, Guid[] Offers)>();
+        // Every first screen: next-shops average for all of them, suggested or not, and what the shop showed.
+        var firsts = new List<(string Run, string Shop, double? Average, bool Suggested, Guid[] Owned, IReadOnlyList<IReadOnlyCollection<Guid>> Builds, (Guid Id, int? Price)[] Offers, int? Gold)>();
+        string[] testRuns = { "795557ca", "8d016806", "c678065a" };
         var shops = 0;
         var pairs = new SortedDictionary<(string, string), int>();
         var lostBuys = new List<string>();
@@ -186,6 +189,16 @@ static class Shops
                 {
                     var t = results["table"];
                     var visitKey = $"{file}|{day}|{(int?)record["hour"]}|{encounter}";
+                    if (!visits.Any(v => v.Shop == visitKey) && !testRuns.Any(file.StartsWith))
+                    {
+                        double? avg = null;
+                        if (gold != null && day != null)
+                        {
+                            var nextInput = new NextShopOdds.Input(builds40, owned, hero!, day.Value, skills, gold.Value + income, encounter, tiers.Where(x => x.Key == day || x.Key == day + 1).ToDictionary(x => x.Key, x => x.Value));
+                            avg = NextShopOdds.Run(pool, rows, nextInput, settings.First(x => x.Name == "table").Rules)?.Average;
+                        }
+                        firsts.Add((file, visitKey, avg, t.Kind is ShopActionKind.Buy or ShopActionKind.Merge, owned, builds40, offers.Select(o => (o.TemplateId, o.Price)).ToArray(), gold));
+                    }
                     visits.Add((file, visitKey, !visits.Any(v => v.Shop == visitKey), t.Kind != ShopActionKind.Buy ? t.NextShops : null, owned, builds40, offers.Select(o => o.TemplateId).ToArray()));
                 }
                 var before = results["before"];
@@ -291,6 +304,45 @@ static class Shops
                         if (avg >= 0.10) { hiN++; hiK += hit ? 1 : 0; } else { loN++; loK += hit ? 1 : 0; }
                     }
                     Console.Error.WriteLine($"save_chance check, {label}: average >= 10%: {hiK} of {hiN} saw a fitting card within 3 shops; below 10%: {loK} of {loN}");
+                }
+                {
+                    // Predicted 1-(1-avg)^3 against a buyable fitting card on the next 3 first screens.
+                    var rowsOut = new List<(string Run, double Pred, bool Hit, bool Suggested)>();
+                    int noAvg = 0, tooFew = 0;
+                    for (var i = 0; i < firsts.Count; i++)
+                    {
+                        var f = firsts[i];
+                        if (f.Average is not { } avg) { noAvg++; continue; }
+                        var later = firsts.Skip(i + 1).Where(v => v.Run == f.Run).Take(3).ToList();
+                        if (later.Count < 3) { tooFew++; continue; }
+                        var hit = later.Any(v =>
+                        {
+                            var w = ShopActionAdvisor.Wanted(f.Builds, f.Owned, v.Offers.Select(o => o.Id), rulesTable);
+                            return v.Offers.Any(o => w.Contains(o.Id) && (o.Price == null || v.Gold == null || o.Price <= v.Gold));
+                        });
+                        rowsOut.Add((f.Run, 1 - Math.Pow(1 - avg, 3), hit, f.Suggested));
+                    }
+                    Console.Error.WriteLine($"save_chance, first screens {firsts.Count} (test runs out): no average {noAvg}, fewer than 3 later shops {tooFew}, counted {rowsOut.Count}");
+                    double[] cut = { 0, 0.27, 0.5, 1.0001 };
+                    foreach (var (group, keep) in new (string, Func<bool, bool>)[] { ("all", _ => true), ("suggested", x => x), ("not suggested", x => !x) })
+                        for (var i = 0; i < 3; i++)
+                        {
+                            var g = rowsOut.Where(x => keep(x.Suggested) && x.Pred >= cut[i] && x.Pred < cut[i + 1]).ToList();
+                            if (g.Count == 0) continue;
+                            var byRun = g.GroupBy(x => x.Run).Select(x => (n: x.Count(), k: x.Count(y => y.Hit))).ToArray();
+                            var rng = new Random(7);
+                            var draws = new List<double>();
+                            for (var d = 0; d < 4000; d++)
+                            {
+                                double n = 0, k = 0;
+                                for (var j = 0; j < byRun.Length; j++) { var q = byRun[rng.Next(byRun.Length)]; n += q.n; k += q.k; }
+                                draws.Add(k / n);
+                            }
+                            draws.Sort();
+                            var mean = g.Average(x => x.Pred);
+                            var actual = g.Count(x => x.Hit) / (double)g.Count;
+                            Console.Error.WriteLine($"   {group} {cut[i]:0.00}-{Math.Min(1, cut[i + 1]):0.00}: shops {g.Count}, runs {byRun.Length}, predicted {mean:P0}, actual {actual:P0} (95% {draws[100]:P0}-{draws[3899]:P0})");
+                        }
                 }
                 Console.Error.WriteLine("similar-build 20-30% shops:");
                 foreach (var line in bin2030)
