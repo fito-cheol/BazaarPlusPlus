@@ -250,6 +250,7 @@ public sealed class Compiler(Engine engine)
                 Live(engine.Player.Hand, engine.Player.Skills, engine.Opponent.Hand, engine.Opponent.Skills),
             "AbsolutePlayerHand" => _ => Live(engine.Player.Hand),
             "AbsolutePlayerHandAndStash" => _ => Live(engine.Player.Hand, engine.Player.Stash),
+            "AbsolutePlayerSkills" => _ => Live(engine.Player.Skills),
             "AbsoluteOpponentHand" => _ => Live(engine.Opponent.Hand),
             // 상점·선택 화면의 카드. 전투 중에는 없다.
             "SelectionSet" => _ => [],
@@ -566,6 +567,9 @@ public sealed class Compiler(Engine engine)
                     (c, ev) => parts.Any(p => p.Kinds.Contains(ev.Kind) && p.Matches(c, ev)));
         }
         var kind = type["TTriggerOn".Length..];
+        // 정의에 두 이름이 섞여 있다. 같은 「날기 시작할 때」로 본다(카드 정의만 보고 정함).
+        if (kind == "CardStartsFlying")
+            kind = "CardStartedFlying";
         if (!Raised.Contains(kind) && !CausedByUnsupported.Contains(kind))
             throw new UnsupportedEffectException($"발동 {type}");
         HashSet<string> kinds = [kind];

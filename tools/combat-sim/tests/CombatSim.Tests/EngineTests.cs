@@ -182,6 +182,20 @@ public class EngineTests
     }
 
     [Fact]
+    public void 날기_시작할_때_발동은_두_이름_모두_같다()
+    {
+        var fly = """{"$type":"TActionCardFlyingStart","Target":{"$type":"TTargetCardSelf"}}""";
+        foreach (var name in new[] { "TTriggerOnCardStartsFlying", "TTriggerOnCardStartedFlying" })
+        {
+            var started = "{\"$type\":\"" + name + "\",\"Subject\":{\"$type\":\"TTargetCardSelf\"}}";
+            var (_, trace, _) = Run(
+                new() { ["f"] = Definition(Ability(Fired, fly), Ability(started, Damage)) },
+                [Card("a", "f", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 5)])]);
+            Assert.Contains(trace, t => t.Type == "TActionPlayerDamage");
+        }
+    }
+
+    [Fact]
     public void 화상_제거는_제거량만큼_줄이고_0_아래로_내리지_않는다()
     {
         var definitions = new Dictionary<string, string>

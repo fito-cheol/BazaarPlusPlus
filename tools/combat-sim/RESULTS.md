@@ -28,8 +28,10 @@
 | 화상 제거(TActionPlayerBurnRemove)·독 제거(TActionPlayerPoisonRemove) | 카드 정의만(Healthy Heart, 모든 영웅 공용 스킬). 저장된 62전투에 이 카드가 없어 기록 대조는 못 했다 | 대상의 화상(독)을 `BurnRemoveAmount`(`PoisonRemoveAmount`)만큼 줄이고 0 아래로는 내리지 않는다. 뒤이어 나는 이벤트는 몰라서 내지 않는다. 참조값이 붙은 형태는 계산 불가로 둔다 | `화상_제거는_제거량만큼_줄이고_0_아래로_내리지_않는다` |
 | 쓰러질 때 발동(TTriggerOnPlayerDied)과 부활(TActionPlayerReviveHeal) | 카드 정의만(Fiery Rebirth, Memento Mori, Maker's Mark, Luxury Tents, Life Preserver, Eject Eject!, Artificial Heart, Sparring Partner). 저장된 62전투에 쓰러진 뒤 부활한 장면이 없다 | 체력이 0 이하가 된 프레임 끝에 그 쪽의 「쓰러질 때」 효과를 우선순위와 상관없이 그 자리에서 모두 실행한다. 부활은 체력을 `HealAmount`로 맞춘다(최대 체력 이하). 실행 뒤 체력이 0보다 크면 전투를 이어 간다. 시점과 부활 체력 계산은 정의에 없는 가정이다(미확인) | `쓰러지면_사망_시_부활이_체력을_회복량으로_맞추고_전투가_이어진다` |
 | 정해진 인챈트 붙이기(TActionCardEnchant)와 「붙일 수 있음」 조건(TCardConditionalEnchantmentEligible) | 카드 정의만(Playing with Fire, Darkstone Engine, Flamecoil Gem 등). 저장된 전투에 발동 기록이 없다 | 그 카드 정의에 해당 인챈트가 있으면 「붙일 수 있음」. 붙이는 방법은 이미 있던 전투 중 무작위 인챈트와 같다(속성·효과·태그 추가). 이미 인챈트가 있는 카드에 덮어쓰는 경우는 규칙을 몰라 계산 불가로 둔다 | `정해진_인챈트는_붙일_수_있는_카드에만_붙는다` |
+| 「날기 시작할 때」 발동의 두 번째 이름(TTriggerOnCardStartsFlying) | 카드 정의만(Orbital Polisher). 정의에 `StartedFlying`과 `StartsFlying`이 섞여 있다 | 둘을 같은 발동으로 본다(미확인) | `날기_시작할_때_발동은_두_이름_모두_같다` |
+| 대상 구역 「플레이어 쪽 스킬」(AbsolutePlayerSkills) | 카드 정의만(Ritual Dagger) | 이미 있던 `AbsolutePlayerHand`(플레이어 쪽 아이템)와 같은 방식으로 플레이어 쪽 스킬 목록을 고른다 | 따로 없음(coverage 점검으로만 확인) |
 
-- 카드 단위 점검: 그 밖(다른 영웅·공용) 1680장 중 막힘 29 → 26장(화상 제거) → 18장(부활) → 15장(인챈트). 62건 기록 대조 끝까지 일치 47건, 승패 일치 60건은 그대로다.
+- 카드 단위 점검: 그 밖(다른 영웅·공용) 1680장 중 막힘 29 → 26장(화상 제거) → 18장(부활) → 15장(인챈트) → 13장(비행 발동 이름·스킬 구역). 62건 기록 대조 끝까지 일치 47건, 승패 일치 60건은 그대로다.
 
 ## 허수아비 계산(게임 밖 전용)
 
