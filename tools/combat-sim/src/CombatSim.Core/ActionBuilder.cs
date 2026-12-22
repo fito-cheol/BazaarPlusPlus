@@ -196,7 +196,7 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
                 {
                     var list = targets(c);
                     foreach (var target in list)
-                        engine.Transform(target, pick(c), inheritTier, inheritEnchant);
+                        engine.Transform(target, pick(c, target, inheritTier), inheritTier, inheritEnchant);
                     Traced(card, id, type, list.Select(x => x.Id).ToList());
                 };
             }
@@ -421,18 +421,18 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
     /// 변신으로 생길 카드 정의 id를 고른다. 묶음(Group)은 Sequential이면 전제가 맞는 첫 묶음, Random이면 무게 비율로 하나.
     /// 조건 검색 후보는 같은 확률로 고른다(카드 정의만, 미확인). 정해지지 않은 동작은 계산 불가다.
     /// </summary>
-    private Func<Context, IReadOnlyList<string>> Spawn(JsonElement context, out bool? inheritTier, out bool? inheritEnchant)
+    private Func<Context, Card, bool?, IReadOnlyList<string>> Spawn(JsonElement context, out bool? inheritTier, out bool? inheritEnchant)
     {
         inheritTier = null;
         inheritEnchant = null;
         if (Compiler.Type(context) != "TSpawnContextQuery")
-            return _ => throw new UnsupportedEffectException($"변신 {Compiler.Type(context)}");
+            return (_, _, _) => throw new UnsupportedEffectException($"변신 {Compiler.Type(context)}");
         if (!Compiler.Missing(context, "Behaviors", out var behaviors))
             foreach (var behavior in behaviors.EnumerateArray())
             {
                 var kind = Compiler.Type(behavior);
                 if (!KnownBehaviors.Contains(kind))
-                    return _ => throw new UnsupportedEffectException($"변신 동작 {kind}");
+                    return (_, _, _) => throw new UnsupportedEffectException($"변신 동작 {kind}");
                 if (kind == "TSpawnBehaviorInheritTier")
                     inheritTier = behavior.GetProperty("Inherits").GetBoolean();
                 if (kind == "TSpawnBehaviorInheritEnchantment")
@@ -446,7 +446,7 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
             Ready: compiler.Prerequisites(g),
             Candidates: Candidates(g.GetProperty("Filters"))
         )).ToList();
-        return c =>
+        return (c, old, inherit) =>
         {
             var count = (int)limit(c);
             var picked = new List<string>();
@@ -465,6 +465,27 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
                 var candidates = group.Candidates(c);
                 if (candidates.Count == 0)
                     break;
+                // 물려받을 등급이 없는 후보가 있으면 표시한다. 가정 B는 그 등급을 가진 후보만 남기고 뽑는다.
+                // 후보가 하나로 정해진 효과는 B가 성립하지 않아 가정 A로 둔다.
+                if (engine.InheritsTier(inherit))
+                {
+                    var keep = candidates.Where(t => engine.Definition(t).GetProperty("Tiers").TryGetProperty(old.Data.Tier, out _)).ToList();
+                    if (keep.Count < candidates.Count)
+                    {
+                        if (candidates.Distinct().Count() == 1)
+                            engine.TierSingle = true;
+                        else
+                        {
+                            engine.TierRedraw = true;
+                            if (engine.Assumption.RedrawMissingTier)
+                            {
+                                if (keep.Count == 0)
+                                    throw new UnsupportedEffectException($"변신 후보에 {old.Data.Tier} 등급 없음");
+                                candidates = keep;
+                            }
+                        }
+                    }
+                }
                 picked.Add(candidates[engine.Random.Next(candidates.Count)]);
             }
             return picked;

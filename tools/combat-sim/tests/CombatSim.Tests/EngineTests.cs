@@ -218,14 +218,21 @@ public class EngineTests
     }
 
     /// <summary>쓰면 자기 자신을 "y"로 바꾸는 카드와, 등급별 피해가 다른 "y" 정의.</summary>
-    private static WinRange TransformRange(int bronzeDamage, int goldDamage)
+    private static WinRange TransformRange(int bronzeDamage, int goldDamage) =>
+        TransformRange(["y"], ("y", [("Bronze", bronzeDamage), ("Gold", goldDamage)]));
+
+    /// <summary>쓰면 자기 자신(Gold)을 ids 중 하나로 바꾸는 카드. targets는 바뀔 카드마다 등급별 피해.</summary>
+    private static WinRange TransformRange(string[] ids, params (string Id, (string Tier, int Damage)[] Tiers)[] targets)
     {
-        var transform = """{"$type":"TActionCardTransform","Target":{"$type":"TTargetCardSelf"},"SpawnContext":{"$type":"TSpawnContextQuery","SelectionMethod":"Sequential","Limit":{"$type":"TFixedValue","Value":1.0},"Groups":[{"$type":"TSpawnGroup","Filters":[{"$type":"TSpawnFilterIdList","Ids":["y"]}],"SelectionMethod":"Random","RandomWeight":0}],"Behaviors":[]}}""";
-        var y = "{\"Type\":\"Item\",\"InternalName\":\"y\",\"Size\":\"Small\",\"StartingTier\":\"Bronze\",\"Tags\":[],\"HiddenTags\":[],\"Heroes\":[],"
-            + "\"Tiers\":{\"Bronze\":{\"AbilityIds\":[\"0\"],\"AuraIds\":[],\"Attributes\":{\"CooldownMax\":1000,\"Multicast\":1,\"DamageAmount\":" + bronzeDamage + "}},"
-            + "\"Gold\":{\"AbilityIds\":[\"0\"],\"AuraIds\":[],\"Attributes\":{\"DamageAmount\":" + goldDamage + "}}},"
-            + "\"Abilities\":{\"0\":" + Ability(Fired, Damage) + "},\"Auras\":{}}";
-        var definitions = new Dictionary<string, string> { ["x"] = Definition(Ability(Fired, transform)).Replace("\"Bronze\":", "\"Gold\":"), ["y"] = y, ["o"] = Definition(Ability(Fired, Damage)) };
+        var transform = """{"$type":"TActionCardTransform","Target":{"$type":"TTargetCardSelf"},"SpawnContext":{"$type":"TSpawnContextQuery","SelectionMethod":"Sequential","Limit":{"$type":"TFixedValue","Value":1.0},"Groups":[{"$type":"TSpawnGroup","Filters":[{"$type":"TSpawnFilterIdList","Ids":IDS}],"SelectionMethod":"Random","RandomWeight":0}],"Behaviors":[]}}"""
+            .Replace("IDS", "[" + string.Join(",", ids.Select(i => $"\"{i}\"")) + "]");
+        string Target(string id, (string Tier, int Damage)[] tiers) =>
+            "{\"Type\":\"Item\",\"InternalName\":\"" + id + "\",\"Size\":\"Small\",\"StartingTier\":\"" + tiers[0].Tier + "\",\"Tags\":[],\"HiddenTags\":[],\"Heroes\":[],\"Tiers\":{"
+            + string.Join(",", tiers.Select((t, n) => $"\"{t.Tier}\":{{\"AbilityIds\":[\"0\"],\"AuraIds\":[],\"Attributes\":{{" + (n == 0 ? "\"CooldownMax\":1000,\"Multicast\":1," : "") + $"\"DamageAmount\":{t.Damage}}}}}"))
+            + "},\"Abilities\":{\"0\":" + Ability(Fired, Damage) + "},\"Auras\":{}}";
+        var definitions = new Dictionary<string, string> { ["x"] = Definition(Ability(Fired, transform)).Replace("\"Bronze\":", "\"Gold\":"), ["o"] = Definition(Ability(Fired, Damage)) };
+        foreach (var (id, tiers) in targets)
+            definitions[id] = Target(id, tiers);
         using var json = JsonDocument.Parse("{" + string.Join(",", definitions.Select(d => $"\"{d.Key}\":{d.Value}")) + "}");
         var me = Card("x", "x", attrs: [("CooldownMax", 1000), ("Cooldown", 1000)]);
         me.Tier = "Gold";
@@ -246,6 +253,27 @@ public class EngineTests
         Assert.Equal(8, range.Combos.Count);
         Assert.False(range.Split);
         Assert.Equal(1.0, range.MinWinRate);
+    }
+
+    [Fact]
+    public void 물려받을_등급이_없고_바뀔_카드가_하나면_가장_가까운_등급으로_계산하고_따로_센다()
+    {
+        // 원래 Gold, 새 카드는 Bronze·Silver만 있다. 「원래 등급」 조합은 가장 가까운 Silver(900)로 나온다.
+        var range = TransformRange(["y"], ("y", [("Bronze", 500), ("Silver", 900)]));
+        Assert.Equal(0.0, range.UnsupportedRate);
+        Assert.Equal(20, range.SingleTierRuns);
+        Assert.Equal(8, range.Combos.Count);
+        Assert.False(range.Split);
+    }
+
+    [Fact]
+    public void 물려받을_등급이_없으면_그_등급을_가진_후보로_다시_뽑는_가정도_돌린다()
+    {
+        // y에는 Gold가 없고(가장 가까운 Silver 1), z에는 Gold(900)가 있다. 다시 뽑으면 늘 z라 이기고, y가 나오면 진다.
+        var range = TransformRange(["y", "z"], ("y", [("Bronze", 1), ("Silver", 1)]), ("z", [("Bronze", 1), ("Gold", 900)]));
+        Assert.Equal(0, range.SingleTierRuns);
+        Assert.Contains(range.Combos, c => c.Assumption.RedrawMissingTier && c.WinRate == 1.0);
+        Assert.True(range.Split);
     }
 
     [Fact]
