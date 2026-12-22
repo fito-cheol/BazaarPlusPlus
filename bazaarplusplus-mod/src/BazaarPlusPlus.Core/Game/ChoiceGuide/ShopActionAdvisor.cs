@@ -267,7 +267,8 @@ public static class ShopActionAdvisor
         return action with
         {
             Kind = ShopActionKind.GoldEnough,
-            Rule = next.Reroll != null ? "S40" : "S41",
+            // No fitting card left affordable after paying the reroll: S41.
+            Rule = next.Reroll is > 0 ? "S40" : "S41",
             RerollChance = next.Reroll,
             RerollCost = next.RerollCost,
         };
@@ -504,12 +505,18 @@ public static class ShopActionAdvisor
                 );
                 break;
             case ShopActionKind.GoldEnough:
-                first.Add(T("Nothing to buy", "살 카드 없음"));
-                first.Add(T("enough gold", "골드 충분"));
-                // One fact only: a single reroll and three shops are different chances.
-                first.Add(action.RerollChance is { } rc && action.RerollCost is { } cost
-                    ? F(T("reroll ({0} gold): fitting card about {1}%", "새로고침({0}골드)하면 맞는 카드 약 {1}%"), N(cost), N((int)Math.Round(rc * 100)))
-                    : F(T("fitting card within the next {0} shops about {1}%", "앞으로 상점 {0}곳 안에 맞는 카드 약 {1}%"), N(action.SaveShopsCount), N((int)Math.Round((action.SaveChanceValue ?? 0) * 100))));
+                // One chance only: a single reroll and three shops are different chances. The reroll is a fact, not advice.
+                if (action.Rule == "S40" && action.RerollChance is { } rc && action.RerollCost is { } cost)
+                {
+                    first.Add(T("Suggest", "추천") + ": " + T("don't buy", "사지 않기"));
+                    first.Add(F(T("reroll ({0} gold): fitting card about {1}%", "새로고침({0}골드)하면 맞는 카드 약 {1}%"), N(cost), N((int)Math.Round(rc * 100))));
+                }
+                else
+                {
+                    first.Add(T("Suggest", "추천") + ": " + T("don't buy, move on", "사지 않고 다음으로"));
+                    first.Add(F(T("fitting card within the next {0} shops about {1}%", "앞으로 상점 {0}곳 안에 맞는 카드 약 {1}%"), N(action.SaveShopsCount), N((int)Math.Round((action.SaveChanceValue ?? 0) * 100))));
+                    first.Add(T("affordable with the gold now", "지금 골드로 살 수 있음"));
+                }
                 break;
             case ShopActionKind.Merge:
                 first.Add(T("Suggest", "추천") + ": " + MergeText(action.MergeCard!, name));
