@@ -4,6 +4,14 @@ using RunAi;
 
 var root = FindRoot();
 var local = Path.Combine(root, "local");
+// 사용자가 이 PC를 같이 쓴다: 우선순위를 낮추고, 동시에 도는 판 수를 줄인다(RUNAI_CORES, 기본 8, 게임이 켜져 있으면 4).
+try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+static int Cores()
+{
+    var asked = int.TryParse(Environment.GetEnvironmentVariable("RUNAI_CORES"), out var n) && n > 0 ? n : 8;
+    var gameOn = Process.GetProcesses().Any(p => { try { return p.ProcessName.Contains("Bazaar", StringComparison.OrdinalIgnoreCase); } catch { return false; } });
+    return Math.Max(1, gameOn ? Math.Min(asked, 4) : asked);
+}
 var gameDir = Environment.GetEnvironmentVariable("BAZAAR_GAME_PATH")
     ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Tempo Launcher - Beta", "game");
 var historyDb = Path.Combine(gameDir, "BazaarPlusPlusV6", "bazaarplusplus.db");
@@ -62,7 +70,7 @@ switch (args.FirstOrDefault())
         var sw = Stopwatch.StartNew();
         var gate = new object();
         // 판마다 에이전트를 새로 만들고(캐시 분리) 여러 판을 동시에 돌린다. 시드가 같으면 결과도 같다.
-        Parallel.For(from, to + 1, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) }, seed =>
+        Parallel.For(from, to + 1, new ParallelOptions { MaxDegreeOfParallelism = Cores() }, seed =>
         {
             // 개발용: RUNAI_HERO로 영웅 하나만 돌린다(예: 피그 시작 비교). 시험용은 위에서 RUNAI_*를 막는다.
             var heroes = Environment.GetEnvironmentVariable("RUNAI_HERO") is { Length: > 0 } h ? [h] : Heroes;
