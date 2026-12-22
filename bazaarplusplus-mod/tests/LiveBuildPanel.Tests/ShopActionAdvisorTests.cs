@@ -95,10 +95,36 @@ public sealed class ShopActionAdvisorTests
     [Fact]
     public void NoSimilarBuildMeansNoBuy()
     {
-        var action = ShopActionAdvisor.Recommend(Builds, new[] { A }, new[] { new ShopOffer(Good, 6) }, 10, 2, null, null);
+        // Owned cards no ten-win build holds: whole hero.
+        var action = ShopActionAdvisor.Recommend(Builds, new[] { Guid.NewGuid() }, new[] { new ShopOffer(Good, 6) }, 10, 2, null, null);
         Assert.Equal(ShopActionKind.NotSimilar, action.Kind);
         Assert.Contains("Cannot judge · no similar build", Text(action));
         Assert.Contains("whole-hero ten-win builds 20%", Text(action));
+    }
+
+    [Fact]
+    public void TheMedianFallbackIsATableNumber()
+    {
+        // One shared card: similar with the table's 0, whole hero with the earlier 2.
+        var old = ShopRules.Current!.With("shop_minimum_median_shared", 2);
+        var shop = new[] { new ShopOffer(Good, 6) };
+        Assert.Equal(ShopActionKind.NotSimilar, ShopActionAdvisor.Recommend(Builds, new[] { A }, shop, 10, 2, null, null, rules: old).Kind);
+        Assert.True(ShopActionAdvisor.Recommend(Builds, new[] { A }, shop, 10, 2, null, null).Similar);
+    }
+
+    [Fact]
+    public void HeroShareOnlyOrdersTheCards()
+    {
+        var fits = new TenWinFitResult(
+            TenWinFitBasis.Nearest,
+            40,
+            new[] { new TenWinFit(A, 14, 40), new TenWinFit(Good, 12, 40) }
+        );
+        var hero = new Dictionary<Guid, double> { [A] = 0.05, [Good] = 0.40 };
+        // (14 + 40 × 0.05) / 80 = 0.20 < (12 + 40 × 0.40) / 80 = 0.35
+        Assert.Equal(Good, ShopActionAdvisor.Ordered(fits, hero, 40)[0].TemplateId);
+        Assert.Equal(A, ShopActionAdvisor.Ordered(fits, hero, 0)[0].TemplateId);
+        Assert.Equal(30, ShopActionAdvisor.Ordered(fits, hero, 40)[0].Percent);
     }
 
     [Fact]

@@ -2,6 +2,7 @@
 // data file and recorded shop inputs. Game data and records stay outside the repo.
 //
 // dotnet run -c Release -- <GameData.db> <cases.json> <lib.json> [--mod-names]
+// dotnet run -c Release -- shops <GameData.db> <decisions folder> <builds.json> [--all]  (see Shops.cs)
 //   cases.json: [{ "h": hero as the mod names it, "hero": hero as card data names it, "day", "skills",
 //                  "own", "money", "nx": [average, ...] or null (expected, optional) }]
 //   lib.json:   { hero: [[card ids of one ten-win build], ...] }
@@ -11,6 +12,8 @@ using BazaarPlusPlus.Game.ChoiceGuide;
 using Microsoft.Data.Sqlite;
 using Newtonsoft.Json.Linq;
 
+var shopsMode = args.Length > 0 && args[0] == "shops";
+var dbPath = shopsMode ? args[1] : args.Length > 0 ? args[0] : "";
 if (args.Length < 3)
 {
     Console.Error.WriteLine("usage: <GameData.db> <cases.json> <lib.json> [--mod-names]");
@@ -22,7 +25,7 @@ string[] tierNames = { "Bronze", "Silver", "Gold", "Diamond" };
 GC.Collect();
 var before = GC.GetTotalMemory(true);
 var clock = Stopwatch.StartNew();
-using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = args[0], Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
 connection.Open();
 string Text(object v) => v is byte[] b ? System.Text.Encoding.UTF8.GetString(b) : v.ToString() ?? "";
 IEnumerable<object[]> Query(string sql)
@@ -51,6 +54,14 @@ var tiers = (MerchantPool.Child(mode, "ItemSkillSpawnTierPercantagesByDay") as J
 GC.Collect();
 Console.WriteLine($"data: {pool.ItemCount} items, {pool.MerchantCount} merchants, {rows.Length} day rows; load {clock.ElapsedMilliseconds} ms, kept {(GC.GetTotalMemory(true) - before) / 1048576.0:F1} MB");
 
+if (shopsMode)
+{
+    var names = Query("SELECT Id, Data FROM cards").ToDictionary(
+        r => Guid.Parse(Text(r[0])),
+        r => JObject.Parse(Text(r[1])) is var j ? (string?)MerchantPool.Child(MerchantPool.Child(MerchantPool.Child(j, "Localization"), "Title"), "Text") ?? (string?)MerchantPool.Child(j, "InternalName") ?? "?" : "?"
+    );
+    return Shops.Run(args, pool, rows, tiers, id => names.GetValueOrDefault(id, id.ToString()));
+}
 var lib = JObject.Parse(File.ReadAllText(args[2])).Properties()
     .ToDictionary(p => p.Name, p => (IReadOnlyList<IReadOnlyCollection<Guid>>)p.Value.Select(b => (IReadOnlyCollection<Guid>)b.Values<string>().Select(s => Guid.Parse(s!)).ToHashSet()).ToArray());
 int n = 0, differ = 0, failed = 0, save = 0;

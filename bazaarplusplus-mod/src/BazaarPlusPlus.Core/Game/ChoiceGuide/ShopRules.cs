@@ -41,7 +41,7 @@ public sealed class ShopRules
         ["econ"] = new[] { "none", "buy", "nofit" },
         ["next"] = new[] { "Y", "N" },
     };
-    private static readonly string[] Required = { "minimum_percent", "last_economy_day", "save_margin", "nearest_count", "minimum_median_shared" };
+    private static readonly string[] Required = { "minimum_percent", "last_economy_day", "save_margin", "nearest_count", "minimum_median_shared", "shop_minimum_median_shared", "hero_mix_weight" };
 
     private static readonly Lazy<(ShopRules? Rules, string? Error)> Embedded = new(() =>
     {
@@ -75,6 +75,10 @@ public sealed class ShopRules
     }
 
     public double Threshold(string name) => Thresholds[name];
+
+    /// <summary>The same rules with one threshold changed (tools and tests compare settings).</summary>
+    public ShopRules With(string name, double value) =>
+        new(Rules, new Dictionary<string, double>(Thresholds.ToDictionary(p => p.Key, p => p.Value)) { [name] = value });
 
     /// <summary>The first matching rule, or null if none matches.</summary>
     public ShopRule? Pick(ShopFacts facts)

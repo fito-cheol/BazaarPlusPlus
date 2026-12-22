@@ -53,7 +53,8 @@ public static class TenWinFitAdvisor
         IReadOnlyList<IReadOnlyCollection<Guid>> heroBuilds,
         IEnumerable<Guid> owned,
         IEnumerable<Guid> candidates,
-        int nearest = NearestCount
+        int nearest = NearestCount,
+        double minimumMedianShared = MinimumMedianShared
     )
     {
         var builds = heroBuilds.Select(items => new HashSet<Guid>(items)).ToArray();
@@ -62,7 +63,8 @@ public static class TenWinFitAdvisor
 
         var basis = TenWinFitBasis.Hero;
         IReadOnlyList<HashSet<Guid>> sample = builds;
-        if (ownedSet.Length > 0 && builds.Length > nearest)
+        // Owned cards no build holds say nothing about similarity: whole hero then.
+        if (ownedSet.Length > 0 && builds.Length > nearest && ownedSet.Any(id => builds.Any(b => b.Contains(id))))
         {
             var weight = ownedSet.ToDictionary(
                 id => id,
@@ -76,7 +78,7 @@ public static class TenWinFitAdvisor
                 .ToArray();
             var shared = closest.Select(entry => entry.shared).OrderBy(count => count).ToArray();
             var median = (shared[(shared.Length - 1) / 2] + shared[shared.Length / 2]) / 2.0;
-            if (median >= MinimumMedianShared)
+            if (median >= minimumMedianShared)
                 (basis, sample) = (TenWinFitBasis.Nearest, closest.Select(entry => entry.build).ToArray());
         }
 

@@ -56,7 +56,7 @@ public sealed class ShopRulesTests
     {
         Assert.Null(ShopRules.Error);
         Assert.NotNull(ShopRules.Current);
-        Assert.Equal(10, ShopActionAdvisor.MinimumPercent);
+        Assert.Equal(30, ShopActionAdvisor.MinimumPercent);
         Assert.Equal(6, ShopActionAdvisor.LastEconomyDay);
         Assert.Equal(0.26, ShopActionAdvisor.SaveMargin);
         Assert.Equal(TenWinFitAdvisor.NearestCount, ShopRules.Current!.Threshold("nearest_count"));

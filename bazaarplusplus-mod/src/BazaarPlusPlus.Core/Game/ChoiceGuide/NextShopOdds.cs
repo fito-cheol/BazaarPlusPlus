@@ -37,7 +37,7 @@ public static class NextShopOdds
     /// The whole next-shop step: the set, the cards the next shops can offer, which of them are
     /// wanted (the buy threshold) and affordable with wallet plus income, and the average.
     /// </summary>
-    public static Result? Run(MerchantPool pool, IReadOnlyList<DayHourRow> rows, Input input)
+    public static Result? Run(MerchantPool pool, IReadOnlyList<DayHourRow> rows, Input input, ShopRules? rules = null)
     {
         if (PickSet(rows, input.Day, input.Current) is not { } set)
             return null;
@@ -48,7 +48,7 @@ public static class NextShopOdds
             .SelectMany(e => pool.Resolve(e, state).Groups.SelectMany(g => g.Cards).Select(c => c.TemplateId))
             .Distinct()
             .ToArray();
-        var wanted = ShopActionAdvisor.Wanted(input.Builds, input.Owned, offered);
+        var wanted = ShopActionAdvisor.Wanted(input.Builds, input.Owned, offered, rules);
         return Compute(
             pool,
             rows,

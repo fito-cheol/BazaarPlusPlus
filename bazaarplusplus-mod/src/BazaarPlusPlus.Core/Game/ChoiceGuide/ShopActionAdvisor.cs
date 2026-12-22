@@ -118,6 +118,25 @@ public static class ShopActionAdvisor
     // Thresholds come from the rule table (shop-rules.txt, with their basis); NaN when it cannot be read.
     private static double Threshold(string name) => ShopRules.Current?.Threshold(name) ?? double.NaN;
 
+    /// <summary>
+    /// Shop cards against the closest ten-win builds. Below the table's median of shared cards
+    /// (shop_minimum_median_shared) the sample falls back to the whole hero.
+    /// </summary>
+    public static TenWinFitResult Fits(IReadOnlyList<IReadOnlyCollection<Guid>> heroBuilds, IReadOnlyCollection<Guid> owned, IEnumerable<Guid> ids, ShopRules? rules = null) =>
+        TenWinFitAdvisor.Rank(heroBuilds, owned, ids, minimumMedianShared: (rules ?? ShopRules.Current)?.Threshold("shop_minimum_median_shared") ?? TenWinFitAdvisor.MinimumMedianShared);
+
+    /// <summary>
+    /// Ranking score: (builds of the closest sample holding the card + w × hero-wide share) /
+    /// (sample + w), w = hero_mix_weight. Only orders the cards; the shown number stays the
+    /// similar-build share. w = 0 is the plain similar-build share.
+    /// </summary>
+    public static IReadOnlyList<TenWinFit> Ordered(TenWinFitResult fits, IReadOnlyDictionary<Guid, double> heroShare, double weight) =>
+        fits.Fits
+            .OrderByDescending(f => (f.MatchCount + weight * heroShare[f.TemplateId]) / Math.Max(1, f.SampleCount + weight))
+            .ThenByDescending(f => f.MatchCount)
+            .ThenBy(f => f.TemplateId)
+            .ToArray();
+
     /// <summary>Minimum fit for a buy; the card must also beat its hero-wide share.</summary>
     public static int MinimumPercent => (int)Threshold("minimum_percent");
 
@@ -134,17 +153,19 @@ public static class ShopActionAdvisor
     public static HashSet<Guid> Wanted(
         IReadOnlyList<IReadOnlyCollection<Guid>> heroBuilds,
         IReadOnlyCollection<Guid> owned,
-        IEnumerable<Guid> ids
+        IEnumerable<Guid> ids,
+        ShopRules? rules = null
     )
     {
-        if (ShopRules.Current == null)
+        if ((rules ?? ShopRules.Current) is not { } table)
             return new HashSet<Guid>();
         var candidates = ids.Where(id => !owned.Contains(id)).Distinct().ToArray();
-        var fits = TenWinFitAdvisor.Rank(heroBuilds, owned, candidates);
+        var fits = Fits(heroBuilds, owned, candidates, table);
         if (fits.Basis != TenWinFitBasis.Nearest)
             return new HashSet<Guid>();
         var hero = TenWinFitAdvisor.Rank(heroBuilds, Array.Empty<Guid>(), candidates).Fits.ToDictionary(f => f.TemplateId, f => f.Percent);
-        return fits.Fits.Where(f => f.Percent >= MinimumPercent && f.Percent >= hero[f.TemplateId]).Select(f => f.TemplateId).ToHashSet();
+        var minimum = table.Threshold("minimum_percent");
+        return fits.Fits.Where(f => f.Percent >= minimum && f.Percent >= hero[f.TemplateId]).Select(f => f.TemplateId).ToHashSet();
     }
 
     // free: board + stash free slots (tomorrow's small items); place: the larger of the board's and
@@ -159,19 +180,25 @@ public static class ShopActionAdvisor
         int? goldTarget,
         int? place = null,
         int? day = null,
-        double? nextShops = null
+        double? nextShops = null,
+        ShopRules? rules = null
     )
     {
+        var table = rules ?? ShopRules.Current;
         place ??= free;
         var candidates = shop.Where(o => !owned.Contains(o.TemplateId))
             .GroupBy(o => o.TemplateId)
             .ToDictionary(g => g.Key, g => g.First());
-        var fits = TenWinFitAdvisor.Rank(heroBuilds, owned, candidates.Keys);
+        var fits = Fits(heroBuilds, owned, candidates.Keys, table);
         var similar = fits.Basis == TenWinFitBasis.Nearest;
-        int HeroPercent(Guid id) =>
-            TenWinFitAdvisor.Rank(heroBuilds, Array.Empty<Guid>(), new[] { id }).Fits[0].Percent;
+        var heroFits = TenWinFitAdvisor.Rank(heroBuilds, Array.Empty<Guid>(), candidates.Keys).Fits.ToDictionary(f => f.TemplateId);
+        int HeroPercent(Guid id) => heroFits[id].Percent;
+        var minimum = table?.Threshold("minimum_percent") ?? double.NaN;
         bool Passes(TenWinFit fit) =>
-            similar && fit.Percent >= MinimumPercent && fit.Percent >= HeroPercent(fit.TemplateId);
+            similar && fit.Percent >= minimum && fit.Percent >= HeroPercent(fit.TemplateId);
+        var ordered = table == null
+            ? fits.Fits
+            : Ordered(fits, heroFits.ToDictionary(p => p.Key, p => p.Value.SampleCount == 0 ? 0 : (double)p.Value.MatchCount / p.Value.SampleCount), table.Threshold("hero_mix_weight"));
         // Economy cards below the threshold: ten-win stats cannot price them.
         var economy = fits.Fits.Where(fit => candidates[fit.TemplateId].Economy && !Passes(fit)).Select(fit => fit.TemplateId).ToArray();
         ShopAction Make(ShopActionKind kind, TenWinFit? card = null, int hero = 0, int? price = null, int? left = null, int? shortBy = null, int size = 1) =>
@@ -182,11 +209,11 @@ public static class ShopActionAdvisor
                 CardIsEconomy = card != null && candidates[card.TemplateId].Economy,
             };
 
-        if (ShopRules.Current is not { } table)
+        if (table == null)
             return Make(ShopActionKind.Unknown) with { Rule = "table-error" };
 
         // Facts for the rule table: every calculation is here, the table only picks the row.
-        var best = fits.SampleCount == 0 ? null : fits.Fits.FirstOrDefault();
+        var best = fits.SampleCount == 0 ? null : ordered.FirstOrDefault();
         var match = best != null && best.MatchCount > 0;
         var heroPercent = best != null && match ? HeroPercent(best.TemplateId) : 0;
         var offer = match ? candidates[best!.TemplateId] : null;
@@ -198,7 +225,7 @@ public static class ShopActionAdvisor
         // room left for its daily items next to the items already due tomorrow. Only up to the last
         // economy day ("grow money early, spend it mid-run").
         var due = tomorrow is { CountUnknown: false } known ? known.SlotsNeeded : (int?)null;
-        var pick = gold == null || day is not { } today || today < 1 || today > LastEconomyDay
+        var pick = gold == null || day is not { } today || today < 1 || today > table.Threshold("last_economy_day")
             ? null
             : candidates
                 .Values.Where(o =>
@@ -230,7 +257,7 @@ public static class ShopActionAdvisor
             Afford: afford,
             Room: room,
             Econ: pick == null ? "none" : pickFit == null ? "nofit" : "buy",
-            Next: nextShops is { } nx && nx >= SaveMargin
+            Next: nextShops is { } nx && nx >= table.Threshold("save_margin")
         );
         var rule = table.Pick(facts);
         if (rule == null)

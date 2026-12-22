@@ -13,3 +13,15 @@ dotnet run -c Release --project tools/shop-replay -- "$env:USERPROFILE\AppData\L
 - `--mod-names`: use the hero name the mod passes (e.g. `TheDragons`) instead of the card-data name.
 
 Exit code 0 means no errors and no difference from the expected values.
+
+## shops mode
+
+```powershell
+dotnet run -c Release --project tools/shop-replay -- shops <GameData.db> <decisions folder> <builds.json> [--all]
+```
+
+Runs `ShopActionAdvisor.Recommend` on every recorded shop twice: with the earlier numbers
+(minimum 10%, median fallback 2, no hero mix) and with the table in the mod. Prints counts by
+rule, time per shop, predicted vs actual odds of a wanted card at that merchant, every changed
+suggestion ("before -> after") and every new buy. Economy cards are not priced here (no card
+effects outside the game), so economy rows never fire in this mode.

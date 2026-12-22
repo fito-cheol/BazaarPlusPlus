@@ -149,7 +149,8 @@ internal sealed class ShopFitBadges : MonoBehaviour
         }
         _key = key;
 
-        var result = TenWinFitAdvisor.Rank(
+        // Same sample as the suggestion, so the badges and the line agree.
+        var result = ShopActionAdvisor.Fits(
             library.Select(build => build.TemplateIdSet).ToArray(),
             owned,
             walk.Shop.Select(card => card.TemplateId)
