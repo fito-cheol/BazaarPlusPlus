@@ -25,6 +25,9 @@ switch (args.FirstOrDefault())
         var (rules, fighter, _) = Load(test: false);
         var agent = MakeAgent(args.ElementAtOrDefault(1) ?? "random", rules, fighter);
         var sw = Stopwatch.StartNew();
+        // smoke는 결정마다 보드 승률 전→후를 함께 적는다(RUNAI_RATE=0이면 끔).
+        if (Environment.GetEnvironmentVariable("RUNAI_RATE") != "0")
+            Runner.RateWith = fighter;
         var r = Runner.Play(rules, agent, fighter, int.Parse(args.ElementAtOrDefault(2) ?? "1"), args.ElementAtOrDefault(3) ?? "Jules", keepLog: true);
         foreach (var line in r.Log)
             Console.WriteLine(line);

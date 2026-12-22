@@ -18,6 +18,15 @@ public static class Runner
     /// <summary>같은 시간·단계 안에서 판매·보관·새로고침만 반복하는 것을 막는 상한. 넘으면 그 행동들을 후보에서 뺀다.</summary>
     public const int MaxSideActions = 12;
 
+    /// <summary>
+    /// 결정마다 보드 승률 전→후를 적을 때 쓰는 계산기(smoke 전용, 느림). null이면 적지 않는다.
+    /// 상대는 앞보기용 연습 상대(그날에 가까운 6개 × 시드 4)다.
+    /// </summary>
+    public static EngineFighter? RateWith;
+
+    private static string Rate(RunState s) =>
+        RateWith!.WinRate(s, LookaheadAgent.Pool.NearDay(s.Day, 6), 4, 7000 + s.Day) is var e && e.Mean != null ? e.ToString() : "계산 불가";
+
     public static RunResult Play(Rules rules, IAgent agent, IFighter fighter, int seed, string hero, bool keepLog = false)
     {
         var game = new Random(seed);
@@ -57,9 +66,13 @@ public static class Runner
             }
             if (action.Kind is "Sell" or "Stash" or "Unstash" or "Reroll" or "Arrange")
                 side++;
+            var rated = keepLog && RateWith != null && action.Kind is "Buy" or "Pick" or "Sell" or "Arrange";
+            var before = rated ? Rate(s) : "";
             if (keepLog)
                 log.Add($"D{s.Day}H{s.Hour} {s.Phase} 금{s.Gold} Lv{s.Level} {Describe(s, action)} — {why}");
             rules.Apply(s, action, counting, game, keepLog ? log : null);
+            if (rated)
+                log.Add($"    보드 승률 {before} → {Rate(s)}");
             steps++;
         }
         return new RunResult(agent.Name, seed, hero, s.Victories, s.Defeats, s.Day, steps, s.Phase == Phase.Done, illegal,

@@ -34,6 +34,9 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     public StrategyRule? Rule { get; init; } = StrategyRule.FromEnv();
     public double RuleWeight { get; init; } = Knob("RUNAI_RULE_PCT", 5) / 100.0;
 
+    /// <summary>개발용 「100골드쯤에서 경제 카드 줄이기」 시험: 골드가 이 값 이상이면 손의 경제 카드(숨은 태그 Value·EconomyReference)마다 RuleWeight만큼 뺀다. 0이면 끔.</summary>
+    public int EconomyCutGold { get; init; } = Knob("RUNAI_ECON_CUT", 0);
+
     /// <summary>개발용 조정 손잡이. 시험용 측정은 기본값(코드에 적힌 값)으로만 한다.</summary>
     private static int Knob(string name, int fallback) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : fallback;
@@ -116,7 +119,9 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     private int Tied(RunState s) => s.Items.Sum(rules.SellPrice);
 
     private double RuleBonus(RunState s) =>
-        Rule is { } r && r.Applies(s) ? RuleWeight * s.Items.Count(i => r.Cards.Contains(i.Template)) : 0;
+        (Rule is { } r && r.Applies(s) ? RuleWeight * s.Items.Count(i => r.Cards.Contains(i.Template)) : 0)
+        - (EconomyCutGold > 0 && s.Gold >= EconomyCutGold
+            ? RuleWeight * s.Items.Count(i => i.Section == "Hand" && i.HiddenTags.Any(t => t is "Value" or "EconomyReference")) : 0);
 
     /// <summary>
     /// 며칠 앞 경제: 전투 없이 Horizon일 동안 시간 시작 5번·날짜 시작 1번과 수입을 돌려, 늘어난 골드 + 묶인 판매가를 센다.
