@@ -106,6 +106,23 @@ public sealed class OpponentPool
         return list[rng.Next(list.Count)];
     }
 
+    /// <summary>상대 넓히기: 그날 ±spread일 상대(없으면 가장 가까운 날) 중 (시드, 날)로 정한 하나. 게임 난수는 쓰지 않는다.</summary>
+    public Opponent Spread(int day, int spread, int seed)
+    {
+        var list = All.Where(o => Math.Abs(o.Day - day) <= spread).OrderBy(o => o.Day).ThenBy(o => o.Label, StringComparer.Ordinal).ToList();
+        if (list.Count == 0)
+            return ForDay(day, new Random(Mix(seed, day)));
+        return list[(int)((uint)Mix(seed, day) % (uint)list.Count)];
+    }
+
+    /// <summary>(시드, 날)을 고르게 섞은 수. new Random(가까운 시드)의 첫 값은 시드에 따라 거의 같이 움직여 날마다 같은 상대가 몰린다.</summary>
+    private static int Mix(int seed, int day)
+    {
+        var h = (uint)seed * 0x9E3779B1u ^ (uint)day * 0x85EBCA77u;
+        h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16;
+        return (int)(h & 0x7FFFFFFF);
+    }
+
     public IReadOnlyList<Opponent> NearDay(int day, int count)
     {
         var result = new List<Opponent>();

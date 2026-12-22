@@ -21,6 +21,12 @@ public interface IFighter
 /// </summary>
 public sealed partial class Rules(GameData data, OpponentPool opponents)
 {
+    /// <summary>
+    /// 상대 넓히기(RUNAI_OPP_SPREAD=N, 기본 0 = 끔): PvP 상대를 그날 ±N일 기록 상대 모두에서 고른다.
+    /// 고르는 것은 (판 시드, 날)로 정해져 갈래가 달라도 같은 시드·같은 날이면 같은 상대다. 실제 기록 보드만 쓴다.
+    /// </summary>
+    public static readonly int OpponentSpread = int.TryParse(Environment.GetEnvironmentVariable("RUNAI_OPP_SPREAD"), out var spread) ? spread : 0;
+
     public const int StartGold = 15, StartIncome = 5, StartXp = 2, StartPrestige = 20, StartHealth = 300;
     public const int VictoriesToWin = 10;
 
@@ -398,7 +404,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             s.Xp += 1;
         if (o.Template == "pvp")
         {
-            var opponent = opponents.ForDay(s.Day, rng);
+            var opponent = OpponentSpread > 0 ? opponents.Spread(s.Day, OpponentSpread, s.RunSeed) : opponents.ForDay(s.Day, rng);
             // 보드 비교(RUNAI_BOARDLOG=1): PvP 때 손·스킬을 남긴다. 결정에는 쓰지 않는다.
             if (log != null && Environment.GetEnvironmentVariable("RUNAI_BOARDLOG") == "1")
                 log.Add($"D{s.Day} PvP 보드 Lv{s.Level} 체력{s.HealthMax}: "
@@ -411,7 +417,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 s.EndUndecided(fight.Reason);
                 return;
             }
-            log?.Add($"D{s.Day} PvP vs {opponent.Label}: {(won ? "승" : "패")}{(fight.Reason != null ? $" ({fight.Reason})" : "")}");
+            log?.Add($"D{s.Day} PvP vs {opponent.Label}{(OpponentSpread > 0 ? $"(D{opponent.Day})" : "")}: {(won ? "승" : "패")}{(fight.Reason != null ? $" ({fight.Reason})" : "")}");
             if (won)
                 s.Victories++;
             else

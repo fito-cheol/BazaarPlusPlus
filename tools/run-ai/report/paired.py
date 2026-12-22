@@ -5,6 +5,8 @@
 - 파일: <play 폴더>/ai-<태그>-dev-*.jsonl, 같은 폴더 위 <태그>-*.out(걸린 시간).
 - 짝 차이 95% 구간: 시드 짝 차이의 붓스트랩(1만 번, 난수 고정).
 - 마지막 줄이 「STOP」이면 짝 차이 구간 위쪽이 0보다 작다(멈춤 규칙).
+- PvP 표: 날짜별·상대별 승률, 날짜별 승수 차이 기여, 그리고 시드와 상대를 함께 다시 뽑은 승수 차이 구간
+  (상대마다 다시 뽑힌 횟수만큼 그 상대와의 전투 승패에 무게를 줌). 날마다 상대가 1~2명이라 구간은 이 상대들에 한정된다.
 """
 import glob, json, os, random, re, sqlite3, statistics, sys, collections
 
@@ -20,6 +22,8 @@ for _, d in g.execute('select Id, Data from cards'):
 def load(tag):
     runs = {}
     for f in glob.glob(os.path.join(play, f'ai-{tag}-dev-*.jsonl')):
+        if '.partial-' in f:   # 멈춘 묶음의 모자란 결과(이름 바꿔 보관한 것)는 읽지 않는다
+            continue
         for l in open(f, encoding='utf-8'):
             r = json.loads(l)
             if r['Seed'] <= upto:
@@ -95,6 +99,41 @@ ta = [sa[s] for s in seeds if s in sa]; tb = [sb[s] for s in seeds if s in sb]
 if ta and tb:
     print(f'| 한 판 걸린 시간(초, 평균) | {statistics.fmean(ta):.0f} | {statistics.fmean(tb):.0f} | |')
     print(f'| 한 판 걸린 시간(초, 중앙값) | {statistics.median(ta):.0f} | {statistics.median(tb):.0f} | |')
+def fights(r):
+    out = []
+    for x in r['Log']:
+        m = re.match(r'^D(\d+) PvP vs (\S+?)(?:\(D\d+\))?: (승|패)', x)
+        if m:
+            out.append((int(m.group(1)), m.group(2), m.group(3) == '승'))
+    return out
+FA = {s: fights(A[s]) for s in seeds}; FB = {s: fights(B[s]) for s in seeds}
+days = sorted({d for F in (FA, FB) for s in seeds for d, _, _ in F[s]})
+print()
+print(f'| 날 | {base} 전투 | {base} 승률 | {arm} 전투 | {arm} 승률 | 승수 차이 기여(판당) | 상대(전투 수, {base}/{arm}) |')
+print('|---|---|---|---|---|---|---|')
+for d in days:
+    fa = [(o, w) for s in seeds for dd, o, w in FA[s] if dd == d]; fb = [(o, w) for s in seeds for dd, o, w in FB[s] if dd == d]
+    ca = collections.Counter(o for o, _ in fa); cb = collections.Counter(o for o, _ in fb)
+    opp = ', '.join(f'{o} {ca[o]}/{cb[o]}' for o in sorted(set(ca) | set(cb)))
+    ra = f'{sum(w for _, w in fa) / len(fa):.2f}' if fa else '-'; rb = f'{sum(w for _, w in fb) / len(fb):.2f}' if fb else '-'
+    print(f'| {d} | {len(fa)} | {ra} | {len(fb)} | {rb} | {(sum(w for _, w in fb) - sum(w for _, w in fa)) / len(seeds):+.2f} | {opp} |')
+opps = sorted({o for F in (FA, FB) for s in seeds for _, o, _ in F[s]})
+print()
+print(f'| 상대 | 날 | {base} 전투 | {base} 승률 | {arm} 전투 | {arm} 승률 |')
+print('|---|---|---|---|---|---|')
+for o in opps:
+    fa = [w for s in seeds for _, oo, w in FA[s] if oo == o]; fb = [w for s in seeds for _, oo, w in FB[s] if oo == o]
+    dd = sorted({d for F in (FA, FB) for s in seeds for d, oo, _ in F[s] if oo == o})
+    print(f'| {o} | {",".join(map(str, dd))} | {len(fa)} | {statistics.fmean(fa) if fa else float("nan"):.2f} | {len(fb)} | {statistics.fmean(fb) if fb else float("nan"):.2f} |')
+rnd = random.Random(2)
+means = []
+for _ in range(4000):
+    pick = collections.Counter(rnd.choices(opps, k=len(opps)))
+    ss = rnd.choices(seeds, k=len(seeds))
+    means.append(statistics.fmean(sum(pick[o] * w for _, o, w in FB[s]) - sum(pick[o] * w for _, o, w in FA[s]) for s in ss))
+means.sort()
+print()
+print(f'시드·상대 함께 다시 뽑은 PvP 승수 차이 95% 구간(상대 {len(opps)}명): {means[100]:+.2f}~{means[3899]:+.2f}')
 unfin = [s for s in seeds if not B[s]['Finished'] or B[s].get('Undecided')]
 print(f'갈래에서 끝까지 못 간 판: {len(unfin)} {unfin[:10]}')
 print('STOP' if hi < 0 else 'GO')

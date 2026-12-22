@@ -32,6 +32,7 @@ public static class Runner
         var game = new Random(seed);
         var mind = new Random(seed * 31 + 7);
         var s = rules.NewRun(hero, game);
+        s.RunSeed = seed;
         var log = new List<string>();
         int steps = 0, illegal = 0, side = 0;
         var counting = new CountingFighter(fighter);

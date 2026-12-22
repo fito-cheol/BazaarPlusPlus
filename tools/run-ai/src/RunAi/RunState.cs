@@ -45,6 +45,8 @@ public sealed class RunState
     public bool Fated { get; set; }
     public int Victories { get; set; }
     public int Defeats { get; set; }
+    /// <summary>판 시드(상대 넓히기에서 날마다 같은 상대를 고르는 데 씀).</summary>
+    public int RunSeed { get; set; }
     public int HealthMax { get; set; }
     public List<Card> Items { get; set; } = [];
     public List<Card> Skills { get; set; } = [];
