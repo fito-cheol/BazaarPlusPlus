@@ -9,6 +9,49 @@ static class Shops
 {
     sealed record Setting(string Name, ShopRules Rules, bool Tiers = false);
 
+    static readonly string[] TierNames = { "Bronze", "Silver", "Gold", "Diamond", "Legendary" };
+
+    // Share of the bought card among the candidates tied at the top (1 = alone at the top).
+    static double Top(IReadOnlyList<ShopOffer> offers, Guid paid, Func<ShopOffer, double> score)
+    {
+        if (offers.Count == 0)
+            return 0;
+        var best = offers.Max(score);
+        var top = offers.Where(o => Math.Abs(score(o) - best) < 1e-9).ToList();
+        return top.Any(o => o.TemplateId == paid) ? 1.0 / top.Count : 0;
+    }
+
+    static Dictionary<string, double> RankHits(ShopOffer[] offers, Guid paid, IReadOnlyList<IReadOnlyCollection<Guid>> builds, Guid[] owned,
+        IReadOnlyDictionary<Guid, IReadOnlyCollection<string>> ownedTiers, Guid[] skills, int? gold, MerchantPool pool)
+    {
+        var fits = BazaarPlusPlus.Game.ChoiceGuide.TenWinFitAdvisor.Rank(builds, owned, offers.Select(o => o.TemplateId)).Fits.ToDictionary(f => f.TemplateId, f => (double)f.Percent);
+        double Pct(ShopOffer o) => fits.GetValueOrDefault(o.TemplateId);
+        double TierW(ShopOffer o) => Array.IndexOf(TierNames, o.Tier) + 1 is var t && t > 0 ? t : 1;
+        // Merge: same card owned at the same tier, below the top tier.
+        bool Merges(ShopOffer o) => o.Tier != null && o.Tier != "Legendary" && ownedTiers.TryGetValue(o.TemplateId, out var ts) && ts.Contains(o.Tier);
+        // Tag conditions the card meets: item pairs with owned cards, plus owned skills whose count it raises.
+        int Conds(ShopOffer o)
+        {
+            var with = owned.Append(o.TemplateId).ToArray();
+            var pairs = pool.SkillConditions.Pairs(with).Count(p => p.A == o.TemplateId || p.B == o.TemplateId);
+            var raised = skills.Count(s => pool.SkillConditions.Of(s) is { Kind: SkillConditionKind.Condition, Partial: false } c && c.Fits.Contains(o.TemplateId));
+            return pairs + raised;
+        }
+        var afford = gold is { } g ? offers.Where(o => o.Price is { } p && p <= g).ToArray() : offers;
+        return new Dictionary<string, double>
+        {
+            ["0 now"] = Top(offers, paid, Pct),
+            ["1 tier"] = Top(offers, paid, o => Pct(o) * TierW(o)),
+            ["2 merge first"] = Top(offers, paid, o => (Merges(o) ? 1000 : 0) + Pct(o)),
+            ["3 conditions"] = Top(offers, paid, o => Conds(o) * 1000 + Pct(o)),
+            ["4 affordable"] = Top(afford, paid, Pct),
+            ["5 all four"] = Top(afford, paid, o => (Merges(o) ? 1e6 : 0) + Conds(o) * 1000 + Pct(o) * TierW(o)),
+            ["random"] = 1.0 / offers.Length,
+            ["dearest"] = Top(offers, paid, o => o.Price ?? 0),
+            ["3 alone"] = Top(offers, paid, o => Conds(o)),
+        };
+    }
+
     public static int Run(string[] args, MerchantPool pool, DayHourRow[] rows, IReadOnlyDictionary<int, IReadOnlyList<double>> tiers, Func<Guid, string> name)
     {
         var builds = JObject.Parse(File.ReadAllText(args[3]));
@@ -55,6 +98,11 @@ static class Shops
         // First screens by rule id (S24-S26 after the gold check), and what was bought at that shop on any screen.
         var firstRules = new List<(bool Test, string Shop, string Rule, Guid? Top)>();
         var boughtAt = new Dictionary<string, HashSet<Guid>>();
+        // Ranking candidates against the card actually bought (stderr only). Not "right": a reason to drop
+        // a candidate that does worse than the current one.
+        var rankShops = new HashSet<string>();
+        var rankRows = new List<(bool Early, Dictionary<string, double> Hit)>();
+        string[] sealedRuns = { "795557ca", "8d016806", "c678065a", "81be19e1" };
         var shops = 0;
         var pairs = new SortedDictionary<(string, string), int>();
         var lostBuys = new List<string>();
@@ -176,6 +224,9 @@ static class Shops
                     string kind;
                     if (Guid.TryParse((string?)record["bought"], out var boughtId))
                         (boughtAt.TryGetValue(shopKey, out var bs) ? bs : boughtAt[shopKey] = new HashSet<Guid>()).Add(boughtId);
+                    if (Guid.TryParse((string?)record["bought"], out var paid) && day != null && !sealedRuns.Any(file.StartsWith)
+                        && offers.Length > 1 && offers.Any(o => o.TemplateId == paid) && rankShops.Add(shopKey))
+                        rankRows.Add((day <= 3, RankHits(offers, paid, builds40, owned, ownedTiers, skills, gold, pool)));
                     if (!lastShown.ContainsKey(shopKey))
                         firstRules.Add((testRuns.Any(file.StartsWith), shopKey, checkedRule ?? results["table"].Rule ?? "?", results["table"].Card?.TemplateId));
                     if (!lastShown.TryGetValue(shopKey, out var prev))
@@ -362,6 +413,21 @@ static class Shops
                             var actual = g.Count(x => x.Hit) / (double)g.Count;
                             Console.Error.WriteLine($"   {group} {cut[i]:0.00}-{Math.Min(1, cut[i + 1]):0.00}: shops {g.Count}, runs {byRun.Length}, predicted {mean:P0}, actual {actual:P0} (95% {draws[100]:P0}-{draws[3899]:P0})");
                         }
+                }
+                foreach (var (label, pick) in new (string, Func<bool, bool>)[] { ("all days", _ => true), ("days 1-3", e => e), ("day 4+", e => !e) })
+                {
+                    var rowsIn = rankRows.Where(x => pick(x.Early)).ToList();
+                    if (rowsIn.Count == 0)
+                        continue;
+                    Console.Error.WriteLine($"bought card ranked first, {label}, {rowsIn.Count} shops (first screen with a buy, sealed runs out):");
+                    var rnd = new Random(7);
+                    foreach (var k in rowsIn[0].Hit.Keys)
+                    {
+                        var hits = rowsIn.Select(x => x.Hit[k]).ToArray();
+                        var diffs = rowsIn.Select(x => x.Hit[k] - x.Hit["0 now"]).ToArray();
+                        var boot = Enumerable.Range(0, 4000).Select(_ => Enumerable.Range(0, diffs.Length).Average(_ => diffs[rnd.Next(diffs.Length)])).OrderBy(x => x).ToArray();
+                        Console.Error.WriteLine($"  {k,-16} {hits.Sum(),5:F1} ({hits.Average():P0})  vs now {diffs.Average():+0%;-0%;0%} (95% {boot[100]:+0%;-0%;0%} to {boot[3899]:+0%;-0%;0%})");
+                    }
                 }
                 foreach (var test in new[] { false, true })
                 {
