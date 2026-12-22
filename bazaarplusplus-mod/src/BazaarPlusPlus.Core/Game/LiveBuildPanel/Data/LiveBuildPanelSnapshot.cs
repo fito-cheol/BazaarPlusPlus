@@ -72,6 +72,8 @@ public sealed class LiveBuildPanelSnapshot
 
     public string PlacementTitle { get; set; } = string.Empty;
 
+    public string PlacementStatus { get; set; } = string.Empty;
+
     public bool HasActiveRun => Hero != null;
 
     /// <summary>True while the panel shows the static archetype guide instead of live rows.</summary>

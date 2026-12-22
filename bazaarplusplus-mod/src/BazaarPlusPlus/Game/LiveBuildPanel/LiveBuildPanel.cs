@@ -521,8 +521,12 @@ internal sealed class LiveBuildPanel : MonoBehaviour
                 );
                 if (placement != null && _recommendations != null)
                 {
-                    snapshot.PlacementBoard = _recommendations.ProjectLibraryBoard(placement.Build);
-                    snapshot.PlacementTitle = TenWinPlacementAdvisor.Describe(placement, ItemName);
+                    snapshot.PlacementBoard = _recommendations.ProjectPlacementBoard(
+                        placement.Build,
+                        placement.Cards.Select(card => (card.TemplateId, card.Slot)).ToArray()
+                    );
+                    snapshot.PlacementTitle = TenWinPlacementAdvisor.Title(placement);
+                    snapshot.PlacementStatus = TenWinPlacementAdvisor.Status(placement, ItemName);
                 }
             }
         }

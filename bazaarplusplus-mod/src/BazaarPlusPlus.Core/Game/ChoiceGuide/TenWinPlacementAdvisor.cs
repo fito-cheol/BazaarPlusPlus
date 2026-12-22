@@ -191,50 +191,42 @@ public static class TenWinPlacementAdvisor
             SlotLabel(placement.Slot, placement.Size)
         );
 
-    /// <summary>One panel line: the reference build, the shared count and the moves.</summary>
-    public static string Describe(TenWinPlacement placement, Func<Guid, string> nameOf)
-    {
-        var header = string.Format(
+    /// <summary>Row title, one short line: "10-win layout · shares 2 · 12/40".</summary>
+    public static string Title(TenWinPlacement placement) =>
+        string.Format(
             CultureInfo.InvariantCulture,
             L.Resolve(
                 new LocalizedTextSet(
-                    "Ten-win layout · shares {0} owned · {1}/{2} ten-win",
-                    "十胜布局 · 共有{0}张 · {1}/{2}十胜",
+                    "Ten-win layout · shares {0} · {1}/{2}",
+                    "十胜布局 · 共有{0} · {1}/{2}",
                     null,
-                    "Ten-win layout · shares {0} owned · {1}/{2} ten-win",
-                    "Ten-win layout · shares {0} owned · {1}/{2} ten-win",
-                    "10승 배치 기준 · 보유 {0}장 겹침 · 10승 {1}/{2}판",
-                    "Ten-win layout · shares {0} owned · {1}/{2} ten-win"
+                    "Ten-win layout · shares {0} · {1}/{2}",
+                    "Ten-win layout · shares {0} · {1}/{2}",
+                    "10승 배치 · 겹침 {0} · {1}/{2}판",
+                    "Ten-win layout · shares {0} · {1}/{2}"
                 )
             ),
             placement.OverlapCount,
             placement.Build.Stats.TenWinRunCount,
             placement.Build.Stats.CompletedRunCount
         );
-        var slots = string.Join(
-            " · ",
-            placement
-                .Cards.OrderBy(card => card.Slot)
-                .Select(card =>
-                    $"{SlotLabel(card.Slot, card.Size)} {Mark(card.State)}{nameOf(card.TemplateId)}"
-                )
-        );
-        var moves = placement.Cards.Where(card => card.NeedsMove).ToArray();
-        var moveText =
-            moves.Length == 0
-                ? string.Empty
-                : "\n"
-                    + L.Resolve(
-                        new LocalizedTextSet("Move", "移动", null, "Move", "Move", "옮길 칸", "Move")
-                    )
-                    + ": "
-                    + string.Join(
-                        " · ",
-                        moves.Select(card =>
-                            $"{nameOf(card.TemplateId)} {card.CurrentSlot!.Value + 1}→{SlotLabel(card.Slot, card.Size)}"
-                        )
-                    );
-        return $"{header}\n{slots}{moveText}";
+
+    /// <summary>Row status, one line: the buy slot, missing cards and moves.</summary>
+    public static string Status(TenWinPlacement placement, Func<Guid, string> nameOf)
+    {
+        var parts = new List<string>
+        {
+            $"{Mark(TenWinPlacementCardState.Buy)}{nameOf(placement.CandidateTemplateId)} "
+                + SlotLabel(placement.Slot, placement.Size),
+        };
+        var missing = placement.Cards.Count(card => card.State == TenWinPlacementCardState.Missing);
+        if (missing > 0)
+            parts.Add($"{Mark(TenWinPlacementCardState.Missing)}{missing.ToString(CultureInfo.InvariantCulture)}");
+        foreach (var card in placement.Cards.Where(card => card.NeedsMove))
+            parts.Add(
+                $"{nameOf(card.TemplateId)} {(card.CurrentSlot!.Value + 1).ToString(CultureInfo.InvariantCulture)}→{SlotLabel(card.Slot, card.Size)}"
+            );
+        return string.Join(" · ", parts);
     }
 
     // Text marks: the panel font may not carry symbol glyphs.

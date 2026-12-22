@@ -309,6 +309,36 @@ public sealed class TenWinBuildTests
     }
 
     [Fact]
+    public void TestPlacementBoardMovesCardsToGivenSlots()
+    {
+        using var catalog = new StubCatalog(RequireCorpus(TinyFilterPayload()));
+        var repository = new BuildRecommendationRepository(catalog, TinyTemplateSize);
+        var build = repository.HeroLibrary("Vanessa")![0];
+        var reference = build
+            .Layout.Where(item => item.Slot != null)
+            .Select(item => (item.TemplateId, item.Slot!.Value))
+            .ToArray();
+
+        Assert(
+            ReferenceEquals(
+                repository.ProjectPlacementBoard(build, reference),
+                repository.ProjectLibraryBoard(build)
+            ),
+            "Unmoved slots reuse the cached library board."
+        );
+
+        var shifted = reference.Select(slot => (slot.TemplateId, slot.Item2 + 1)).ToArray();
+        if (shifted.Any(slot => slot.Item2 > 9))
+            return;
+        var moved = repository.ProjectPlacementBoard(build, shifted);
+        Assert(
+            moved.Cards.Select(card => card.SourceSocketId).OrderBy(id => id)
+                .SequenceEqual(shifted.Select(slot => (int?)slot.Item2).OrderBy(id => id)),
+            "Moved cards sit in the given slots, as the badge and the gold frame show."
+        );
+    }
+
+    [Fact]
     public void TestTinyFilterExaminesEveryCardAndPreservesRanking()
     {
         using var catalog = new StubCatalog(RequireCorpus(TinyFilterPayload()));

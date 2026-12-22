@@ -176,4 +176,20 @@ public sealed class TenWinPlacementAdvisorTests
         var placement = TenWinPlacementAdvisor.Recommend(builds, new[] { A }, Buy, board, All)!;
         Assert.False(placement.Cards.Single(card => card.TemplateId == A).NeedsMove);
     }
+
+    [Fact]
+    public void StatusIsOneLineWithBuySlotMissingCountAndMoves()
+    {
+        var builds = new[] { Build(1, 40, 12, (A, 4, 1), (Buy, 0, 1), (C, 1, 1)) };
+        var board = new Dictionary<Guid, IReadOnlyCollection<int>> { [A] = new[] { 0 } };
+        var placement = TenWinPlacementAdvisor.Recommend(builds, new[] { A }, Buy, board, All)!;
+
+        var status = TenWinPlacementAdvisor.Status(placement, id => id == A ? "Dagger" : "X");
+        var title = TenWinPlacementAdvisor.Title(placement);
+
+        Assert.DoesNotContain("\n", status);
+        Assert.DoesNotContain("\n", title);
+        Assert.Contains("Dagger 1→5", status);
+        Assert.Contains("12/40", title);
+    }
 }
