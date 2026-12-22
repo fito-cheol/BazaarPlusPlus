@@ -23,6 +23,7 @@ public static class StateCheck
         var examples = new Dictionary<string, List<string>>();
         var skipped = new Dictionary<string, int>();
         var visits = new HashSet<string>();
+        int held = 0, heldKnown = 0; // 가상 상태에 있는 칸의 어긋남 수, 그중 원인을 아는 것
         var drift = new Dictionary<string, int>(); // 칸별 (기록 변화 − 가상 변화)의 합: 시점만 다르면 0에 가깝다
         void Field(string f, bool miss)
         {
@@ -176,6 +177,7 @@ public static class StateCheck
                     ["Gold"] = (s.Gold, v.Gold), ["Income"] = (s.Income, v.Income), ["Experience"] = (s.Xp + s.Level * Rules.XpPerLevel, v.Xp + v.Level * Rules.XpPerLevel),
                     ["Level"] = (s.Level, v.Level), ["Prestige"] = (s.Prestige, v.Prestige), ["HealthMax"] = (s.HealthMax, v.HealthMax),
                 };
+                var xpTiming = false; // 이 결정에서 경험치가 1만큼 어긋났나(만남 고를 때 주나, 나갈 때 주나의 시점 차이)
                 foreach (var key in PlayerKeys)
                 {
                     var rb = P(b, key) + (key == "Experience" ? P(b, "Level") * Rules.XpPerLevel : 0);
@@ -183,8 +185,16 @@ public static class StateCheck
                     var miss = ra - rb != vp[key].A - vp[key].B;
                     drift[key] = drift.GetValueOrDefault(key) + (ra - rb) - (vp[key].A - vp[key].B);
                     Field("플레이어 " + key, miss);
+                    if (miss && key == "Experience" && Math.Abs((ra - rb) - (vp[key].A - vp[key].B)) == 1)
+                        xpTiming = true;
+                    var timing = miss && (key == "Experience" ? xpTiming : key is "Level" or "HealthMax" && xpTiming);
                     if (miss)
-                        Cause($"{key}{flag} / {where}", $"{tag} 기록 {rb}→{ra} 가상 {vp[key].B}→{vp[key].A}");
+                    {
+                        Cause(timing ? $"[원인 앎] 경험치 1을 주는 시점 차이(만남 고를 때/나갈 때){(key == "Experience" ? "" : "에 따른 " + key)}" : $"{key}{flag} / {where}",
+                            $"{tag} 기록 {rb}→{ra} 가상 {vp[key].B}→{vp[key].A} {where}");
+                        heldKnown += timing ? 1 : 0;
+                        held++;
+                    }
                 }
                 foreach (var (label, isSkill) in new[] { ("아이템(종류·등급)", false), ("스킬", true) })
                 {
@@ -209,6 +219,8 @@ public static class StateCheck
         Out("|---|---|---|---|");
         foreach (var (f, v) in fields.OrderByDescending(x => x.Value[1]))
             Out($"| {f} | {v[0]} | {v[1]} | {(v[0] == 0 ? 0 : (double)v[1] / v[0]):P1} |");
+        Out("");
+        Out($"가상 상태에 있는 칸(플레이어 6칸) 어긋남 {held}, 그중 원인 앎(경험치 시점) {heldKnown}, 모름 {held - heldKnown}");
         Out("");
         Out("## 칸별 누적 차이(기록 변화 − 가상 변화의 합, 비교한 결정만)");
         foreach (var (k, v) in drift)
