@@ -48,7 +48,11 @@ public sealed class AdviceLog
     /// Writes one line unless it repeats the last one. <paramref name="content"/> is what is
     /// compared (everything but the time); the line is the content plus the time.
     /// </summary>
-    public void Record(string runId, JObject content, long timeMs)
+    /// <param name="runId">The run the line belongs to.</param>
+    /// <param name="content">What is compared with the last line.</param>
+    /// <param name="timeMs">Unix time in ms.</param>
+    /// <param name="measured">Values that change every read (main-thread ms): written, never compared.</param>
+    public void Record(string runId, JObject content, long timeMs, JObject? measured = null)
     {
         var key = runId + "|" + content.ToString(Formatting.None);
         if (key == _last)
@@ -56,6 +60,8 @@ public sealed class AdviceLog
         _last = key;
         var line = new JObject { ["t"] = timeMs, ["run_id"] = runId };
         foreach (var property in content.Properties())
+            line[property.Name] = property.Value.DeepClone();
+        foreach (var property in measured?.Properties() ?? Enumerable.Empty<JProperty>())
             line[property.Name] = property.Value.DeepClone();
         var text = line.ToString(Formatting.None) + "\n";
         var path = Path.Combine(_directory, Safe(runId) + ".jsonl");

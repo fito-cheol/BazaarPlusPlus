@@ -35,6 +35,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
     private string? _action;
 
     private Func<string?>? _runId;
+    private long _readStarted;
     private AdviceLog? _advice;
 
     internal void Initialize(BuildRecommendationRepository recommendations, Func<string?>? runId = null, string? dataRoot = null)
@@ -68,7 +69,9 @@ internal sealed class ShopFitBadges : MonoBehaviour
             content["gold"] = player?.GetAttributeValue(EPlayerAttributeType.Gold);
             content["income"] = player?.GetAttributeValue(EPlayerAttributeType.Income);
             content["builds_window_end"] = _recommendations?.GetCorpusSummary()?.WindowEndUtc is { } windowEnd ? windowEnd.ToString("o", System.Globalization.CultureInfo.InvariantCulture) : null;
-            _advice.Record(run, content, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            // Main-thread time of this read up to the line (target: 5 ms per shop); not compared.
+            var readMs = (System.Diagnostics.Stopwatch.GetTimestamp() - _readStarted) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            _advice.Record(run, content, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new Newtonsoft.Json.Linq.JObject { ["read_ms"] = Math.Round(readMs, 2) });
         }
         catch (Exception error)
         {
@@ -102,6 +105,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
 
     private void Read()
     {
+        _readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         // Any selection state with item cards: the merchant shop is not always a ChoiceState.
         var walk = LiveCardSnapshotReader.Walk();
         if (walk == null || walk.Shop.Count == 0)

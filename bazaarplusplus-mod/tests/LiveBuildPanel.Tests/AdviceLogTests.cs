@@ -33,8 +33,8 @@ public sealed class AdviceLogTests
     {
         var (log, lines, _) = Make();
         log.Record("run-1", Shop("Weak"), 1);
-        log.Record("run-1", Shop("Weak"), 2);
-        log.Record("run-1", Shop("Weak"), 3);
+        log.Record("run-1", Shop("Weak"), 2, new JObject { ["read_ms"] = 3.1 });
+        log.Record("run-1", Shop("Weak"), 3, new JObject { ["read_ms"] = 4.2 });
         await log.Flush();
         Assert.Single(lines);
         Assert.EndsWith(Path.Combine("root", "AdviceLog", "run-1.jsonl"), lines[0].Path);
