@@ -1,8 +1,9 @@
 import { Fragment } from 'react';
+import { cx } from '../cx';
 import { tierClass } from './Card';
 import { useOptionalCardCatalog } from './catalog';
 import type { CardKeywordInfo } from './catalog-store';
-import type { CardTier } from './types';
+import { cardTiers, type CardTier } from './types';
 
 const KEYWORD_CANONICAL: Record<string, string> = {
   burns: 'burn',
@@ -14,6 +15,7 @@ const KEYWORD_CANONICAL: Record<string, string> = {
   damages: 'damage',
   destroys: 'destroy',
   destroyed: 'destroy',
+  enchants: 'enchant',
   enrage: 'enraged',
   freezes: 'freeze',
   frozen: 'freeze',
@@ -31,6 +33,50 @@ const KEYWORD_CANONICAL: Record<string, string> = {
   transforms: 'transform',
   upgrades: 'upgrade'
 };
+
+// Card Text uses both singular and plural tag names. Keep the source class and tooltip.
+const CHIP_KEYWORDS = new Set([
+  'apparel',
+  'aquatic',
+  'core',
+  'dinosaur',
+  'dinosaurs',
+  'dragon',
+  'dragons',
+  'drone',
+  'drones',
+  'food',
+  'friend',
+  'friends',
+  'instrument',
+  'instruments',
+  'loot',
+  'merchant',
+  'potion',
+  'potions',
+  'property',
+  'properties',
+  'ray',
+  'rays',
+  'reagent',
+  'reagents',
+  'relic',
+  'relics',
+  'tech',
+  'tool',
+  'tools',
+  'toy',
+  'toys',
+  'trap',
+  'traps',
+  'vehicle',
+  'vehicles',
+  'weapon',
+  'weapons',
+  'small',
+  'medium',
+  'large'
+]);
 
 const KEYWORD_ICON: Record<string, string> = {
   ammo: 'ammo',
@@ -79,6 +125,7 @@ type StatTermKey =
   | 'poison'
   | 'regen'
   | 'lifesteal'
+  | 'tempo'
   | 'rage';
 
 const CORE_STAT_KEYWORDS = new Set<StatTermKey>([
@@ -89,10 +136,24 @@ const CORE_STAT_KEYWORDS = new Set<StatTermKey>([
   'poison',
   'regen',
   'rage',
-  'lifesteal'
+  'lifesteal',
+  'tempo'
 ]);
 
-const GOLD_TIER_SUFFIX = /^(?:-?tier\b|\u7ea7)/i;
+const STAT_TEXT_PREFIX: Record<StatTermKey, RegExp> = {
+  damage: /^[\s%\uff05]*(?:damage\b|\u4f24\u5bb3)/i,
+  burn: /^[\s%\uff05]*(?:burn(?:s|ing)?\b|\u707c\u70e7)/i,
+  heal: /^[\s%\uff05]*(?:heal(?:s|ing)?\b|\u6cbb\u7597)/i,
+  shield: /^[\s%\uff05]*(?:shield(?:s|ing)?\b|\u62a4\u76fe)/i,
+  poison: /^[\s%\uff05]*(?:poison(?:s|ed)?\b|\u5267\u6bd2)/i,
+  regen:
+    /^[\s%\uff05]*(?:regen(?:eration|s)?\b|\u751f\u547d\u518d\u751f|\u518d\u751f)/i,
+  lifesteal: /^[\s%\uff05]*(?:lifesteal\b|\u5438\u8840)/i,
+  tempo: /^[\s%\uff05]*(?:tempo\b|\u8282\u594f)/i,
+  rage: /^[\s%\uff05]*(?:rage\b|\u6012\u706b)/i
+};
+
+const GOLD_TIER_SUFFIX = /^(?:[\s-]?tier\b|\u7ea7)/i;
 const SUBJECT_BREAK_PATTERN =
   /(?:item|\u7269\u54c1|\u65f6|\uff0c|,|\u3002|\.|and|\u548c|\u3001)/i;
 
@@ -127,7 +188,7 @@ type RenderUnit =
       rawKeyword: string;
       canonical: string;
       label: string;
-      suppressIcon?: boolean;
+      goldTier?: boolean;
     }
   | {
       kind: 'token';
@@ -229,6 +290,9 @@ function shouldInferStatBadge(
   }
 
   const next = segments[index + 1];
+  if (next && 'text' in next && STAT_TEXT_PREFIX[canonical].test(next.text)) {
+    return false;
+  }
   const nextMeaningful =
     next && 'text' in next && /^[\s%\uff05]*$/.test(next.text)
       ? segments[index + 2]
@@ -315,7 +379,7 @@ function buildParagraphs(line: CardTextLine): RenderParagraph[] {
     if ('label' in segment) {
       const canonical = canonicalKeyword(segment.keyword);
       const next = cleaned[i + 1];
-      const suppressIcon =
+      const goldTier =
         canonical === 'gold' &&
         next &&
         'text' in next &&
@@ -325,7 +389,7 @@ function buildParagraphs(line: CardTextLine): RenderParagraph[] {
         rawKeyword: segment.keyword,
         canonical,
         label: segment.label,
-        suppressIcon
+        goldTier
       });
       continue;
     }
@@ -408,20 +472,41 @@ export function CardText({
     rawKeyword: string,
     canonical: string,
     label: string,
-    suppressIcon = false
+    goldTier = false,
+    previous?: RenderUnit
   ) => {
-    const iconKey = suppressIcon ? undefined : KEYWORD_ICON[canonical];
+    // Keep the existing plural class alongside the canonical tooltip lookup.
+    const isPluralEnchant = rawKeyword.toLowerCase() === 'enchants';
+    const keywordTier =
+      canonical === 'gold' && !goldTier
+        ? undefined
+        : cardTiers.find((quality) => quality.toLowerCase() === canonical);
+    const iconKey = goldTier ? undefined : KEYWORD_ICON[canonical];
     const iconSrc = iconKey ? (catalog?.icon(iconKey) ?? null) : null;
-    const description = keywordDescription(rawKeyword, canonical);
+    const adjacent =
+      previous?.kind === 'text'
+        ? /\S$/.test(previous.text)
+        : previous?.kind === 'token' || previous?.kind === 'keyword';
+    // Gold's catalog description also refers to coins, never the tier.
+    const description = goldTier
+      ? undefined
+      : keywordDescription(rawKeyword, canonical);
     return (
       <span
         key={key}
-        className={`bpp-keyword bpp-keyword-${canonical.replaceAll(' ', '-')}`}
-        title={description}
+        className={cx(
+          'bpp-keyword',
+          `bpp-keyword-${canonical.replaceAll(' ', '-')}`,
+          isPluralEnchant && 'bpp-keyword-enchants',
+          CHIP_KEYWORDS.has(canonical) && 'bpp-keyword-chip',
+          keywordTier && tierClass(keywordTier)
+        )}
+        title={description || undefined}
       >
         {iconSrc && (
           <img
             className="bpp-inline-icon"
+            data-adjacent={adjacent || undefined}
             src={iconSrc}
             alt=""
             aria-hidden="true"
@@ -449,7 +534,8 @@ export function CardText({
                 unit.rawKeyword,
                 unit.canonical,
                 unit.label,
-                unit.suppressIcon
+                unit.goldTier,
+                units[uIndex - 1]
               );
             }
 
@@ -499,25 +585,27 @@ export function CardText({
 
             return (
               <Fragment key={key}>
-                {line.tiers.map((quality, j) => {
-                  const value = unit.tiers?.[quality];
-                  const Value = tier === quality ? 'strong' : 'span';
-                  return (
-                    <Fragment key={quality}>
-                      {j > 0 && <span className="bpp-effect-step">»</span>}
-                      {value === undefined ? (
-                        unknownBadge
-                      ) : (
-                        <Value
-                          className={`bpp-effect-value bpp-tier-${quality.toLowerCase()}`}
-                        >
-                          {value}
-                          {unit.percent}
-                        </Value>
-                      )}
-                    </Fragment>
-                  );
-                })}
+                <span className="bpp-effect-ladder">
+                  {line.tiers.map((quality, j) => {
+                    const value = unit.tiers?.[quality];
+                    const Value = tier === quality ? 'strong' : 'span';
+                    return (
+                      <Fragment key={quality}>
+                        {j > 0 && <span className="bpp-effect-step">»</span>}
+                        {value === undefined ? (
+                          unknownBadge
+                        ) : (
+                          <Value
+                            className={`bpp-effect-value bpp-tier-${quality.toLowerCase()}`}
+                          >
+                            {value}
+                            {unit.percent}
+                          </Value>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                </span>
                 {statSuffix}
               </Fragment>
             );

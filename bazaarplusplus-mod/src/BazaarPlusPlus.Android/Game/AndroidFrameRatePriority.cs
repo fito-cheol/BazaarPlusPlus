@@ -74,10 +74,6 @@ internal sealed class AndroidFrameRatePriority
             settings.DynamicFrameCapping = false;
             if (!_held.Any(held => held.Pointer == settings.Pointer))
                 _held.Add(settings);
-            // ApplySettings destroys the scaler, whose OnDestroy restores the cap it captured in
-            // Awake, potentially before preferences loaded.
-            if (controller._frameCappingScaler is { } scaler && target > 0)
-                scaler._defaultFps = target;
             controller.ApplySettings();
             BppLog.InfoEvent(
                 new BppLogEvent(BppLogFeatureScope.Android, "android.frame_rate.held"),

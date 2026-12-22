@@ -11,6 +11,7 @@ internal static class AndroidRunCommands
         "SendInitializeRun",
         "playmode",
         "selectedHero",
+        "tournamentSessionId",
         "gameModeId"
     );
     public static readonly Shape ReestablishSession = new("ReestablishSession");

@@ -114,10 +114,11 @@ A download with a known size is the one progress bar in the system. It is a `pro
 ## More menu
 
 - **导出诊断信息 / Export diagnostics**: writes the redacted zip to Download, then opens the system share sheet on it; the result shows as a toast.
-- **关于 / About**: a dialog with "BazaarPlusPlus v{version}" and a link to bazaarplusplus.com.
+- **关于 / About**: a dialog titled "BazaarPlusPlus" with "版本 {version} · bazaarplusplus.com", then 关闭 / Close and 打开网站 / Open website.
 
 ## Platform notes
 
+- **The desktop's visual language, sized for touch.** The same colours, type scale and status rules as the installer and the site.
 - **Type follows the system text size** in `sp`. Rows, badges and buttons have minimum heights, never fixed ones, so they grow with their text.
 - **Hit areas are at least 48.** Every tappable thing has a hit area of at least `touch-target` (48) in both directions. More (`control-md`) and banner actions (`sm`) keep their box and extend their hit area past it.
 - **Almost nothing moves.** Busy dots pulse at 1.2s, and a pressed button takes `accent-hover` (primary) or `bg-hover` (the others) over `t-fast`. Reduce Motion stops the pulse.

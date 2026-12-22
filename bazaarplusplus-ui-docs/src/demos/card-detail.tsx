@@ -1,11 +1,92 @@
 import {
   CardDetail,
   gameTerms,
+  SocketEffectDetail,
+  socketEffectMeta,
+  type CardTextLine,
   type CardDefinition
 } from '@bazaarplusplus/ui/game';
 import { card, detail, pinned } from '../cards';
 import { translate, type DemoProps } from '../copy';
 import data from '../demo-data/definition.json';
+
+const questLine = (...segments: CardTextLine['segments']): CardTextLine[] => [
+  { id: 0, tiers: ['Gold'], available: true, resolved: 'full', segments }
+];
+
+function questExamples(lang: DemoProps['lang']): CardDefinition[] {
+  const t = (zh: string, en: string) => translate(lang, zh, en);
+  const base = {
+    startingTier: 'Gold' as const,
+    attributes: { Gold: {} },
+    lines: [],
+    enchantments: {}
+  };
+  const branch = (keyword: string, label: string) => ({
+    condition: questLine(
+      { text: t('购买6件', 'Buy 6 ') },
+      { keyword, label },
+      { text: t('物品', ' items') }
+    ),
+    reward: questLine({ text: t('造成6点', 'Apply 6 ') }, { keyword, label })
+  });
+  return [
+    {
+      ...base,
+      title: t('地图集', 'Atlas'),
+      size: 'Medium',
+      tags: ['Tool'],
+      quests: [
+        {
+          entries: [
+            {
+              condition: questLine(
+                { text: t('造访一个', 'Visit a ') },
+                { keyword: 'Gold', label: t('黄金', 'Gold') },
+                { text: t('级遭遇事件', '-tier Encounter') }
+              ),
+              reward: questLine(
+                { text: t('出售时获得2件', 'When sold, get 2 ') },
+                { keyword: 'Loot', label: t('战利品', 'Loot') },
+                { text: t('物品', ' items') }
+              )
+            }
+          ]
+        },
+        {
+          entries: [
+            {
+              condition: questLine({
+                text: t(
+                  '造访一个钻石级遭遇事件',
+                  'Visit a Diamond-tier Encounter'
+                )
+              }),
+              reward: questLine(
+                { text: t('出售时获得2点', 'When sold, gain 2 ') },
+                { keyword: 'Experience', label: t('经验值', 'XP') }
+              )
+            }
+          ]
+        }
+      ]
+    },
+    {
+      ...base,
+      title: t('魂石', 'Soulstone'),
+      size: 'Small',
+      tags: ['Relic'],
+      quests: [
+        {
+          entries: [
+            branch('Poison', t('剧毒', 'Poison')),
+            branch('Burn', t('灼烧', 'Burn'))
+          ]
+        }
+      ]
+    }
+  ];
+}
 
 const edgeCases: Record<
   'zh' | 'en',
@@ -389,6 +470,10 @@ export default function Detail({ lang }: DemoProps) {
   const first = pinned.find((p) => p.id === data.id) ?? pinned[0];
   const terms = gameTerms[lang];
   const tagLabels = data.tags[lang];
+  const socketEffect = socketEffectMeta(
+    '04eca54a-69bf-4874-8b6d-56d284bb58be',
+    lang
+  )!;
 
   return (
     <div className="grid gap-8">
@@ -401,6 +486,55 @@ export default function Detail({ lang }: DemoProps) {
           )}
         </h2>
         {detail(lang, card(lang, first), first.id, false)}
+      </section>
+      <section className="grid gap-3 border-t border-bpp-line pt-6">
+        <h2 className="text-bpp-title">
+          {translate(lang, '槽位效果详情', 'Socket effect detail')}
+        </h2>
+        <SocketEffectDetail
+          card={{
+            name: socketEffect.title,
+            art: null,
+            tier: 'Gold',
+            tierLabel: terms.tiers.Gold,
+            enchant: null,
+            enchantLabel: '',
+            socketEffect
+          }}
+          labels={terms.card}
+          titleId="socket-effect-detail-demo"
+        />
+      </section>
+      <section className="grid gap-4 border-t border-bpp-line pt-6">
+        <h2 className="text-bpp-title">
+          {translate(
+            lang,
+            '独立任务与分支任务',
+            'Independent quests and alternative branches'
+          )}
+        </h2>
+        <div className="grid gap-4 md:grid-cols-2">
+          {questExamples(lang).map((definition) => (
+            <CardDetail
+              key={definition.title}
+              card={{
+                name: definition.title ?? '',
+                art: null,
+                tier: 'Gold',
+                tierLabel: terms.tiers.Gold,
+                enchant: null,
+                enchantLabel: ''
+              }}
+              definition={definition}
+              labels={terms.card}
+              tagLabels={tagLabels}
+              tierLabels={terms.tiers}
+              enchantLabels={terms.enchantments}
+              className="content-start"
+              preview
+            />
+          ))}
+        </div>
       </section>
       <section className="grid gap-4 border-t border-bpp-line pt-6">
         <h2 className="text-bpp-title">

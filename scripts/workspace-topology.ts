@@ -16,6 +16,7 @@ const UI = { name: 'ui', dir: 'packages/ui', bun: 'root' } as const;
 export const SHARED = [
   { name: 'release', dir: 'release', bun: 'none' },
   { name: 'design', dir: 'design', bun: 'none' },
+  { name: 'governance', dir: 'governance', bun: 'none' },
   { name: 'runs', dir: 'packages/runs', bun: 'root' },
   UI
 ] as const;
@@ -43,10 +44,25 @@ export function productOf(file: string) {
 // denotes a directory. Platform expansion stays with the CI policy.
 export const SHARED_INPUTS: [string, string[]][] = [
   [
+    'governance/domain/heroes.json',
+    ['ui', 'site', 'analyzer', 'bot', 'mod', 'release']
+  ],
+  [
+    'governance/domain/review-catalog.json',
+    ['server', 'site', 'bot', 'release']
+  ],
+  [
     'bazaarplusplus-analyzer/tests/fixtures/run-payload-v6.projection.json',
     ['bot']
   ],
-  ['bazaarplusplus-server/contracts/', ['mod', 'analyzer', 'bot']],
+  [
+    'bazaarplusplus-server/contracts/mod-api-errors.json',
+    ['mod', 'analyzer', 'bot']
+  ],
+  ['bazaarplusplus-server/contracts/v6/', ['mod', 'analyzer', 'bot']],
+  ['bazaarplusplus-server/src/modules/web-account-api.ts', ['site']],
+  ['bazaarplusplus-server/src/http/web-schemas.ts', ['site']],
+  ['bazaarplusplus-server/contracts/web-api.openapi.json', ['site']],
   ['bazaarplusplus-server/docs/api-reference.md', ['mod', 'bot']],
   ['bazaarplusplus-analyzer/contracts/', ['site', 'mod', 'installer', 'bot']],
   [
@@ -102,10 +118,20 @@ export const SHARED_INPUTS: [string, string[]][] = [
     'bazaarplusplus-mod/src/BazaarPlusPlus.Core/Infrastructure/ReleaseManifest/ReleaseManifestEndpoints.cs',
     ['release']
   ],
-  ...WEB_PRODUCTS.map(({ dir }): [string, string[]] => [
-    `${dir}/package.json`,
-    ['release']
-  ]),
+  // scripts/workspace-topology.test.ts pins Bun-running projects to the root
+  // Bun and bunfig.toml, and the Workers to each other's tool configs.
+  ...[...WEB_PRODUCTS, ...STANDALONE_BUN].flatMap(({ dir }) =>
+    ['package.json', 'bunfig.toml'].map((file): [string, string[]] => [
+      `${dir}/${file}`,
+      ['release']
+    ])
+  ),
+  ...STANDALONE_BUN.flatMap(({ dir }) =>
+    ['.oxfmtrc.json', '.oxlintrc.json'].map((file): [string, string[]] => [
+      `${dir}/${file}`,
+      ['release']
+    ])
+  ),
   // Site browser goldens render the pinned hero portraits from the UI docs.
   ['bazaarplusplus-ui-docs/e2e/fixtures/card-art/', ['site']],
   ...[
@@ -134,7 +160,6 @@ export const SHARED_INPUTS: [string, string[]][] = [
   ],
   ['bazaarplusplus-installer/src-tauri/tauri.conf.json', ['mod', 'release']],
   ...[
-    'bunfig.toml',
     'src-tauri/tauri.macos.conf.json',
     'src-tauri/tauri.windows.conf.json'
   ].map((file): [string, string[]] => [

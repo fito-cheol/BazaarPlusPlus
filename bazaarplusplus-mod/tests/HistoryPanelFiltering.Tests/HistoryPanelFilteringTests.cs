@@ -11,6 +11,7 @@ using BazaarPlusPlus.Game.HistoryPanel.Data;
 using BazaarPlusPlus.Game.HistoryPanel.Favorites;
 using BazaarPlusPlus.Game.HistoryPanel.Storage;
 using BazaarPlusPlus.Game.PvpBattles;
+using BazaarPlusPlus.Localization;
 using BazaarPlusPlus.Storage.RunLog;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -195,8 +196,8 @@ public sealed class HistoryPanelFilteringTests : IDisposable
                 rowsName == "Battles"
                     ? Invoke(stateType, state, selectedMethod)
                     : Invoke(stateType, state, selectedMethod, GetList(state, rowsName));
-            var first = isRun ? CreateRun("first", "Vanessa") : CreateBattle("first", 10, "Won");
-            var next = isRun ? CreateRun("next", "Mak") : CreateBattle("next", 12, "Lost");
+            var first = isRun ? CreateRun("first", "Vanessa") : CreateBattle("first", 10, "win");
+            var next = isRun ? CreateRun("next", "Mak") : CreateBattle("next", 12, "loss");
             SetPage(state, pageName, first);
             Assert(ReferenceEquals(Selected(), first), "Selection must read the published page.");
             SetPage(state, pageName, next);
@@ -250,9 +251,9 @@ public sealed class HistoryPanelFilteringTests : IDisposable
         var state = new HistoryPanelState();
         var firstRun = CreateRun("run-1", "Vanessa");
         var selectedRun = CreateRun("run-2", "Vanessa");
-        var selectedBattle = CreateBattle("battle-2", 12, "Lost");
+        var selectedBattle = CreateBattle("battle-2", 12, "loss");
         SetPage(state, "RunPage", firstRun, selectedRun);
-        SetPage(state, "BattlePage", CreateBattle("battle-1", 11, "Won"), selectedBattle);
+        SetPage(state, "BattlePage", CreateBattle("battle-1", 11, "win"), selectedBattle);
         state.SelectedRunIndex = 1;
         state.SelectedBattleIndex = 1;
         state.SelectedGhostBattleIndex = 2;
@@ -408,7 +409,7 @@ public sealed class HistoryPanelFilteringTests : IDisposable
                 "The ordinary open after a cancel reads persisted records."
             );
 
-            SetPage(state, "GhostPage", CreateBattle("previous-account-battle", 12, "Won"));
+            SetPage(state, "GhostPage", CreateBattle("previous-account-battle", 12, "win"));
             state.CachedAccountId = "previous-account";
             coordinator.Tick(0f);
             Assert(
@@ -492,7 +493,7 @@ public sealed class HistoryPanelFilteringTests : IDisposable
         );
 
         var favorite = new HistoryFavoriteRecord(
-            (HistoryBattleRecord)CreateBattle("favorite-1", 9, "Won"),
+            (HistoryBattleRecord)CreateBattle("favorite-1", 9, "win"),
             DateTimeOffset.Parse("2026-06-19T00:00:00Z"),
             "keep this one"
         );
@@ -1603,6 +1604,52 @@ public sealed class HistoryPanelFilteringTests : IDisposable
         );
     }
 
+    [Fact]
+    public void TestRunRowFormatsTournamentModeAcrossLocales()
+    {
+        SynchronizationContext.SetSynchronizationContext(uiContext);
+        var ended = DateTimeOffset.Parse("2026-06-19T00:34:00Z");
+        try
+        {
+            L.Install(() => "en", () => BppChineseLocaleMode.Mainland);
+            var english = HistoryPanelRows.Run(
+                Run(ended: ended, gameMode: "Tournament"),
+                hero => hero ?? "",
+                ended
+            );
+            Assert(
+                english.Meta == "Tournament · D10 · 34 min",
+                $"Expected English Tournament meta; got {english.Meta}."
+            );
+
+            L.Install(() => "zh-CN", () => BppChineseLocaleMode.Mainland);
+            var simplified = HistoryPanelRows.Run(
+                Run(ended: ended, gameMode: "tournament"),
+                hero => hero ?? "",
+                ended
+            );
+            Assert(
+                simplified.Meta == "锦标赛 · 10天 · 34 分钟",
+                $"Expected Simplified Chinese Tournament meta; got {simplified.Meta}."
+            );
+
+            L.Install(() => "zh-TW", () => BppChineseLocaleMode.Taiwan);
+            var traditional = HistoryPanelRows.Run(
+                Run(ended: ended, gameMode: "Tournament"),
+                hero => hero ?? "",
+                ended
+            );
+            Assert(
+                traditional.Meta == "錦標賽 · 10天 · 34 分鐘",
+                $"Expected Traditional Chinese Tournament meta; got {traditional.Meta}."
+            );
+        }
+        finally
+        {
+            L.Install(() => string.Empty, () => BppChineseLocaleMode.Mainland);
+        }
+    }
+
     [Theory]
     [InlineData(10, 2, 20, HistoryRowBadge.Diamond)]
     [InlineData(10, 1, 21, HistoryRowBadge.Diamond)]
@@ -1632,12 +1679,13 @@ public sealed class HistoryPanelFilteringTests : IDisposable
         int victories = 1,
         int losses = 0,
         int? prestige = 0,
-        string status = "completed"
+        string status = "completed",
+        string gameMode = "Ranked"
     ) =>
         new(
             "run-1",
             "Vanessa",
-            "Ranked",
+            gameMode,
             DateTimeOffset.Parse("2026-06-19T00:00:00Z"),
             ended,
             ended ?? DateTimeOffset.Parse("2026-06-19T00:10:00Z"),

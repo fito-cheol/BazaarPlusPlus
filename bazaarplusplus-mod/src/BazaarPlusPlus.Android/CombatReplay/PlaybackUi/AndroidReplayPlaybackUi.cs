@@ -130,7 +130,7 @@ internal static class AndroidReplayPlaybackUi
                     FindObjectsSortMode.None
                 )
             )
-                bank?.UpdateUI();
+                bank?.RefreshFromRun(Data.Run);
         }
         catch (Exception exception)
         {
@@ -327,7 +327,7 @@ internal static class AndroidReplayPlaybackUi
         )
             return;
         var value = (uint)Math.Max(0, max);
-        healthBar.UpdateMaxHealth(value, value, false);
+        healthBar.UpdateMaxHealth(value, value, false, isFullHealthGain: false);
     }
 
     private static void RefreshBoardUi(

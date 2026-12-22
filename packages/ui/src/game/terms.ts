@@ -3,6 +3,19 @@ import type { CardDetailLabels } from './CardDetail';
 import type { EncounterCatalogKind } from './encounter-types';
 import type { CardGemKind, CardTier, Enchantment } from './types';
 
+export type SocketEffectCopy = {
+  title: string;
+  badge: string;
+  tooltip: string;
+};
+
+export type SocketEffectTerms = {
+  unknown: SocketEffectCopy;
+  notes: Record<'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G', SocketEffectCopy>;
+  heated: SocketEffectCopy;
+  chilled: SocketEffectCopy;
+};
+
 export type GameLocale = CatalogLocale;
 
 const chineseRanks = new Map([
@@ -10,9 +23,6 @@ const chineseRanks = new Map([
   ['silver', '白银'],
   ['gold', '黄金'],
   ['diamond', '钻石'],
-  ['master', '大师'],
-  ['masters', '大师'],
-  ['legend', '传说'],
   ['legendary', '传说']
 ]);
 
@@ -37,8 +47,10 @@ export type GameTerms = {
     multicast: string;
     ammo: string;
     rage: string;
+    tempo: string;
   };
   card: CardDetailLabels & { close: string };
+  socketEffects: SocketEffectTerms;
   day: string;
   pvp: string;
   win: string;
@@ -216,7 +228,8 @@ export const gameTerms: Record<GameLocale, GameTerms> = {
       lifesteal: 'Lifesteal',
       multicast: 'Multicast',
       ammo: 'Ammo',
-      rage: 'Rage'
+      rage: 'Rage',
+      tempo: 'Tempo'
     },
     card: {
       close: 'Close',
@@ -224,13 +237,73 @@ export const gameTerms: Record<GameLocale, GameTerms> = {
       allEnchantments: 'Show all enchantments',
       sizes: { Small: 'Small', Medium: 'Medium', Large: 'Large' },
       ammo: 'Ammo',
+      crit: 'Crit',
       cooldown: 'Cooldown',
       multicast: 'Multicast',
+      lifesteal: 'Lifesteal',
+      quests: 'Quests',
+      questOr: 'or',
+      questCondition: 'Condition',
+      questReward: 'Reward',
       seconds: 's',
       unavailable: 'Card details unavailable',
       missingLine: 'Effect text unavailable',
       unknownValueHint: 'Value depends on in-run state',
       tierOnly: '{tiers} only'
+    },
+    socketEffects: {
+      unknown: {
+        title: 'Socket effect',
+        badge: 'Socket effect',
+        tooltip: 'Socket effect'
+      },
+      notes: {
+        A: {
+          title: 'A Note (Weapon)',
+          badge: 'Socket effect · Weapon',
+          tooltip: 'The Weapon item here has its cooldown reduced by 10%'
+        },
+        B: {
+          title: 'B Note (Burn)',
+          badge: 'Socket effect · Burn',
+          tooltip: 'The Burn item here has its cooldown reduced by 10%'
+        },
+        C: {
+          title: 'C Note (Slow)',
+          badge: 'Socket effect · Slow',
+          tooltip: 'The Slow item here has its cooldown reduced by 10%'
+        },
+        D: {
+          title: 'D Note (Shield)',
+          badge: 'Socket effect · Shield',
+          tooltip: 'The Shield item here has its cooldown reduced by 10%'
+        },
+        E: {
+          title: 'E Note (Heal or Regen)',
+          badge: 'Socket effect · Heal / Regen',
+          tooltip: 'The Heal or Regen item here has its cooldown reduced by 10%'
+        },
+        F: {
+          title: 'F Note (Haste)',
+          badge: 'Socket effect · Haste',
+          tooltip: 'The Haste item here has its cooldown reduced by 10%'
+        },
+        G: {
+          title: 'G Note (Tempo)',
+          badge: 'Socket effect · Tempo',
+          tooltip: 'The Tempo item here has its cooldown reduced by 10%'
+        }
+      },
+      heated: {
+        title: 'Stove',
+        badge: 'Socket effect · Heated',
+        tooltip: 'The item here is Heated'
+      },
+      chilled: {
+        title: 'Cooler',
+        badge: 'Socket effect · Chilled',
+        tooltip: 'The item here is Chilled'
+      }
     },
     day: 'Day {n}',
     pvp: 'PvP',
@@ -411,7 +484,8 @@ export const gameTerms: Record<GameLocale, GameTerms> = {
       lifesteal: '吸血',
       multicast: '多重释放',
       ammo: '弹药',
-      rage: '怒火'
+      rage: '怒火',
+      tempo: '节奏'
     },
     card: {
       close: '关闭',
@@ -419,13 +493,73 @@ export const gameTerms: Record<GameLocale, GameTerms> = {
       allEnchantments: '显示全部附魔',
       sizes: { Small: '小型', Medium: '中型', Large: '大型' },
       ammo: '弹药',
+      crit: '暴击',
       cooldown: '冷却',
       multicast: '多重释放',
+      lifesteal: '吸血',
+      quests: '任务',
+      questOr: '或',
+      questCondition: '解锁条件',
+      questReward: '解锁效果',
       seconds: '秒',
       unavailable: '暂无此卡牌的效果详情',
       missingLine: '暂无中文效果文本',
       unknownValueHint: '数值随对局状态变化',
       tierOnly: '仅限 {tiers}'
+    },
+    socketEffects: {
+      unknown: {
+        title: '槽位效果',
+        badge: '槽位效果',
+        tooltip: '槽位效果'
+      },
+      notes: {
+        A: {
+          title: '音符 A（武器）',
+          badge: '槽位效果 · 武器',
+          tooltip: '此处的武器物品冷却时间缩短 10%'
+        },
+        B: {
+          title: '音符 B（灼烧）',
+          badge: '槽位效果 · 灼烧',
+          tooltip: '此处的灼烧物品冷却时间缩短 10%'
+        },
+        C: {
+          title: '音符 C（减速）',
+          badge: '槽位效果 · 减速',
+          tooltip: '此处的减速物品冷却时间缩短 10%'
+        },
+        D: {
+          title: '音符 D（护盾）',
+          badge: '槽位效果 · 护盾',
+          tooltip: '此处的护盾物品冷却时间缩短 10%'
+        },
+        E: {
+          title: '音符 E（治疗或生命再生）',
+          badge: '槽位效果 · 治疗 / 生命再生',
+          tooltip: '此处的治疗或生命再生物品冷却时间缩短 10%'
+        },
+        F: {
+          title: '音符 F（加速）',
+          badge: '槽位效果 · 加速',
+          tooltip: '此处的加速物品冷却时间缩短 10%'
+        },
+        G: {
+          title: '音符 G（节奏）',
+          badge: '槽位效果 · 节奏',
+          tooltip: '此处的节奏物品冷却时间缩短 10%'
+        }
+      },
+      heated: {
+        title: '火位',
+        badge: '槽位效果 · 高温',
+        tooltip: '此处的物品处于高温状态'
+      },
+      chilled: {
+        title: '冰位',
+        badge: '槽位效果 · 霜冻',
+        tooltip: '此处的物品处于霜冻状态'
+      }
     },
     day: '第 {n} 天',
     pvp: 'PvP',

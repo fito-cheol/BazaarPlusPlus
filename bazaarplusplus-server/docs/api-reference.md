@@ -13,7 +13,8 @@ The Worker exposes exactly these routes:
 | `GET` | `/health` | None |
 | `POST` | `/bundles` | None; per-client rate limited |
 | `GET` | `/bundles` | `BUNDLE_SYNC_TOKEN` |
-| `GET` | `/ghost-battles` | None; per-client rate limited |
+| `POST` | `/ghost-battles/session` | Official game access token in JSON body; per-client rate limited |
+| `GET` | `/ghost-battles` | Ghost session Bearer token; per-client rate limited |
 | `GET` | `/bazaardb/bundles` | `BAZAARDB_DELIVERY_TOKEN` |
 | `GET` | `/bot/players` | `BOT_STATS_TOKEN` |
 | `GET` | `/bot/bundles` | `BOT_STATS_TOKEN` |
@@ -23,7 +24,7 @@ The Worker exposes exactly these routes:
 | `GET` | `/openapi.json` | None |
 | `GET` | `/docs` | None |
 
-There is no Bundle download route. Discovery responses contain a seven-day R2 presigned `GET` URL, and clients download the complete Bundle directly from the R2 S3 endpoint.
+There is no Bundle download route. Discovery responses contain an R2 presigned `GET` URL (seven days for Bundle sync, BazaarDB, Bot, and pending reviews; 15 minutes for Ghost Battles), and clients download the complete Bundle directly from the R2 S3 endpoint.
 
 ## Common HTTP behavior
 
@@ -37,7 +38,7 @@ X-Request-Id: <CF-Ray or server UUID>
 
 Error responses preserve route-specific headers such as `Allow` and `Retry-After`.
 
-`POST /bundles` and `GET /ghost-battles` each call their own rate-limit binding first, before any other header, query, body, D1, R2, or signing work. Both count one client key: `CF-Connecting-IP` for IPv4, its `/64` prefix for IPv6 (a client can rotate addresses inside its prefix), and the fixed `unknown` key without the header. A denied request returns `429 rate_limited` with `Retry-After: 60`; a limiter failure returns `503 storage_unavailable`. The thresholds live in `wrangler.toml`.
+`POST /bundles` and `GET /ghost-battles` each call their own rate-limit binding first, before any other header, query, body, D1, R2, or signing work. Both count one client key: `CF-Connecting-IP` for IPv4, its `/64` prefix for IPv6 (a client can rotate addresses inside its prefix), and the fixed `unknown` key without the header. A denied request returns `429 rate_limited` with `Retry-After: 60`; a limiter failure returns `503 storage_unavailable`. The thresholds and namespace IDs live in `wrangler.toml`.
 
 A known path with an unsupported method returns `405` with the path's methods in `Allow`. An unknown path returns `404 not_found`. No route sends CORS headers or answers `OPTIONS`: every client is a native program, not a browser.
 
@@ -70,7 +71,7 @@ The machine-readable owner is [`contracts/mod-api-errors.json`](../contracts/mod
 | 400 | `invalid_bind_code` | `false` | Bind Code is malformed, unknown, or expired |
 | 400 | `invalid_password` | `false` | Password is shorter than 8 or longer than 128 characters |
 | 400 | `window_not_settled` | `false` | Bundle window ends after the settle point |
-| 401 | `unauthorized` | `false` | Missing or invalid service token or web session |
+| 401 | `unauthorized` | `false` | Missing or invalid service token, Ghost session token, or web session |
 | 401 | `invalid_credentials` | `false` | Email or password is wrong |
 | 401 | `game_token_rejected` | `false` | Official game API rejected the game access token |
 | 401 | `invalid_verification_code` | `false` | Verification code is invalid, expired, or exceeded max attempts |
@@ -80,7 +81,7 @@ The machine-readable owner is [`contracts/mod-api-errors.json`](../contracts/mod
 | 405 | `method_not_allowed` | `false` | Unsupported method on a known route |
 | 409 | `bundle_id_conflict` | `false` | Bundle identity has different bytes |
 | 409 | `run_already_bundled` | `false` | Run belongs to another Bundle |
-| 409 | `account_mismatch` | `false` | Official game account ID differs from the claimed game account ID |
+| 409 | `account_mismatch` | `false` | Claimed account differs from the verified one, or the signed-in account or its link changed |
 | 409 | `game_account_already_bound` | `false` | Game account is linked to another BPP Account, or this BPP Account is already linked |
 | 409 | `email_already_registered` | `false` | A BPP Account already uses this email |
 | 410 | `window_expired` | `false` | Bundle window is outside R2 retention |
@@ -112,89 +113,7 @@ The configured tokens must be distinct. A missing, malformed, empty, or unknown 
 
 ## Bundle V6 wire format
 
-Content type: `application/x-bpp-bundle-v6`.
-
-The 16-byte prefix uses unsigned big-endian integers:
-
-| Offset | Bytes | Value |
-|---:|---:|---|
-| 0 | 8 | ASCII `BPPBNDL6` |
-| 8 | 4 | Bundle version `6` |
-| 12 | 4 | UTF-8 manifest JSON byte length |
-
-The manifest is followed by one Run segment and an optional Screenshot segment. Segment offsets are relative to the first payload byte. The Run starts at offset `0`; a Screenshot starts at the Run length. Gaps, overlap, and trailing bytes are invalid.
-
-Manifest shape:
-
-```json
-{
-  "bundle_id": "01J00000000000000000000001",
-  "bundle_version": 6,
-  "created_at_ms": 1785628800000,
-  "run": {
-    "run_id": "run-id",
-    "player_account_id": "account-id",
-    "run_format_version": 6,
-    "projection": {
-      "run": {},
-      "battles": [
-        {
-          "battle_id": "battle-id",
-          "recorded_at_ms": 1785628799000,
-          "day": 10,
-          "hour": 18,
-          "encounter_id": null,
-          "combat_kind": "pvp",
-          "result": "win",
-          "winner_combatant_id": "combatant-a",
-          "loser_combatant_id": "combatant-b",
-          "is_final_battle": true,
-          "player": {
-            "account_id": "account-id",
-            "display_name": "Player",
-            "hero_id": null,
-            "hero_name": "Vanessa",
-            "rank": "Gold",
-            "rating": 1234,
-            "level": 10,
-            "prestige": 2,
-            "victories": 9
-          },
-          "opponent": {
-            "account_id": "opponent-id",
-            "display_name": "Opponent",
-            "hero_id": null,
-            "hero_name": "Pygmalien",
-            "rank": "Gold",
-            "rating": 1200,
-            "level": 10,
-            "prestige": 3,
-            "victories": 8
-          }
-        }
-      ]
-    },
-    "payload": {
-      "offset": 0,
-      "length": 123456,
-      "sha256": "64-lowercase-hex-characters",
-      "content_type": "application/x-bpp-run-v6"
-    }
-  },
-  "screenshot": {
-    "offset": 123456,
-    "length": 456789,
-    "sha256": "64-lowercase-hex-characters",
-    "content_type": "image/jpeg",
-    "width": 1600,
-    "height": 900,
-    "quality": 80,
-    "captured_at_ms": 1785628800000
-  }
-}
-```
-
-The `screenshot` key is absent for a Run-only Bundle. Every optional combatant scalar is present as either its value or `null`. Each Battle's `winner_combatant_id` and `loser_combatant_id` are required identities, never `null`. `bundle_id` is a canonical uppercase ULID, and other identities use 1–128 characters from letters, digits, `.`, `_`, `:`, and `-`, beginning with a letter or digit. Unknown manifest fields are ignored. Every time is a Unix millisecond integer, in the manifest and in the [Run segment](../../bazaarplusplus-mod/docs/contracts/run-payload-v6.md).
+Content type: `application/x-bpp-bundle-v6`. The prefix, segment layout, digests, and manifest rules are in [`contracts/v6/bundle-v6.md`](../contracts/v6/bundle-v6.md); the manifest fields and bounds are in [`manifest.schema.json`](../contracts/v6/manifest.schema.json), with golden vectors under [`contracts/v6/fixtures`](../contracts/v6/fixtures). This Worker rejects every other Bundle version.
 
 Limits:
 
@@ -206,8 +125,6 @@ Limits:
 | Screenshot | 1–1,048,576 bytes |
 | Run projection | 524,288 UTF-8 bytes |
 | Battle projections | 30, with unique IDs inside the Bundle |
-
-The machine-readable contract is in [`../contracts/v6/manifest.schema.json`](../contracts/v6/manifest.schema.json), with prefix details and golden vectors under [`../contracts/v6`](../contracts/v6). This Worker rejects every other Bundle version.
 
 ## `GET /health`
 
@@ -309,17 +226,48 @@ Items sort by `available_at_ms ASC, bundle_id ASC`. `next_after` is `null` on th
 
 Route errors: `400 invalid_query`, `400 window_not_settled`, `401 unauthorized`, `403 insufficient_scope`, `410 window_expired`, `500 internal_error` (invalid service token configuration), and `503 storage_unavailable`.
 
+## `POST /ghost-battles/session`
+
+Exchanges an official game access token for a stateless Ghost discovery session token:
+
+```http
+POST /ghost-battles/session
+Content-Type: application/json
+```
+
+Rate limited per client via `ACCOUNT_RATE_LIMITER` before body parsing or upstream verification. Accepts the same official game account claim shape as `POST /account/bind` without `bind_code` (`{ game_token, game_account_id, auth_provider?, platform?, flavor? }`), supporting both legacy (`enter.playthebazaar.com`) and Bazaar.Sdk (`api.playthebazaar.com`) game tokens.
+
+Response `200`:
+
+```json
+{
+  "session_token": "bppg1.<payload>.<signature>",
+  "account_id": "account-local",
+  "expires_at_ms": 1785671900000
+}
+```
+
+The session token is signed with HMAC-SHA256 using `ACCOUNT_CODE_SECRET` (domain-separated from Bind Codes and email codes), requires no D1 storage, and stays valid for 12 hours. The official game token is discarded immediately without storage or logging.
+
+Route errors: `400 invalid_body`, `401 game_token_rejected`, `409 account_mismatch`, `429 rate_limited`, `500 internal_error`, `502 game_api_unavailable`, and `503 storage_unavailable`.
+
 ## `GET /ghost-battles`
 
-Public directional Ghost projection discovery:
+Directional Ghost projection discovery:
 
 ```http
 GET /ghost-battles?player_account_id=account-id&limit=200
+Authorization: Bearer bppg1.<payload>.<signature>
 ```
 
-The route is [rate limited per client](#common-http-behavior) before business query parsing or D1 access; a denied request performs no D1 query or signing.
+The route calls `GHOST_BATTLE_RATE_LIMITER` first, before auth, query parsing, or D1 access; a denied request performs no D1 query or signing. Authentication is controlled by `GHOST_AUTH_MODE`:
 
-`player_account_id` is required. `limit` defaults to 200 and accepts 1–200. Both may appear only once; unknown parameters are invalid. The server lookback is exactly five days.
+- When `Authorization` is present, the Bearer token must be a valid, unexpired `bppg1.` session token from `POST /ghost-battles/session`; any malformed, expired, or invalid header returns `401 unauthorized` regardless of `GHOST_AUTH_MODE`. `player_account_id` is optional when authenticated and defaults to the token's verified account; if provided and different, the route returns `409 account_mismatch`.
+- Production runs `GHOST_AUTH_MODE = "required"`: a request without `Authorization` returns `401 unauthorized` before query parsing or D1 access.
+- `GHOST_AUTH_MODE = "optional"` is a fallback switch for unauthenticated Mod clients. A request without `Authorization` must then pass the stricter `GHOST_UNAUTH_RATE_LIMITER` and must supply `player_account_id`.
+- An unset `GHOST_AUTH_MODE` counts as `optional`; any unrecognized value fails closed with `500 internal_error`.
+
+`limit` defaults to 200 and accepts 1–200. Parameters may appear only once; unknown parameters are invalid. The server lookback is exactly five days, and presigned R2 download URLs expire after 15 minutes (`900` seconds).
 
 Response `200`:
 
@@ -349,18 +297,18 @@ Response `200`:
         "prestige": 5,
         "victories": 6
       },
-      "download_url": "https://bazaarplusplus-bundle-v6.<ACCOUNT_ID>.r2.cloudflarestorage.com/bundles/...bundle?X-Amz-Expires=604800&...",
-      "download_expires_at_ms": 1786233800000
+      "download_url": "https://bazaarplusplus-bundle-v6.<ACCOUNT_ID>.r2.cloudflarestorage.com/bundles/...bundle?X-Amz-Expires=900&...",
+      "download_expires_at_ms": 1785629600000
     }
   ]
 }
 ```
 
-Rows sort by `recorded_at_ms DESC, battle_id DESC`. The response is reconstructed from eighteen ordinary summary columns. `player` is the uploader/challenger and `opponent` is the queried local player; both remain nested objects. `day`, `hour`, and both account IDs are required by Mod import. `winner_combatant_id` is never `null` and remains available for result filtering, and the Mod stores `player.rank` / `player.rating` on imported Ghost battles. `opponent.level`, `opponent.prestige`, and `opponent.victories` are the local player's progress as the challenger fought it, which with `opponent.hero_name` and `day` tells the Mod which of its own Runs the Ghost Battle fought; rows stored before these columns existed return them as JSON null. Nullable fields are emitted as JSON null.
+Rows sort by `recorded_at_ms DESC, battle_id DESC`. The response is reconstructed from the ordinary summary columns of `ghost_battle_summaries` ([ADR 0003](adr/0003-ghost-summary-columns.md)). `player` is the uploader/challenger and `opponent` is the queried local player; both remain nested objects. `day`, `hour`, and both account IDs are required by Mod import. `winner_combatant_id` is never `null` and remains available for result filtering, and the Mod stores `player.rank` / `player.rating` on imported Ghost battles. `opponent.level`, `opponent.prestige`, and `opponent.victories` are the local player's progress as the challenger fought it, which with `opponent.hero_name` and `day` tells the Mod which of its own Runs the Ghost Battle fought; rows stored before these columns existed return them as JSON null. Nullable fields are emitted as JSON null.
 
 At ingest, a projection is inserted only when its opponent is the uploader or the opponent already exists in `bundle_uploaders`. The uploader is added only as the final write of a successful Bundle D1 batch. Filtered history is never backfilled. Cross-Bundle duplicate `(uploader_account_id, battle_id)` rows keep the first projection.
 
-Route errors: `400 invalid_query`, `429 rate_limited`, and `503 storage_unavailable`. An unknown account returns `200 {"battles":[]}`.
+Route errors: `400 invalid_query`, `401 unauthorized`, `409 account_mismatch`, `429 rate_limited`, `500 internal_error`, and `503 storage_unavailable`. An unknown account returns `200 {"battles":[]}`.
 
 The discovery summary omits both sides’ `hero_id`; `player.level`, `player.prestige`, and `player.victories`; `opponent.display_name`, `opponent.rank`, and `opponent.rating`; and `encounter_id`, `combat_kind`, and `loser_combatant_id`. The upload manifest contract and complete R2 Bundle/Run remain unchanged. Download capabilities are signed at query time using the parent Bundle object key.
 
@@ -412,7 +360,7 @@ All discovery routes use the same signer contract:
 - operation: S3 `GetObject` only;
 - endpoint: `https://bazaarplusplus-bundle-v6.<ACCOUNT_ID>.r2.cloudflarestorage.com`;
 - region: `auto`;
-- lifetime: 604,800 seconds;
+- lifetime: 604,800 seconds (seven days) for Bundle sync, BazaarDB, Bot, and pending review feeds; 900 seconds (15 minutes) for Ghost Battle discovery;
 - key: a validated `bundles/<yyyy-mm-dd>/<bundle_id>.bundle` value read from D1.
 
 One response signs each distinct object key once.
@@ -421,9 +369,7 @@ The URL is a bearer capability. The Worker never logs the complete URL and does 
 
 ## Retention and maintenance
 
-Bundle object deletion is provided only by the separately provisioned 8-day bucket lifecycle rule, which covers the `bundles/` prefix only. The scheduled handler runs every 15 minutes and deletes D1 Bundles whose `stored_at_ms` is strictly earlier than its scheduled time minus 15 days. Each delete commits at most 100 Bundles, with at most ten batches per invocation; backlog continues on later invocations. A Bundle at the exact 15-day boundary remains until a later run. Deletion cascades to Ghost projections. `bundle_uploaders` remains deployment-lifetime state and is never pruned by this handler. The same handler deletes expired web sessions and Bind Codes, and email codes expired for 24 hours; it never prunes BPP Accounts. The handler does not access R2.
-
-Client timestamps do not extend D1 retention. Bundle identity deduplication ends when its metadata is pruned. The five-day Ghost and eight-day Bundle collection windows, including `GET /bazaardb/bundles`, remain unchanged. The 15-day cutoff is eligibility for asynchronous pruning, not a guarantee of deletion at an exact instant.
+R2 keeps Bundle objects for 8 days through a lifecycle rule on `bundles/`. D1 keeps Bundle metadata for 15 days from `stored_at_ms`, and with it Ghost projections and Bundle identity deduplication; client timestamps extend neither window. The pruning schedule, batch budget, and boundary rules are in [ADR 0002](adr/0002-d1-retention.md) and [runbook § 7](deployment-runbook.md#7-d1-retention).
 
 A matching retry of `POST /bundles` validates and commits an R2-only object left by a prior D1 failure.
 
@@ -435,11 +381,11 @@ The body is `{ "reviews": [...] }` with 1–200 items. Each item has exactly `ru
 
 One D1 batch upserts every item by `run_id`, so pushing a Run again (a new `rev`) replaces its row; the response is `{ "ok": true, "upserted": <count> }`. `stored_at_ms` is the storage time of the reviewed Bundle: the scheduled handler deletes reviews after 15 days unless an active Share ID extends their lifetime. The dedicated `REVIEWS_DB` binding points to `bazaarplusplus-run-reviews-db`. The website verifies Record ownership in the primary database before reading a review and caps decompressed JSON at 1 MiB.
 
-Owner and shared reads serve the same gameplay fields of the review JSON: `v`, `rev`, `s` (score or `null`), `title`, `badges`, `n` (scorable choices), `t1` and `t2` (required counts of choices that match the top one or two options), `hl` (highlighted choice indexes) and `c` (hourly choices). Each choice has `d`, `h`, `k`, `ok`, `p`, `r` and `o`, a list of `[id, label, value, rank]` offers where rank is 1, 2 or `null`. A choice can also have `tag`, `rk`, `pw`, `wr` (the chance to reach 10 wins entering the hour, integer percent 0–100) and `dw` (the change of that chance during the hour, integer percentage points −100 to 100). The Worker drops every other field. A stored review outside this shape returns `500 internal_error`.
+Owner and shared reads serve the same gameplay fields of the review JSON: `v`, `rev`, `s` (score or `null`), `title`, `badges`, `n` (scorable choices), `t1` and `t2` (required counts of choices that match the top one or two options), `hl` (highlighted choice indexes) and `c` (hourly choices). Each choice has `d`, `h`, `k`, `ok`, `p`, `r` and `o`, a list of `[templateId, band, winRate, rank]` offers where rank is 1, 2 or `null`. A choice can also have `tag`, `rk`, `pw`, `wr` (the chance to reach 10 wins entering the hour, integer percent 0–100) and `dw` (the change of that chance during the hour, integer percentage points −100 to 100). The Worker drops every other field. A stored review outside this shape returns `500 internal_error`.
 
-`GET /internal/reviews/pending?rev=<rev>` lists the Runs that still need a review of `rev`: finished Bundles (`ended_at_ms` set) uploaded by a game account linked to a BPP Account, stored at or after `since_ms`, with no `REVIEWS_DB` row for that `run_id` and `rev`. A Run reviewed at an older `rev` is listed again. `since_ms` defaults to, and is raised to, server time minus 8 days (the R2 retention window). `limit` is 1–100 (default 50). Results are sorted by `stored_at_ms DESC, run_id DESC`. Each item has `bundle_id`, `run_id`, `stored_at_ms`, `hero` (string or `null`), `download_url` (a seven-day presigned R2 `GET` URL) and `download_url_expires_at_ms`. Unknown or repeated parameters return `400 invalid_query`.
+`GET /internal/reviews/pending?rev=<rev>` lists the Runs that still need a review of `rev`: finished Bundles (`ended_at_ms` set) uploaded by a game account that a BPP Account links (including a preserved legacy identity), stored at or after `since_ms`, with no `REVIEWS_DB` row for that `run_id` and `rev`. A Run reviewed at an older `rev` is listed again. `since_ms` defaults to, and is raised to, server time minus 8 days (the R2 retention window). `limit` is 1–100 (default 50). Results are sorted by `stored_at_ms DESC, run_id DESC`. Each item has `bundle_id`, `run_id`, `stored_at_ms`, `hero` (string or `null`), `download_url` (a seven-day presigned R2 `GET` URL) and `download_url_expires_at_ms`. Unknown or repeated parameters return `400 invalid_query`.
 
-One request scans at most 2,000 candidate Bundles, so a page can hold fewer than `limit` items, or none, while `has_more` is `true`. When `has_more` is `true`, `next_cursor` is `{ "after_stored_at_ms", "after_run_id" }` for the last scanned candidate; pass both fields back to continue. Give both cursor fields or neither (`400 invalid_query`). The cursor follows the last scanned candidate, so a caller that skips a Run it could not review continues past it. When `has_more` is `false`, `next_cursor` is `null`. A D1 or signing failure returns retryable `503 storage_unavailable`. The response uses `Cache-Control: no-store`.
+One request scans at most 2,000 candidate Bundles and 6,000 raw rows, so a page can hold fewer than `limit` items, or none, while `has_more` is `true`. When `has_more` is `true`, `next_cursor` is `{ "after_stored_at_ms", "after_run_id" }` for the last scanned candidate; pass both fields back to continue. Give both cursor fields or neither (`400 invalid_query`). The cursor follows the last scanned candidate, so a caller that skips a Run it could not review continues past it. When `has_more` is `false`, `next_cursor` is `null`. A D1 or signing failure returns retryable `503 storage_unavailable`. The response uses `Cache-Control: no-store`.
 
 An owner can share a review from the website. `POST /api/runs/<run_id>/review/share` takes an empty body, a same-origin `Origin` header and the owner's session cookie. It checks the same completed, eight-day Record window as the private review. Success returns `200 {"shareId":"aB3k9mP2xQ","expiresAtMs":1799467200000}` with `Cache-Control: no-store`. Repeated requests return the same ID and deadline. After expiry, an eligible owner can mint a new ID. Missing sessions return 401. Ineligible Runs and missing reviews return 404.
 
@@ -457,9 +403,9 @@ Stored time is only a candidate filter. A yesterday report still requests upload
 
 ## BPP Account routes
 
-A BPP Account is created on bazaarplusplus.com with an email and a password, then linked to one game account from the mod with a Bind Code ([ADR 0007](adr/0007-site-first-accounts.md)). The mod route is rate limited per client via `ACCOUNT_RATE_LIMITER` (`namespace_id = 1004`). Game access tokens are sent in JSON request bodies, verified against the hardcoded read-only official endpoint `https://enter.playthebazaar.com/api/Accounts/me/summary` (10s timeout), and discarded immediately without storage or logging. A wrong official `id` returns `409 account_mismatch`.
+A BPP Account is created on bazaarplusplus.com with an email and a password, then linked to a game account from the mod with a Bind Code ([ADR 0007](adr/0007-site-first-accounts.md)). The mod route is rate limited per client via `ACCOUNT_RATE_LIMITER`. Game access tokens are sent in JSON request bodies, verified against hardcoded read-only official endpoints (10s timeout) — `https://enter.playthebazaar.com/api/Accounts/me/summary` for `auth_provider: "legacy"` (default, requiring `platform` and `flavor`) or `https://api.playthebazaar.com/account` for `auth_provider: "sdk"` (Bazaar.Sdk `int64` account IDs, no platform/flavor headers required) — and discarded immediately without storage or logging. A wrong official `id` returns `409 account_mismatch`.
 
-- `POST /account/bind`: body `{ bind_code, game_token, game_account_id, platform, flavor }`. The Worker strips spaces and `-` from `bind_code` and uppercases it; a code that is then not 8 characters of `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` returns `400 invalid_bind_code` before the official API is called. An unknown or expired code also returns `invalid_bind_code`. A game account already linked to another BPP Account returns `409 game_account_already_bound` and leaves the code usable. Otherwise one D1 batch links the game account and deletes the code; the response is `{ user_name, email_masked }`. The mod keeps no link state; the website shows it.
+- `POST /account/bind`: body `{ bind_code, game_token, game_account_id, auth_provider?, platform?, flavor? }`. The Worker strips spaces and `-` from `bind_code` and uppercases it; a code that is then not 8 characters of `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` returns `400 invalid_bind_code` before the official API is called. An unknown or expired code also returns `invalid_bind_code`. A game account already linked to another BPP Account (as primary or preserved legacy UUID) returns `409 game_account_already_bound` and leaves the code usable. An existing BPP Account linked to a legacy UUID may upgrade to a verified Bazaar.Sdk `int64` `game_account_id` while retaining its legacy UUID in `bpp_account_game_identities`; otherwise one D1 batch links the game account and deletes the code. The response is `{ user_name, email_masked }`. The mod keeps no link state; the website shows it.
 
 Browser-facing website routes are not exposed on `mod-api-v6.bazaarplusplus.com`; they are served only through the Worker's `WebApi` named entrypoint, which `bazaarplusplus-site` binds under its same-origin `/api/*`. `handleWebApiRequest` in `src/modules/web-account-api.ts` owns their shapes. Every `POST` needs a same-origin `Origin` (else `403 forbidden_origin`). The session is the `__Host-bpp_session` cookie (`HttpOnly; Secure; SameSite=Lax; Path=/`, 30 days); D1 stores only its hash. Passwords are 8–128 characters and stored as PBKDF2-HMAC-SHA256 with 100,000 iterations and a 16-byte salt. Email codes are 6 digits, valid 10 minutes for 5 attempts, at most 5 sends per email per hour.
 
@@ -469,18 +415,18 @@ The three routes that take `turnstile_token` check it with Cloudflare Turnstile 
 |---|---|
 | `POST /api/register/start` `{email, turnstile_token}` | Always `200 {ok:true}`; emails a code only when no account uses the email |
 | `POST /api/register/confirm` `{email, code, password}` | Creates the account and signs in: `200 {email}` |
-| `POST /api/login` `{email, password, turnstile_token}` | `200 {email}`, or `401 invalid_credentials` for a wrong password or an unknown email. Also limited per normalized email by `LOGIN_EMAIL_RATE_LIMITER` (`namespace_id = 1005`) |
+| `POST /api/login` `{email, password, turnstile_token}` | `200 {email}`, or `401 invalid_credentials` for a wrong password or an unknown email. Also limited per normalized email by `LOGIN_EMAIL_RATE_LIMITER` |
 | `POST /api/password/reset/start` `{email, turnstile_token}` | Always `200 {ok:true}`; emails a code only when the account exists |
 | `POST /api/password/reset/confirm` `{email, code, password}` | Sets the password, ends every session of the account, signs this browser in: `200 {email}` |
-| `POST /api/logout` | Ends this session: `200 {ok:true}` |
-| `GET /api/me` | `{email, game}`; `game` is `null` or `{user_name, linked_at_ms}` |
-| `GET /api/runs` | `{runs}`: the linked game account's records, newest upload first, at most 1000. A record is a Bundle whose `run.player_account_id` is the linked game account, stored within the 8-day R2 window, with a terminal `ended_at_ms` |
+| `POST /api/logout` | Ends this session: `200 {ok:true}` (optional `expected_email` returns `409 account_mismatch` if another active account is signed in) |
+| `GET /api/me` | `{email, game}`; `game` is `null` or `{user_name, linked_at_ms, can_upgrade_sdk}` (`can_upgrade_sdk` is `true` while linked to a legacy UUID eligible to upgrade to a Bazaar.Sdk `int64` ID) |
+| `GET /api/runs` | `{runs}`: the linked game account's records (including any preserved legacy UUID identity), newest upload first, at most 1000. A record is a Bundle whose `run.player_account_id` belongs to the linked account, stored within the 8-day R2 window, with a terminal `ended_at_ms` |
 | `GET /api/reviews/achievements` | Credits each eligible reviewed Record in the linked account’s eight-day window once, then returns the web account’s permanent totals from `account_review_achievements`. Credit survives Record expiry and later review revisions. Returns `{totalReviewed, titles, badges}` with counts keyed by title or badge. An unlinked account or an empty review history returns `{"totalReviewed":0,"titles":{},"badges":{}}`. Requires a session (401), uses `Cache-Control: no-store`, and returns retryable `503 storage_unavailable` on a storage failure |
 | `GET /api/runs/<run_id>` | `{run}`, or `404 not_found` unless it is one of those records |
 | `GET /api/runs/<run_id>/payload` | The record's Run segment, read by byte range from its Bundle (`404 not_found` once the object is gone), `Content-Type: application/x-bpp-run-v6`, `Cache-Control: private, no-store`, so the bytes never outlive the session in a shared browser |
 | `GET /api/runs/<run_id>/review` | The record's encounter-choice review: the gameplay fields plus `runId`, `hero` and `storedAtMs`. `404 not_found` unless the Run is one of those records and has a review. A successful owner read also attempts to credit this Run’s achievements |
 | `POST /api/runs/<run_id>/review/share` | Owner mints or reuses a 30-day Share ID, returning `{shareId, expiresAtMs}` |
 | `GET /api/reviews/shared/<share_id>` | Public read of the shared gameplay review and Run summary |
-| `POST /api/bind-code` | `{code, expires_at_ms}`: a new 8-character Bind Code, valid 10 minutes, replacing the previous one; `409 game_account_already_bound` once linked |
-| `POST /api/unlink` | Deletes the game link and any Bind Code: `200 {ok:true}`. The Bundles stay until they expire, as for any player |
-| `POST /api/account/delete` `{password}` | Deletes the BPP Account, its sessions, Bind Codes, and email challenges in primary D1, and clears the cookie. Previously credited rows in `REVIEWS_DB` (`account_review_achievements`, `account_review_achievement_runs`) and active `review_shares` are left in place; active shares expire on their 30-day schedule |
+| `POST /api/bind-code` | `{code, expires_at_ms}`: a new 8-character Bind Code, valid 10 minutes, replacing the previous one; allowed when unlinked or linked to a legacy UUID awaiting Bazaar.Sdk `int64` upgrade, otherwise `409 game_account_already_bound`. Optional `expected_email` and `expected_linked_at_ms` guard against cross-tab session or link changes (`409 account_mismatch`) |
+| `POST /api/unlink` | Deletes the game link, any preserved legacy game identities, and any Bind Code: `200 {ok:true}`. Optional `expected_email` and `expected_linked_at_ms` guard against cross-tab session or link changes (`409 account_mismatch`). The Bundles stay until they expire, as for any player |
+| `POST /api/account/delete` `{password}` | Deletes the BPP Account, its sessions, Bind Codes, preserved game identities, and email challenges in primary D1, and clears the cookie (optional `expected_email` returns `409 account_mismatch` on cross-tab session change). Previously credited rows in `REVIEWS_DB` (`account_review_achievements`, `account_review_achievement_runs`) and active `review_shares` are left in place; active shares expire on their 30-day schedule |

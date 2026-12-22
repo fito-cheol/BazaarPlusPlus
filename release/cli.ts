@@ -46,6 +46,7 @@ import {
 import type { BuildPlatform } from './release-platforms.ts';
 import type { ObjectStore } from './r2-store.ts';
 import type { PayloadBuildRecord } from './payload.ts';
+import { purgeCdnUrls } from './cf-purge.ts';
 
 export type ReleaseCommand =
   | 'sync'
@@ -121,9 +122,9 @@ const usage = `Product release commands (run from any directory):
                                                     signer; Android never moves latest.json
 
 Use windows on the Windows build host. Prepare/build accept -- -p:ManagedPath=<path>;
-android accepts -- -p:InteropPath=<dir> -p:LemonLoaderPath=<dir> instead, and its
-build needs the Android App's JDK and SDK build-tools, openssl, and the Android
-release keystore in BPP_SIGNING_SECRETS_DIR.
+android accepts only -- -p:LemonLoaderPath=<dir> (each Game Adaptation builds
+against its locked Interop Snapshot), and its build needs the Android App's JDK and
+SDK build-tools, openssl, and the Android release keystore in BPP_SIGNING_SECRETS_DIR.
 --build accepts a 12-character short commit SHA or full Git commit SHA; when omitted,
 mirror, verify-mirror and promote resolve each platform's latest uploaded candidate.
 mirror pushes over rsync with the SSH key in MAINLAND_MIRROR_SSH_KEY and refuses
@@ -287,6 +288,19 @@ export async function main(
   } = parseReleaseArgs(args);
   const android = platform === 'android';
   const rootDir = path.join(workspaceRoot, 'bazaarplusplus-installer');
+  const releasePurge =
+    createStore === r2StoreFromEnvironment
+      ? async (urls: string[]) => {
+          await purgeCdnUrls(urls, {
+            fetchImpl: (url, init) =>
+              fetchImpl(url, {
+                ...(init ?? {}),
+                headers: (init?.headers ?? {}) as Record<string, string>
+              }),
+            log
+          });
+        }
+      : undefined;
   if (command === 'help') {
     log(usage);
     return;
@@ -445,7 +459,8 @@ export async function main(
       store,
       withoutMainlandMirror,
       log,
-      now
+      now,
+      purge: releasePurge
     });
     log(
       result.advanced
@@ -464,7 +479,8 @@ export async function main(
       store,
       withoutMainlandMirror,
       log,
-      now
+      now,
+      purge: releasePurge
     });
     log(`Published Product Release ${version}`);
   }

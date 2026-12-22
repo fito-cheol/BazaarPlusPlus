@@ -13,6 +13,7 @@ using BazaarPlusPlus.Game.Input;
 using BazaarPlusPlus.Game.ItemEnchantPreview;
 using BazaarPlusPlus.Game.LegendaryPosition;
 using BazaarPlusPlus.Game.NameOverride;
+using BazaarPlusPlus.Game.RunSkillImpact;
 using BazaarPlusPlus.Game.Screenshots;
 using BazaarPlusPlus.Game.Settings;
 using BazaarPlusPlus.Game.Supporters;
@@ -221,13 +222,33 @@ public class SettingsDockRegistryTests
     {
         var refreshCount = 0;
         var definition = NameOverrideSettingsDockEntry
-            .Create(() => refreshCount++)
+            .Create(_ => refreshCount++)
             .Build(new BppSettings(new BepInExSettingsStore(UnsavedConfigFile())));
 
         definition.WriteToggle!(true);
         definition.WriteToggle(false);
 
         Assert.Equal(2, refreshCount);
+    }
+
+    [Fact]
+    public void RunSkillImpactDockEntry_localizes_in_Taiwan_and_notifies_after_config_changes()
+    {
+        L.Install(() => "zh-TW", () => BppChineseLocaleMode.Taiwan);
+        var config = new BppSettings(new BepInExSettingsStore(UnsavedConfigFile()));
+        var changes = new List<bool>();
+        var definition = RunSkillImpactSettingsDockEntry
+            .Create(enabled =>
+            {
+                Assert.Equal(enabled, config.EnableRunSkillImpactConfig.Value);
+                changes.Add(enabled);
+            })
+            .Build(config);
+
+        Assert.Equal("技能本局收益", definition.ResolveLabel("zh-TW"));
+        definition.WriteToggle!(false);
+        definition.WriteToggle(true);
+        Assert.Equal(new[] { false, true }, changes);
     }
 
     [Fact]
@@ -367,8 +388,9 @@ public class SettingsDockRegistryTests
             registry.Register(ItemEnchantPreviewSettingsDockEntry.Create());
             registry.Register(UpgradePreviewActivationSettingsDockEntry.Create());
             registry.Register(DetailedPreviewSettingsDockEntry.Create());
+            registry.Register(RunSkillImpactSettingsDockEntry.Create());
             registry.Register(LegendaryPositionSettingsDockEntry.Create(() => { }));
-            registry.Register(NameOverrideSettingsDockEntry.Create(() => { }));
+            registry.Register(NameOverrideSettingsDockEntry.Create());
 
             BppSettingsDockCatalog.Install(config, registry);
             var presented = BppSettingsDockCatalog.Definitions.ToArray();
@@ -393,6 +415,7 @@ public class SettingsDockRegistryTests
                     "VoiceSubtitlesEnglishFontScale",
                     "VoiceSubtitlesChineseFontScale",
                     "GameHistory",
+                    "RunSkillImpact",
                 },
                 presented.Select(entry => entry.Key)
             );
@@ -425,7 +448,8 @@ public class SettingsDockRegistryTests
                 presented.Skip(8).Take(8),
                 entry => Assert.Equal(BppSettingsControlKind.Choice, entry.ControlKind)
             );
-            Assert.Equal(BppSettingsControlKind.Action, presented[^1].ControlKind);
+            Assert.Equal(BppSettingsControlKind.Action, presented[^2].ControlKind);
+            Assert.Equal(BppSettingsControlKind.Toggle, presented[^1].ControlKind);
         }
         finally
         {
@@ -916,6 +940,14 @@ public class SettingsDockRegistryTests
         "false>true>false"
     )]
     [InlineData(
+        "RunSkillImpact",
+        BppSettingsDockOrder.RunSkillImpact,
+        "Run Skill Impact",
+        "技能本局收益",
+        "ON>OFF>ON",
+        "true>false>true"
+    )]
+    [InlineData(
         "DetailedPreview",
         BppSettingsDockOrder.DetailedPreview,
         "Detailed Preview",
@@ -1071,10 +1103,11 @@ public class SettingsDockRegistryTests
         key switch
         {
             "CombatStatusBar" => CombatStatusBarSettingsDockEntry.Create(),
-            "NameOverride" => NameOverrideSettingsDockEntry.Create(() => { }),
+            "NameOverride" => NameOverrideSettingsDockEntry.Create(),
             "LegendaryPositionDisplay" => LegendaryPositionSettingsDockEntry.Create(() => { }),
             "EnchantPreview" => ItemEnchantPreviewSettingsDockEntry.Create(),
             "UpgradePreviewActivation" => UpgradePreviewActivationSettingsDockEntry.Create(),
+            "RunSkillImpact" => RunSkillImpactSettingsDockEntry.Create(),
             "DetailedPreview" => DetailedPreviewSettingsDockEntry.Create(),
             "BilingualItemNames" => BilingualItemNamesSettingsDockEntry.Create(),
             "ChineseLocaleMode" => ChineseLocaleModeSettingsDockEntry.Create(() => { }),

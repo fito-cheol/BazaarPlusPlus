@@ -29,6 +29,7 @@ using BazaarPlusPlus.Game.PostCombatImpact;
 using BazaarPlusPlus.Game.PvpBattles.Persistence;
 using BazaarPlusPlus.Game.RunLifecycle;
 using BazaarPlusPlus.Game.RunLogging;
+using BazaarPlusPlus.Game.RunSkillImpact;
 using BazaarPlusPlus.Game.SampleExport;
 using BazaarPlusPlus.Game.Screenshots;
 using BazaarPlusPlus.Game.Settings;
@@ -72,6 +73,7 @@ internal sealed class DesktopComposition : IDisposable
     private readonly CombatReplayModule _combatReplayModule;
     private readonly CombatStatusBarModule _combatStatusBarModule;
     private readonly PostCombatImpactModule _postCombatImpactModule;
+    private readonly RunSkillImpactModule _runSkillImpactModule;
     private readonly RunLoggingModule _runLoggingModule;
     private readonly BundleSealCoordinator _bundleSealCoordinator;
     private readonly EncounterPreviewPlanPublisher _encounterPreviewPlans;
@@ -138,6 +140,14 @@ internal sealed class DesktopComposition : IDisposable
         _voiceSubtitlesModule = new VoiceSubtitlesModule(_services.Paths.RequireDataRoot());
         _voiceSubtitlesInteropModule = new VoiceSubtitlesInteropModule();
         var dataRoot = _services.Paths.RequireDataRoot();
+        var skillTemplates = new DesktopRunSkillTemplateProvider();
+        _runSkillImpactModule = new RunSkillImpactModule(
+            eventBus,
+            _services.Config,
+            _services.RunContext,
+            skillTemplates,
+            PathConstants.RunSkillImpact(dataRoot)
+        );
         _supporterCatalogModule = new SupporterCatalogModule(
             () => _services.Config.UseFixedSupporterListConfig.Value,
             observer => SupporterCatalogFactory.Create(dataRoot, observer),
@@ -167,7 +177,13 @@ internal sealed class DesktopComposition : IDisposable
         _patchFeatures = new BppPatchFeatures(
             new EncounterPreviewModule(_services.Config, _encounterPreviewPlans.Reads),
             _endOfRunCaptureWorkflow,
-            _postCombatImpactModule
+            _postCombatImpactModule,
+            new DesktopRunSkillImpactFeed(
+                _runSkillImpactModule,
+                skillTemplates,
+                _services.Config,
+                _services.RunContext
+            )
         );
         var battleCatalog = PvpBattleCatalog;
         var gameDataCache = GameBuildProbe.GameDataCacheDirectory();
@@ -204,6 +220,7 @@ internal sealed class DesktopComposition : IDisposable
         _core.Register(_combatReplayModule);
         _core.Register(_combatStatusBarModule);
         _core.Register(_postCombatImpactModule);
+        _core.Register(_runSkillImpactModule);
         _core.Register(_voiceSubtitlesInteropModule);
         _core.Register(_voiceSubtitlesModule);
         _core.Register(_supporterCatalogModule);
@@ -229,6 +246,13 @@ internal sealed class DesktopComposition : IDisposable
         );
         _settingsDockRegistry.Register(new EndOfRunScreenshotSettingsDockEntry());
         _settingsDockRegistry.Register(ItemEnchantPreviewSettingsDockEntry.Create());
+        _settingsDockRegistry.Register(
+            RunSkillImpactSettingsDockEntry.Create(enabled =>
+            {
+                if (!enabled)
+                    RunSkillImpactTooltipPatch.ClearPooledPresentation();
+            })
+        );
         var overlayPanelHostMount = new OverlayPanelHostMount();
         _settingsDockRegistry.Register(HistoryPanelHotkeyDockEntry.Create());
         _settingsDockRegistry.Register(UpgradePreviewActivationSettingsDockEntry.Create());
@@ -244,7 +268,11 @@ internal sealed class DesktopComposition : IDisposable
             })
         );
         _settingsDockRegistry.Register(LegendaryPositionSettingsDockEntry.Create());
-        _settingsDockRegistry.Register(NameOverrideSettingsDockEntry.Create());
+        _settingsDockRegistry.Register(
+            NameOverrideSettingsDockEntry.Create(_ =>
+                NameOverrideUiRefresh.TryRefreshVisibleHeroBanners()
+            )
+        );
         if (
             UnityEngine.Application.platform
             is UnityEngine.RuntimePlatform.OSXPlayer

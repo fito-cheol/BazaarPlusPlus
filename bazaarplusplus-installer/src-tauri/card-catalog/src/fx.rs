@@ -36,16 +36,51 @@ const KEYWORDS: [(&str, &str); 16] = [
 
 const POLAR_TEXTURES: [&str; 2] = ["_MysticalRunes", "_MysticalBorealLines"];
 
+/// Detail maps are sampled at high frequency by the WebGL2 programs. Preserve the native
+/// dimensions for shared maps whose Unity material uses them as a visible atlas or shard map.
+/// The other effect maps retain the smaller CDN profile used by the catalog.
+const HIGH_DETAIL_TEXTURES: [&str; 13] = [
+    "_AngularAura",
+    "_CardHighlight",
+    "_ChaoticFlowmap",
+    "_DazzlingStar2",
+    "_EnchantmentMask",
+    "_Mossy_Noise",
+    "_OffsetMask",
+    "_PrismaticNoise",
+    "_PrismaticRainbow",
+    "_Prismatic_Flares",
+    "_Shared_Smoke",
+    "_TemperedCrystal",
+    "_TriangleTex",
+];
+
+const NATIVE_SHARED_TEXTURES: [(&str, usize); 12] = [
+    ("_IcyShards", 1024),
+    ("_IcyOverlayNoise", 512),
+    ("_ObsidianTexture", 1024),
+    ("_ShinyNoise", 1024),
+    ("_TinyBlocks", 1024),
+    ("_MysticalRunes", 2048),
+    ("_MysticalBorealLines", 1024),
+    ("_DazzlingGlintMap", 1024),
+    ("_FierySparks", 1024),
+    ("_Turbo_Lightning", 512),
+    ("_NewSmoke", 512),
+    ("_Mossy_OuterFlare", 512),
+];
+
 fn texture_limit(slot: &str) -> usize {
-    if POLAR_TEXTURES.contains(&slot)
-        || matches!(
-            slot,
-            "_EnchantmentMask" | "_Mossy_Noise" | "_Shared_Smoke" | "_DazzlingGlintMap"
-        )
+    if let Some((_, limit)) = NATIVE_SHARED_TEXTURES
+        .iter()
+        .find(|(name, _)| *name == slot)
     {
-        256
+        return *limit;
+    }
+    if HIGH_DETAIL_TEXTURES.contains(&slot) {
+        512
     } else {
-        128
+        256
     }
 }
 
@@ -235,6 +270,7 @@ impl Describer {
             // This profile samples RGB or RG from the illustration. Packed effect maps need
             // all four source channels, including RGB under transparent pixels.
             let (file, size) = if name == "_MainTex" {
+                let height = height.min(info.height);
                 let w = usize::try_from(
                     py_round(info.width as f64 * height as f64 / info.height as f64).max(1),
                 )?;
@@ -543,9 +579,27 @@ mod tests {
 
     #[test]
     fn web_dimensions_preserve_packed_mask_aspect_and_polar_strip_height() {
-        assert_eq!(texture_size(1024, 512, "_EnchantmentMask"), (256, 128));
-        assert_eq!(texture_size(2048, 256, "_MysticalRunes"), (256, 256));
+        assert_eq!(texture_size(1024, 512, "_EnchantmentMask"), (512, 256));
         assert_eq!(texture_size(128, 64, "_Shared_Smoke"), (128, 64));
+        assert_eq!(texture_size(256, 256, "_PrismaticRainbow"), (256, 256));
+        for (slot, source, expected) in [
+            ("_IcyShards", (1024, 1024), (1024, 1024)),
+            ("_IcyOverlayNoise", (512, 512), (512, 512)),
+            ("_ObsidianTexture", (1024, 1024), (1024, 1024)),
+            ("_ShinyNoise", (1024, 1024), (1024, 1024)),
+            ("_TinyBlocks", (1024, 512), (1024, 512)),
+            ("_MysticalRunes", (2048, 256), (2048, 256)),
+            ("_MysticalBorealLines", (1024, 1024), (1024, 1024)),
+            ("_DazzlingGlintMap", (1024, 1024), (1024, 1024)),
+            ("_FierySparks", (1024, 1024), (1024, 1024)),
+            ("_Turbo_Lightning", (512, 512), (512, 512)),
+            ("_NewSmoke", (512, 512), (512, 512)),
+            ("_Mossy_OuterFlare", (512, 512), (512, 512)),
+            ("_MysticalRunes", (4096, 256), (2048, 256)),
+            ("_Golden_FXFlare", (1024, 768), (256, 192)),
+        ] {
+            assert_eq!(texture_size(source.0, source.1, slot), expected, "{slot}");
+        }
     }
 
     fn decode(data: &[u8]) -> Vec<u8> {
@@ -635,12 +689,23 @@ mod tests {
                 &main["wrap"]
             ),
             (
-                &json!([800, 400]),
+                &json!([512, 256]),
                 &json!([512, 256]),
                 &json!([2, 1, 0.0, 0.25]),
                 &json!([0, 1])
             )
         );
+
+        let detail = describer
+            .binding(
+                "_EnchantmentMask",
+                Some(&slot(0.0)),
+                "face.webp",
+                400,
+                &mut |_: &TextureInfo, _: (usize, usize)| Ok("mask.webp".into()),
+            )
+            .unwrap();
+        assert_eq!(detail["aniso"], json!(1));
         assert_eq!(
             describer
                 .binding("_MainTex", Some(&slot(0.5)), "face.webp", 400, &mut never)

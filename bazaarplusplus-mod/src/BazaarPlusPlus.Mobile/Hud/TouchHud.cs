@@ -1,3 +1,4 @@
+using BazaarPlusPlus.Core.Ui;
 using BazaarPlusPlus.Game.OverlayPanels;
 using BazaarPlusPlus.Mobile.NativeAdjustment;
 using BazaarPlusPlus.Mobile.Previews;
@@ -32,7 +33,7 @@ internal sealed class TouchHud : IDisposable
             ? new TouchCombatClock(clock, () => screenFill?.BoardTop)
             : null;
         _previews = data.Previews;
-        // RequestOpen would close the current overlay before the HUD's own open fails (ADR-0022).
+        // RequestOpen would close the current overlay before the HUD's own open fails (docs/architecture/panels.md).
         _handle = MobilePanelHandle.Register(_ => new OverlayPanelRegistration(
             Id,
             onOpen: static () => false,
@@ -45,6 +46,8 @@ internal sealed class TouchHud : IDisposable
     }
 
     public TouchShortcuts Shortcuts { get; }
+
+    public TouchRect? ClockPanel => _clock?.VisiblePanel;
 
     private void Tick()
     {

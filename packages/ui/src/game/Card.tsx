@@ -15,6 +15,7 @@ import type {
   Enchantment,
   EncounterArtLayers
 } from './types';
+import type { SocketEffectMeta } from './socket-effects';
 
 export { usePreview };
 
@@ -53,7 +54,127 @@ export type GameCard = {
   change?: 'new' | 'tier-up' | null;
   /** Optional numeric card-face stats: attribute gems, multicast, and ammo. */
   stats?: CardStats;
+  /** Optional deterministic FX clock used by visual comparison harnesses. */
+  fxTime?: number;
+  socketEffect?: SocketEffectMeta;
 };
+
+function socketEffectFallbackGlyph(effect: SocketEffectMeta): string | null {
+  if (effect.kind === 'musicNote') {
+    const glyphs: Partial<
+      Record<NonNullable<SocketEffectMeta['tag']>, string>
+    > = {
+      Weapon: '⚔',
+      Burn: '♨',
+      Slow: '◷',
+      Shield: '🛡',
+      Heal: '✚',
+      Haste: '⚡',
+      Tempo: '↯'
+    };
+    return (effect.tag && glyphs[effect.tag]) ?? '✦';
+  }
+  if (effect.attribute === 'heated') return '♨';
+  if (effect.attribute === 'chilled') return '❄';
+  return '✦';
+}
+
+/** Uses the catalog's official attribute icon and keeps a readable text fallback. */
+export function SocketEffectIcon({
+  effect,
+  className
+}: {
+  effect: SocketEffectMeta;
+  className?: string;
+}) {
+  const catalog = useOptionalCardCatalog();
+  const src = catalog?.icon(effect.icon) ?? null;
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const usableSrc = src && src !== failedSrc ? src : null;
+  return usableSrc ? (
+    <img
+      className={cx('bpp-socket-effect-icon-image', className)}
+      src={usableSrc}
+      alt=""
+      aria-hidden="true"
+      decoding="async"
+      onError={() => setFailedSrc(usableSrc)}
+    />
+  ) : socketEffectFallbackGlyph(effect) ? (
+    <span
+      className={cx('bpp-socket-effect-icon-fallback', className)}
+      aria-hidden="true"
+    >
+      {socketEffectFallbackGlyph(effect)}
+    </span>
+  ) : null;
+}
+
+export function SocketEffectBadge({ card }: { card: GameCard }) {
+  const effect = card.socketEffect;
+  const fallbackPreview = effect
+    ? () => (
+        <div className="bpp-card-detail bpp-socket-effect-detail">
+          <strong>{effect.title}</strong>
+          <span className="bpp-tier-label">{effect.badge}</span>
+          <p className="bpp-card-detail-text">{effect.tooltip}</p>
+        </div>
+      )
+    : undefined;
+  const { hover, panel } = usePreview(
+    effect ? (card.preview ?? fallbackPreview) : undefined,
+    'vertical'
+  );
+  if (!effect) return null;
+  const content = (
+    <>
+      <span className="bpp-socket-effect-icon">
+        <SocketEffectIcon effect={effect} />
+      </span>
+      {effect.kind === 'musicNote' && (
+        <span className="bpp-socket-effect-note" aria-hidden="true">
+          ♪ {effect.musicNote}
+        </span>
+      )}
+      {effect.kind === 'attribute' && (
+        <span className="bpp-socket-effect-name">{effect.title}</span>
+      )}
+    </>
+  );
+  return (
+    <>
+      {card.onOpen ? (
+        <button
+          {...hover}
+          type="button"
+          className="bpp-socket-effect"
+          data-kind={effect.kind}
+          data-tag={effect.tag?.toLowerCase()}
+          data-attribute={effect.attribute}
+          aria-label={effect.title}
+          onClick={card.onOpen}
+        >
+          {content}
+        </button>
+      ) : (
+        <span
+          {...hover}
+          // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Static badges still expose their hover preview to keyboard users.
+          tabIndex={0}
+          role="group"
+          className="bpp-socket-effect"
+          data-kind={effect.kind}
+          data-tag={effect.tag?.toLowerCase()}
+          data-attribute={effect.attribute}
+          aria-label={effect.title}
+        >
+          {content}
+        </span>
+      )}
+      {panel}
+    </>
+  );
+}
 
 export function CardArt({
   src,
@@ -196,6 +317,7 @@ export function CardTile({
             <FxFace
               source={card.fx}
               enchant={card.enchant}
+              fixedTime={card.fxTime}
               still={compactBeside}
             />
           )}
@@ -355,7 +477,12 @@ export function CardChip({
           >
             <CardArt src={card.art} alt="" fallback="" />
             {card.fx && card.enchant && (
-              <FxFace source={card.fx} enchant={card.enchant} still />
+              <FxFace
+                source={card.fx}
+                enchant={card.enchant}
+                fixedTime={card.fxTime}
+                still
+              />
             )}
           </span>
         )}

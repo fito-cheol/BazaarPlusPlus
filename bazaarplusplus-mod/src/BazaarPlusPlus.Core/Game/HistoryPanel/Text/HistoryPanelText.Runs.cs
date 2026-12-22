@@ -12,6 +12,8 @@ public static partial class HistoryPanelText
 
     private static readonly LocalizedTextSet UnrankedText = new("Normal", "普通对局", "普通對局");
 
+    private static readonly LocalizedTextSet TournamentText = new("Tournament", "锦标赛", "錦標賽");
+
     private static readonly LocalizedTextSet UnknownText = new("Unknown", "未知");
 
     public static string FilterDayMin10() => Resolve(FilterDayMin10Text);
@@ -19,6 +21,8 @@ public static partial class HistoryPanelText
     public static string Ranked() => Resolve(RankedText);
 
     public static string Unranked() => Resolve(UnrankedText);
+
+    public static string Tournament() => Resolve(TournamentText);
 
     public static string Unknown() => Resolve(UnknownText);
 
@@ -96,20 +100,20 @@ public static partial class HistoryPanelText
 
     public static string ActiveRunDeleteUnavailable()
     {
-        return FormatSimple("Active runs cannot be deleted.", "进行中的 run 不能删除。");
+        return FormatSimple("Active runs cannot be deleted.", "进行中的对局不能删除。");
     }
 
     public static string CurrentGameplayRunDeleteUnavailable()
     {
         return FormatSimple(
             "The currently active gameplay run cannot be deleted.",
-            "当前正在进行的对局 run 不能删除。"
+            "当前正在进行的对局不能删除。"
         );
     }
 
     public static string RunLogRepositoryUnavailable()
     {
-        return FormatSimple("Run log repository is unavailable.", "Run log 仓库不可用。");
+        return FormatSimple("Run log repository is unavailable.", "对局记录仓库不可用。");
     }
 
     public static string DeleteRunConfirm(bool recordingSupported)

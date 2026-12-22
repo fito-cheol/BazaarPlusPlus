@@ -60,11 +60,35 @@ public sealed class ModApiSession : IDisposable
             cancellationToken
         );
 
+    public Task<GhostSessionResult> CreateGhostSessionAsync(
+        string gameToken,
+        string gameAccountId,
+        string platform,
+        string flavor,
+        CancellationToken cancellationToken,
+        string? authProvider = null
+    ) =>
+        _ghostBattles.CreateSessionAsync(
+            gameToken,
+            gameAccountId,
+            platform,
+            flavor,
+            cancellationToken,
+            authProvider
+        );
+
     public Task<GhostBattleQueryResult> QueryGhostBattlesAgainstMeAsync(
         string playerAccountId,
         int limit,
         CancellationToken cancellationToken
-    ) => _ghostBattles.QueryAgainstMeAsync(playerAccountId, limit, cancellationToken);
+    ) => _ghostBattles.QueryAgainstMeAsync(playerAccountId, limit, cancellationToken, null);
+
+    public Task<GhostBattleQueryResult> QueryGhostBattlesAgainstMeAsync(
+        string playerAccountId,
+        int limit,
+        CancellationToken cancellationToken,
+        string? sessionToken
+    ) => _ghostBattles.QueryAgainstMeAsync(playerAccountId, limit, cancellationToken, sessionToken);
 
     public Task<GhostBundleDownloadResult> DownloadGhostBundleAsync(
         string downloadUrl,
@@ -80,7 +104,8 @@ public sealed class ModApiSession : IDisposable
         string gameAccountId,
         string platform,
         string flavor,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        string? authProvider = null
     ) =>
         _accounts.BindAsync(
             bindCode,
@@ -88,7 +113,8 @@ public sealed class ModApiSession : IDisposable
             gameAccountId,
             platform,
             flavor,
-            cancellationToken
+            cancellationToken,
+            authProvider
         );
 
     public void Dispose()

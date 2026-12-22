@@ -142,6 +142,8 @@ const zh = {
     'The Bazaar 仍在运行，或无法确认游戏已退出。请先退出游戏，再安装 BazaarPlusPlus。',
   legacyDeleteBlockedByGame:
     'The Bazaar 仍在运行，或无法确认游戏已退出。请先退出游戏，再删除旧数据文件夹。',
+  uninstallBlockedByGame:
+    'The Bazaar 仍在运行，或无法确认游戏已退出。请先退出游戏，再卸载 BazaarPlusPlus。',
   installProblemDetectionFailed: '检测安装状态失败，请重试。',
   installProblemChooseDirectoryFailed: '无法打开游戏目录选择器，请重试。',
   installProblemInstallFailed:
@@ -279,12 +281,12 @@ const zh = {
   runModeRanked: '排位',
   runModeUnranked: '匹配',
   runModeNormal: '普通',
+  runModeTournament: '锦标赛',
   // Rank labels follow the game's official Simplified Chinese copy.
   rankBronze: '青铜',
   rankSilver: '白银',
   rankGold: '黄金',
   rankDiamond: '钻石',
-  rankMaster: '大师',
   rankLegendary: '传奇',
   historyProblemUnavailable:
     '未找到可用的本地战绩数据库。请先在安装页选择正确的游戏目录。',
@@ -411,7 +413,7 @@ const zh = {
   streamOpenOverlay: '预览叠加层',
   streamStart: '启动服务',
   streamRestart: '重启服务',
-  streamObsPlaceholder: '直播服务启动后显示 OBS Browser Source 地址',
+  streamObsPlaceholder: '直播服务启动后显示 OBS 浏览器源地址',
   streamWindowSection: '展示窗口',
   streamWindowLatest: '当前展示最新记录',
   streamWindowOffset: '向前补 {count} 条记录',
@@ -641,6 +643,8 @@ const en: Record<MessageKey, string> = {
     'The Bazaar is still running, or the installer could not confirm that it has closed. Quit the game before installing BazaarPlusPlus.',
   legacyDeleteBlockedByGame:
     'The Bazaar is still running, or the installer could not confirm that it has closed. Quit the game before deleting the legacy data folder.',
+  uninstallBlockedByGame:
+    'The Bazaar is still running, or the installer could not confirm that it has closed. Quit the game before uninstalling BazaarPlusPlus.',
   installProblemDetectionFailed:
     'Installation state could not be detected. Try again.',
   installProblemChooseDirectoryFailed:
@@ -794,11 +798,11 @@ const en: Record<MessageKey, string> = {
   runModeRanked: 'Ranked',
   runModeUnranked: 'Unranked',
   runModeNormal: 'Normal',
+  runModeTournament: 'Tournament',
   rankBronze: 'Bronze',
   rankSilver: 'Silver',
   rankGold: 'Gold',
   rankDiamond: 'Diamond',
-  rankMaster: 'Master',
   rankLegendary: 'Legendary',
   historyProblemUnavailable:
     'No local History database is available. Select the correct game directory on the Install page.',
@@ -1075,9 +1079,11 @@ export function resolveInitialLocale(): Locale {
   if (typeof window === 'undefined') {
     return defaultLocale;
   }
-  const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY);
-  if (saved === 'en' || saved === 'zh') {
-    return saved;
+  try {
+    const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+    if (saved === 'en' || saved === 'zh') return saved;
+  } catch {
+    // Restricted WebView storage leaves the system language as the default.
   }
   const languages =
     typeof navigator === 'undefined'

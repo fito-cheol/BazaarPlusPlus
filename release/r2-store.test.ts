@@ -10,11 +10,13 @@ import { expect, test, vi } from 'vite-plus/test';
 import {
   CLOUDFLARE_API,
   copyImmutable,
+  createR2BucketAdmin,
   createR2Store,
   R2_SINGLE_PUT_LIMIT,
   credentialsFromApiToken,
   putImmutableFile,
   putReplaceable,
+  parseR2ListXml,
   r2StoreFromApiToken,
   r2StoreFromEnvironment
 } from './r2-store.ts';
@@ -72,6 +74,58 @@ test('the S3 pair is the verified token id and the SHA-256 of the token value', 
   expect(fetchImpl.mock.calls[1]![0]).toBe(
     `${CLOUDFLARE_API}/accounts/${'b'.repeat(32)}/tokens/verify`
   );
+});
+
+test('ListObjectsV2 XML decodes escaped keys and continuation tokens', () => {
+  expect(
+    parseR2ListXml(
+      '<ListBucketResult><IsTruncated>true</IsTruncated>' +
+        '<NextContinuationToken>next&amp;&lt;token</NextContinuationToken>' +
+        '<Contents><Key>card-art/a&amp;b&lt;c.webp</Key><Size>42</Size>' +
+        '<LastModified>2026-09-19T00:00:00.000Z</LastModified></Contents>' +
+        '</ListBucketResult>'
+    )
+  ).toEqual({
+    objects: [
+      {
+        key: 'card-art/a&b<c.webp',
+        size: 42,
+        lastModified: new Date('2026-09-19T00:00:00.000Z')
+      }
+    ],
+    isTruncated: true,
+    nextContinuationToken: 'next&<token'
+  });
+});
+
+test('ListObjectsV2 signs the bucket root and canonical query separately', async () => {
+  const fetchImpl = vi.fn<FetchImpl>(
+    async () =>
+      new Response(
+        '<ListBucketResult><IsTruncated>false</IsTruncated>' +
+          '<Contents><Key>a&amp;b</Key><Size>3</Size></Contents></ListBucketResult>',
+        { status: 200 }
+      )
+  );
+  const admin = createR2BucketAdmin({
+    ...credentials,
+    bucket: 'test-bucket',
+    fetchImpl
+  });
+  await expect(
+    admin.list({ prefix: 'card-art/', continuationToken: 'a&b' })
+  ).resolves.toMatchObject({
+    objects: [{ key: 'a&b', size: 3 }],
+    isTruncated: false
+  });
+  const [url, request] = fetchImpl.mock.calls[0]!;
+  expect(url).toContain(
+    `https://${credentials.accountId}.r2.cloudflarestorage.com/test-bucket/?continuation-token=${['a', '%26', 'b'].join('')}&list-type=2&prefix=card-art%2F`
+  );
+  expect(request.headers.authorization).toMatch(
+    /SignedHeaders=host;x-amz-content-sha256;x-amz-date/
+  );
+  expect(request.headers.authorization).not.toContain('a%26b');
 });
 
 test('a token-backed store signs requests with the derived pair after one verify call', async () => {
@@ -261,6 +315,93 @@ test('R2 writes are signed and always carry the conditional precondition', async
   ).rejects.toThrow(/conditional/);
 });
 
+test('public R2 writes receive the five-tier cache policy and private writes do not', async () => {
+  const fetchImpl = vi
+    .fn<FetchImpl>()
+    .mockResolvedValue(new Response(null, { status: 200 }));
+  const store = createR2Store({ ...credentials, prefix: '', fetchImpl });
+  const expected = new Map([
+    [`card-art/${'a'.repeat(20)}.webp`, 'public, max-age=31536000, immutable'],
+    ['card-art/fx-a.json', 'public, max-age=31536000, immutable'],
+    ['card-art/text-a.json', 'public, max-age=31536000, immutable'],
+    ['card-art/encounters-a.json', 'public, max-age=31536000, immutable'],
+    [
+      'installer/managed/chunks/aa/chunk.deflate',
+      'public, max-age=31536000, immutable'
+    ],
+    ['installer/android/interop/a.zip', 'public, max-age=31536000, immutable'],
+    ['installer/6.1.2/windows/app.exe', 'public, max-age=31536000, immutable'],
+    [
+      'installer/latest.json',
+      'public, max-age=60, s-maxage=60, stale-while-revalidate=300'
+    ],
+    [
+      'installer/latest/platform.json',
+      'public, max-age=60, s-maxage=60, stale-while-revalidate=300'
+    ],
+    [
+      'game-status/latest.json',
+      'public, max-age=60, s-maxage=60, stale-while-revalidate=300'
+    ],
+    [
+      'card-art/index.json',
+      'public, max-age=600, s-maxage=3600, stale-while-revalidate=3600'
+    ],
+    [
+      'mod-data/voice-lines.json',
+      'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600'
+    ],
+    ['installer/candidates/6.1.2/build/file.exe', 'no-store']
+  ]);
+  for (const key of expected.keys())
+    await store.put(key, Buffer.from('{}'), { ifNoneMatch: true });
+  expect(
+    fetchImpl.mock.calls.map(([, request]) => request.headers['cache-control'])
+  ).toEqual([...expected.values()]);
+  expect(fetchImpl.mock.calls[0]![1].headers.authorization).toContain(
+    'cache-control'
+  );
+
+  const privateFetch = vi
+    .fn<FetchImpl>()
+    .mockResolvedValue(new Response(null, { status: 200 }));
+  const privateStore = createR2Store({
+    ...credentials,
+    bucket: 'bazaarplusplus-game-libs',
+    fetchImpl: privateFetch
+  });
+  await privateStore.put('game-libs/latest.json', Buffer.from('{}'), {
+    ifNoneMatch: true
+  });
+  expect(
+    privateFetch.mock.calls[0]![1].headers['cache-control']
+  ).toBeUndefined();
+});
+
+test('public R2 writes reject keys without a governance CDN policy', async () => {
+  const store = createR2Store({
+    ...credentials,
+    prefix: '',
+    fetchImpl: vi.fn<FetchImpl>()
+  });
+  await expect(
+    store.put('unregistered/file.bin', Buffer.from('x'), { ifNoneMatch: true })
+  ).rejects.toThrow(/Unregistered public CDN prefix/);
+});
+
+test('public promotion copies merge the final cache policy over candidate metadata', async () => {
+  const fetchImpl = vi.fn<FetchImpl>().mockResolvedValue(
+    new Response('<CopyObjectResult><ETag>"1"</ETag></CopyObjectResult>', {
+      status: 200
+    })
+  );
+  const store = createR2Store({ ...credentials, fetchImpl });
+  await store.copy('candidates/6.1.2/build/app.exe', '6.1.2/windows/app.exe');
+  const headers = fetchImpl.mock.calls[0]![1].headers;
+  expect(headers['x-amz-metadata-directive']).toBe('MERGE');
+  expect(headers['cache-control']).toBe('public, max-age=31536000, immutable');
+});
+
 test('R2 GET preserves ETag and only 404 means absent', async () => {
   const fetchImpl = vi
     .fn()
@@ -415,7 +556,11 @@ test('putFile streams a file under its sha256 and getFile streams an object to d
         ? new Response('', { status: 404 })
         : new Response(bytes, { status: 200, headers: { etag: '"e"' } });
     });
-    const store = createR2Store({ ...credentials, fetchImpl });
+    const store = createR2Store({
+      ...credentials,
+      bucket: 'bazaarplusplus-game-libs',
+      fetchImpl
+    });
     const digest = sha256(bytes);
     expect(
       await store.putFile('game-libs/apk/a.apk', file, { sha256: digest })
@@ -566,25 +711,30 @@ test('R2 CopyObject signs the encoded copy-source, enforces destination if-none-
   expect(req.headers['x-amz-copy-source']).toBe(
     '/bazaarplusplus-public/installer/candidates/6.5.0/aaaaaaaaaaaa/macos/app%20%281%29.dmg'
   );
-  expect(req.headers['x-amz-metadata-directive']).toBe('COPY');
+  expect(req.headers['x-amz-metadata-directive']).toBe('MERGE');
+  expect(req.headers['cache-control']).toBe(
+    'public, max-age=31536000, immutable'
+  );
   expect(req.headers['cf-copy-destination-if-none-match']).toBe('*');
   expect(req.headers.authorization).toContain(
     'cf-copy-destination-if-none-match'
   );
   expect(req.headers.authorization).toContain('x-amz-copy-source');
 
-  expect(await store.copy('a/src', 'a/dst')).toBe(false);
-  await expect(store.copy('a/missing', 'a/dst')).rejects.toThrow(/HTTP 404/);
-  await expect(store.copy('a/src', 'a/dst')).rejects.toThrow(
+  expect(await store.copy('a/src', '6.1.2/windows/dst')).toBe(false);
+  await expect(store.copy('a/missing', '6.1.2/windows/dst')).rejects.toThrow(
+    /HTTP 404/
+  );
+  await expect(store.copy('a/src', '6.1.2/windows/dst')).rejects.toThrow(
     /InternalError: copy failed mid-stream/
   );
-  await expect(store.copy('a/src', 'a/dst')).rejects.toThrow(
+  await expect(store.copy('a/src', '6.1.2/windows/dst')).rejects.toThrow(
     /unexpected response body/
   );
   await expect(
-    store.copy('a/src', 'a/dst', { ifNoneMatch: false })
+    store.copy('a/src', '6.1.2/windows/dst', { ifNoneMatch: false })
   ).rejects.toThrow(/ifNoneMatch: true/);
-  await expect(store.copy('../escape', 'a/dst')).rejects.toThrow(
+  await expect(store.copy('../escape', '6.1.2/windows/dst')).rejects.toThrow(
     /Invalid R2 object key/
   );
 });

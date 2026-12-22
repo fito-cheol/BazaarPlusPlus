@@ -12,6 +12,7 @@ import {
   vi
 } from 'vite-plus/test';
 import { Button, Dialog, StatusPanel } from '../src/index';
+import { cardTiers } from '../src/game/catalog-keys';
 import { CardStatsOverlay } from '../src/game/CardStats';
 import {
   CardChip,
@@ -313,6 +314,216 @@ describe('Card Text', () => {
       '当你进入暴怒或摧毁时，获得3»6 剧毒和造成伤害'
     );
   });
+
+  it('does not append an inferred stat label when plain text already names it', async () => {
+    await render(
+      <CardText
+        line={{
+          id: 3,
+          available: true,
+          resolved: 'full',
+          tiers: ['Bronze', 'Silver'],
+          segments: [
+            { text: 'Deal ' },
+            {
+              token: '{ability.0}',
+              keyword: 'Damage',
+              unit: 'number',
+              tiers: { Bronze: 10, Silver: 20 }
+            },
+            { text: ' damage' }
+          ]
+        }}
+        tier="Bronze"
+        unavailable="Unavailable"
+        keywords={{
+          damage: { label: 'Damage', description: null }
+        }}
+      />
+    );
+    expect(container.textContent).toBe('Deal 10»20 damage');
+    expect(container.querySelector('.bpp-keyword-damage')).toBeNull();
+  });
+
+  it('infers localized Tempo labels without duplicating existing text', async () => {
+    const base = {
+      id: 8,
+      available: true as const,
+      resolved: 'full' as const,
+      tiers: ['Bronze'] as const,
+      segments: [
+        { token: '{TempoCost}', tiers: { Bronze: 4 }, keyword: 'Tempo' }
+      ]
+    } satisfies CardTextLine;
+    await render(
+      <CardText
+        line={base}
+        tier="Bronze"
+        unavailable="Unavailable"
+        keywords={{ tempo: { label: 'Tempo', description: null } }}
+      />
+    );
+    expect(container.textContent).toBe('4 Tempo');
+
+    await render(
+      <CardText
+        line={{
+          ...base,
+          segments: [
+            { token: '{TempoCost}', tiers: { Bronze: 1 }, keyword: 'Tempo' },
+            { text: ' 节奏' }
+          ]
+        }}
+        tier="Bronze"
+        unavailable="Unavailable"
+        keywords={{ tempo: { label: '节奏', description: null } }}
+      />
+    );
+    expect(container.textContent).toBe('1 节奏');
+  });
+});
+
+describe('Card Detail quests and intrinsic stats', () => {
+  const card = {
+    name: 'Quest Card',
+    art: null,
+    tier: 'Gold' as const,
+    tierLabel: 'Gold',
+    enchant: null,
+    enchantLabel: ''
+  };
+  const labels = {
+    sizes: { Medium: 'Medium' },
+    enchantments: 'Enchantments',
+    allEnchantments: 'Show all',
+    cooldown: 'Cooldown',
+    ammo: 'Ammo',
+    crit: 'Crit',
+    multicast: 'Multicast',
+    lifesteal: 'Lifesteal',
+    quests: 'Quests',
+    questOr: 'or',
+    seconds: 's',
+    unavailable: 'Unavailable'
+  };
+  const enchantLabels = {
+    Deadly: '',
+    Ethereal: '',
+    Fiery: '',
+    Golden: '',
+    Heavy: '',
+    Icy: '',
+    Mystical: '',
+    Obsidian: '',
+    Radiant: '',
+    Restorative: '',
+    Shielded: '',
+    Shiny: '',
+    Tiny: '',
+    Toxic: '',
+    Turbo: '',
+    Mossy: ''
+  };
+  const definition = {
+    title: 'Quest Card',
+    size: 'Medium',
+    startingTier: 'Bronze' as const,
+    attributes: { Gold: { Lifesteal: 100 } },
+    tags: [],
+    lines: [],
+    quests: [
+      {
+        entries: [
+          {
+            condition: [detailLine(0, 'Sell Food')],
+            reward: [detailLine(0, 'Gain Damage')]
+          },
+          {
+            condition: [detailLine(1, 'Buy Tools')],
+            reward: [detailLine(1, 'Gain Shield')]
+          }
+        ]
+      }
+    ],
+    enchantments: {}
+  };
+
+  it('renders single and branch quests in preview and full detail', async () => {
+    await render(
+      <CardDetail
+        card={card}
+        definition={definition}
+        labels={labels}
+        tagLabels={{}}
+        tierLabels={{}}
+        enchantLabels={enchantLabels}
+        preview
+      />
+    );
+    expect(container.querySelectorAll('.bpp-detail-quests')).toHaveLength(1);
+    expect(container.querySelectorAll('.bpp-detail-quest-or')).toHaveLength(1);
+    expect(container.querySelector('.bpp-detail-effects')).toBeNull();
+    expect(
+      container.querySelector('.bpp-detail-quest-condition')?.textContent
+    ).toBe('ConditionSell Food');
+    expect(
+      container.querySelector('.bpp-detail-quest-reward')?.textContent
+    ).toBe('RewardGain Damage');
+    expect(container.textContent).toContain('or');
+
+    await render(
+      <CardDetail
+        card={card}
+        definition={{
+          ...definition,
+          lines: [detailLine(0, 'First'), detailLine(1, 'Second')],
+          quests: [
+            {
+              entries: [
+                {
+                  condition: [detailLine(2, 'Use Food')],
+                  reward: [detailLine(2, 'Gain Gold')]
+                }
+              ]
+            }
+          ]
+        }}
+        labels={{ ...labels, questCondition: 'When', questReward: 'Then' }}
+        tagLabels={{}}
+        tierLabels={{}}
+        enchantLabels={enchantLabels}
+      />
+    );
+    expect(
+      container.querySelectorAll('.bpp-detail-effects > div')
+    ).toHaveLength(2);
+    expect(
+      container.querySelector('.bpp-detail-quest-condition')?.textContent
+    ).toBe('WhenUse Food');
+    expect(
+      container.querySelector('.bpp-detail-quest-reward')?.textContent
+    ).toBe('ThenGain Gold');
+    expect(container.querySelectorAll('.bpp-detail-quest-or')).toHaveLength(0);
+  });
+
+  it('shows the intrinsic Lifesteal badge without printing its boolean value', async () => {
+    await render(
+      <CardDetail
+        card={card}
+        definition={definition}
+        labels={labels}
+        tagLabels={{}}
+        tierLabels={{}}
+        enchantLabels={enchantLabels}
+      />
+    );
+    expect(container.querySelector('.bpp-detail-stats')?.textContent).toContain(
+      'Lifesteal'
+    );
+    expect(
+      container.querySelector('.bpp-detail-stats')?.textContent
+    ).not.toContain('100');
+  });
 });
 
 it('renders tier-scaled cooldown and ammo in canonical tier order even when tier is null', async () => {
@@ -321,8 +532,8 @@ it('renders tier-scaled cooldown and ammo in canonical tier order even when tier
     size: 'Small',
     startingTier: 'Silver' as const,
     attributes: {
-      Diamond: { CooldownMax: 4000, AmmoMax: 3, Multicast: 2 },
-      Gold: { CooldownMax: 5000, AmmoMax: 2, Multicast: 2 },
+      Diamond: { CooldownMax: 4000, AmmoMax: 3, CritChance: 25, Multicast: 2 },
+      Gold: { CooldownMax: 5000, AmmoMax: 2, CritChance: 10, Multicast: 2 },
       Silver: { CooldownMax: 6000, AmmoMax: 1, Multicast: 1 }
     },
     tags: [],
@@ -335,6 +546,7 @@ it('renders tier-scaled cooldown and ammo in canonical tier order even when tier
     allEnchantments: '显示全部附魔',
     cooldown: '冷却',
     ammo: '弹药',
+    crit: '暴击',
     multicast: '多重释放',
     seconds: '秒',
     unavailable: '暂无'
@@ -377,6 +589,7 @@ it('renders tier-scaled cooldown and ammo in canonical tier order even when tier
   const statsText = container.querySelector('.bpp-detail-stats')?.textContent;
   expect(statsText).toContain('冷却 6»5»4 秒');
   expect(statsText).toContain('弹药 1»2»3');
+  expect(statsText).toContain('暴击 10»25%');
   expect(statsText).toContain('多重释放 ×1»×2»×2');
   expect(
     container.querySelector('.bpp-detail-stats strong.bpp-tier-gold')
@@ -404,12 +617,46 @@ it('renders tier-scaled cooldown and ammo in canonical tier order even when tier
     '冷却 6»5»4 秒'
   );
   expect(container.querySelector('.bpp-detail-stats strong')).toBeNull();
+
+  const checkCrit = async (value?: number) => {
+    await render(
+      <CardDetail
+        card={{
+          name: '信使麻雀',
+          art: null,
+          tier: 'Gold',
+          tierLabel: '黄金',
+          enchant: null,
+          enchantLabel: ''
+        }}
+        definition={{ ...baseDef, attributes: { Gold: { CritChance: value } } }}
+        tagLabels={{}}
+        labels={labels}
+        tierLabels={{ Gold: '黄金' }}
+        enchantLabels={enchantLabels}
+      />
+    );
+    expect(container.querySelector('.bpp-detail-stats')?.textContent).toBe(
+      value ? '暴击 15%' : undefined
+    );
+  };
+  await checkCrit(15);
+  await checkCrit(0);
+  await checkCrit();
 });
 
 const tags = (selector: string) =>
   [...container.querySelectorAll(`${selector} .bpp-detail-tags li`)].map(
     (tag) => tag.textContent
   );
+
+const detailLine = (id: number, text: string): CardTextLine => ({
+  id,
+  available: true,
+  resolved: 'full',
+  tiers: ['Bronze', 'Silver', 'Gold'],
+  segments: [{ text }]
+});
 
 it('keeps the card’s Weapon tag and omits it from the Obsidian effect', async () => {
   await render(
@@ -525,6 +772,13 @@ it('shows the reduced size on Tiny Medium and Large cards in CardDetail', async 
     container.querySelector('.bpp-detail-art')?.getAttribute('data-size')
   ).toBe('1');
   expect(tags('header')).toEqual(['小型']);
+  expect(
+    container.querySelector('.bpp-detail-title-row > h2 + .bpp-enchant')
+      ?.textContent
+  ).toBe('迷你');
+  expect(container.querySelector('header .bpp-tier-label')?.textContent).toBe(
+    '钻石'
+  );
 
   await render(
     <CardDetail
@@ -704,6 +958,43 @@ describe('CardTile', () => {
     expect(html).toContain('data-skill="true"');
     expect(html).toContain('aria-label="Keen Eye"');
     expect(html).not.toContain('title="Keen Eye"');
+  });
+
+  it('orders tiers and ranks skills stably without changing the input', async () => {
+    expect(cardTiers).toEqual([
+      'Bronze',
+      'Silver',
+      'Gold',
+      'Diamond',
+      'Legendary'
+    ]);
+    const cards = ([null, 'Bronze', 'Gold', 'Gold'] as const).map(
+      (tier, index) => ({
+        id: String(index),
+        name: 'Skill ' + index,
+        art: null,
+        tier,
+        tierLabel: tier ?? '',
+        enchant: null,
+        enchantLabel: ''
+      })
+    );
+    await act(async () =>
+      root.render(
+        <SkillStrip
+          cards={cards}
+          label="Skills"
+          emptyLabel=""
+          missingLabel=""
+        />
+      )
+    );
+    expect(
+      [...container.querySelectorAll('.bpp-skill-name')].map(
+        (item) => item.textContent
+      )
+    ).toEqual(['Skill 2', 'Skill 3', 'Skill 1', 'Skill 0']);
+    expect(cards.map((card) => card.id)).toEqual(['0', '1', '2', '3']);
   });
 
   it('leaves a plain skill on its illustration', () => {

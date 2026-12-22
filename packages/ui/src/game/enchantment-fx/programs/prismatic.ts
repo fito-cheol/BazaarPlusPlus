@@ -1,4 +1,4 @@
-export default `uniform float _PrismaticUVSpeed;
+export default `uniform vec4 _PrismaticUVSpeed;
 uniform sampler2D _PrismaticNoise;
 uniform sampler2D _PrismaticRainbow;
 uniform sampler2D _Prismatic_Flares;
@@ -6,7 +6,7 @@ vec3 effect() {
   vec2 framed = cardUV(uv);
   vec4 flares = texture(_Prismatic_Flares, framed);
   vec2 p = (framed * vec2(1.0, 0.25) - vec2(0, 0.3)) * 2.0 - 1.0;
-  vec2 noiseUV = polar(p.yx) * vec2(1, 2) + seconds * _PrismaticUVSpeed * 1.15;
+  vec2 noiseUV = polar(p.yx) * vec2(1, 2) + seconds * _PrismaticUVSpeed.xy * 1.15;
   vec4 noise = texture(_PrismaticNoise, (noiseUV + 1.0) * vec2(1, 2));
   vec3 hue = shiftHue(noise.rgb, seconds * 0.42, 0.08);
   float pulse = 0.35 + 0.65 * (0.5 + 0.5 * sin(seconds * 1.25));

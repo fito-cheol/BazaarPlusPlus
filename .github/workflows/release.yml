@@ -86,7 +86,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: bun .github/scripts/release-secrets.ts check "$RELEASE_PLATFORM" "$STAGE"
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: just@1.58.0
       - name: Compile the macOS Icon Composer asset
@@ -100,11 +100,18 @@ jobs:
           cache: true
           cache-dependency-path: bazaarplusplus-mod/**/packages.lock.json
       - name: Install the repository Rust toolchain and components
-        if: matrix.platform != 'android'
+        if: matrix.platform != 'android' && env.STAGE == 'release'
         working-directory: bazaarplusplus-installer
         run: |
           rustc --version
           rustup show active-toolchain
+      - name: Restore the installer Rust cache
+        if: matrix.platform != 'android' && env.STAGE == 'release'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: bazaarplusplus-installer/src-tauri
+          shared-key: release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bazaarplusplus-installer/rust-toolchain.toml', 'bazaarplusplus-installer/src-tauri/Cargo.lock', 'bazaarplusplus-installer/src-tauri/.cargo/config.toml') }}
+          cache-bin: false
 
       - if: matrix.platform == 'android'
         name: Install the Tauri CLI
@@ -166,6 +173,7 @@ jobs:
             artifacts/verification/
             bazaarplusplus-mod/artifacts/tests/
           if-no-files-found: ignore
+          retention-days: 14
       - name: Prepare the Payload
         run: |
           just release::prepare "$RELEASE_PLATFORM" | tee "$RUNNER_TEMP/prepare.log"
@@ -313,7 +321,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: package.json
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: just@1.58.0
       - name: Push, check and record the mainland mirror

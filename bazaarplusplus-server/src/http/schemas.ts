@@ -39,6 +39,13 @@ const download = {
   }),
   download_expires_at_ms: unixMs
 };
+const ghostDownload = {
+  download_url: z.url().meta({
+    description:
+      'Fifteen-minute R2 presigned GET URL; a bearer capability for the complete Bundle'
+  }),
+  download_expires_at_ms: unixMs
+};
 
 export const HealthResponse = z
   .strictObject({ status: z.literal('ok'), server_time_ms: unixMs })
@@ -136,7 +143,7 @@ export const GhostBattleSummary = z
         description:
           'The queried local player, with the progress the challenger fought; null on rows stored before the progress columns'
       }),
-    ...download
+    ...ghostDownload
   })
   .meta({ id: 'GhostBattleSummary' });
 export type GhostBattleSummary = z.infer<typeof GhostBattleSummary>;
@@ -192,8 +199,9 @@ export const CollectionQuery = z.strictObject({
 });
 
 export const GhostQuery = z.strictObject({
-  player_account_id: identifier.meta({
-    description: 'The local player whose Ghosts to find'
+  player_account_id: identifier.optional().meta({
+    description:
+      'The local player whose Ghosts to find; optional when authenticated via a Ghost session token (must match the token subject if provided), required for legacy unauthenticated requests'
   }),
   limit: z
     .int()
@@ -201,6 +209,13 @@ export const GhostQuery = z.strictObject({
     .max(GHOST_MAX_LIMIT)
     .optional()
     .meta({ default: GHOST_DEFAULT_LIMIT })
+});
+
+export const GhostAuthHeaders = z.object({
+  Authorization: z.string().optional().meta({
+    description:
+      'Required in production (`GHOST_AUTH_MODE=required`); optional only under the `GHOST_AUTH_MODE=optional` fallback: `Bearer <session_token>` from `POST /ghost-battles/session`'
+  })
 });
 
 export const IngestHeaders = z.object({
@@ -259,17 +274,57 @@ export const BotBundlesQuery = z.strictObject({
   after_bundle_id: bundleId.optional()
 });
 
-export const AccountBindRequest = z
+const headerToken = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[^\r\n\t]{1,64}$/);
+
+// Exact positive signed 64-bit decimal integer (1 .. 9223372036854775807), matching runtime verifier.
+const sdkInt64AccountId = z
+  .string()
+  .regex(
+    /^(?:[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-7])$/
+  );
+
+const LegacyAccountBindRequest = z
   .strictObject({
     bind_code: z.string().meta({
       description:
         'The 8-character Bind Code from bazaarplusplus.com/account; spaces and `-` are ignored, case-insensitive'
     }),
-    game_token: z.string(),
+    game_token: z.string().min(1).max(8192),
     game_account_id: identifier,
-    platform: z.string(),
-    flavor: z.string()
+    auth_provider: z.literal('legacy').optional().meta({
+      description:
+        'Legacy official verification backend (`enter.playthebazaar.com`); default when omitted'
+    }),
+    platform: headerToken,
+    flavor: headerToken
   })
+  .meta({ id: 'LegacyAccountBindRequest' });
+
+const SdkAccountBindRequest = z
+  .strictObject({
+    bind_code: z.string().meta({
+      description:
+        'The 8-character Bind Code from bazaarplusplus.com/account; spaces and `-` are ignored, case-insensitive'
+    }),
+    game_token: z.string().min(1).max(8192),
+    game_account_id: sdkInt64AccountId.meta({
+      description: 'Positive signed 64-bit decimal Bazaar.Sdk account ID'
+    }),
+    auth_provider: z.literal('sdk').meta({
+      description:
+        'Bazaar.Sdk official verification backend (`api.playthebazaar.com`)'
+    }),
+    platform: headerToken.optional(),
+    flavor: headerToken.optional()
+  })
+  .meta({ id: 'SdkAccountBindRequest' });
+
+export const AccountBindRequest = z
+  .xor([LegacyAccountBindRequest, SdkAccountBindRequest])
   .meta({ id: 'AccountBindRequest' });
 
 export const AccountBindResponse = z
@@ -279,6 +334,50 @@ export const AccountBindResponse = z
   })
   .meta({ id: 'AccountBindResponse' });
 export type AccountBindResponse = z.infer<typeof AccountBindResponse>;
+
+const LegacyGhostSessionRequest = z
+  .strictObject({
+    game_token: z.string().min(1).max(8192),
+    game_account_id: identifier,
+    auth_provider: z.literal('legacy').optional().meta({
+      description:
+        'Legacy official verification backend (`enter.playthebazaar.com`); default when omitted'
+    }),
+    platform: headerToken,
+    flavor: headerToken
+  })
+  .meta({ id: 'LegacyGhostSessionRequest' });
+
+const SdkGhostSessionRequest = z
+  .strictObject({
+    game_token: z.string().min(1).max(8192),
+    game_account_id: sdkInt64AccountId.meta({
+      description: 'Positive signed 64-bit decimal Bazaar.Sdk account ID'
+    }),
+    auth_provider: z.literal('sdk').meta({
+      description:
+        'Bazaar.Sdk official verification backend (`api.playthebazaar.com`)'
+    }),
+    platform: headerToken.optional(),
+    flavor: headerToken.optional()
+  })
+  .meta({ id: 'SdkGhostSessionRequest' });
+
+export const GhostSessionRequest = z
+  .xor([LegacyGhostSessionRequest, SdkGhostSessionRequest])
+  .meta({ id: 'GhostSessionRequest' });
+
+export const GhostSessionResponse = z
+  .strictObject({
+    session_token: z.string().meta({
+      description:
+        'Stateless HMAC-signed Bearer token (`bppg1.…`) scoped to `account_id` for `GET /ghost-battles`'
+    }),
+    account_id: identifier,
+    expires_at_ms: unixMs
+  })
+  .meta({ id: 'GhostSessionResponse' });
+export type GhostSessionResponse = z.infer<typeof GhostSessionResponse>;
 
 export const reviewRev = z.string().min(1).max(128);
 

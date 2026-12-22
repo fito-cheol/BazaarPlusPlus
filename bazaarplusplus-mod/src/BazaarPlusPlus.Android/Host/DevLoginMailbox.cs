@@ -1,3 +1,4 @@
+using Il2CppManagers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -106,6 +107,9 @@ internal sealed class DevLoginMailbox(string directory)
 // signals a terminal result.
 internal static class DevLoginOutcome
 {
+    public static bool IsLoginLanding(string phase) =>
+        phase is nameof(ELoginState.Landing) or nameof(ELoginState.LoginOptions);
+
     public static string? Read(
         string phase,
         bool profileReady,

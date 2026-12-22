@@ -134,6 +134,14 @@ function main() {
       );
     }
 
+    assert.doesNotMatch(gameStyles, /BppBadgeNumbers|barlow-condensed/i);
+    assert.ok(!tarEntries.some((entry) => entry.startsWith('styles/fonts/')));
+    assert.equal(
+      /(?:url\s*\(\s*|@import\s+)\s*['"]?(?:https?:)?\/\//i.test(gameStyles),
+      false,
+      'Game styles must not load external assets'
+    );
+
     const shaderChunks = tarEntries.filter(
       (entry) =>
         entry.startsWith('dist/game/enchantment-fx/programs/') &&

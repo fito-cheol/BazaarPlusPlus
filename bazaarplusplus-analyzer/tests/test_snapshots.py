@@ -1,4 +1,5 @@
 import json
+import re
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -13,8 +14,19 @@ from bazaarlens.object_store import ObjectStoreError
 from bazaarlens.products import BUILDS, HEROES
 from bazaarlens.products.base import ContractViolation, ProductData
 from bazaarlens.products.builds import BuildRank, select_build_identities
-from bazaarlens.snapshots import SnapshotRunner
+from bazaarlens.snapshots import LATEST_CACHE_CONTROL, SnapshotRunner
 from tests.fakes import MemoryObjectStore
+
+
+def test_metrics_cache_control_matches_governance_registry() -> None:
+    registry = json.loads(Path(__file__).parents[2].joinpath("governance/cdn.json").read_bytes())
+    policy = next(
+        entry
+        for entry in registry["entries"]
+        if entry["bucket"] == "bazaarplusplus-public"
+        and entry["pattern"] == "metrics/v6/{heroes,builds}/latest.json"
+    )
+    assert re.sub(r"\s+", "", LATEST_CACHE_CONTROL) == re.sub(r"\s+", "", policy["cacheControl"])
 
 
 def _runner(store: FactStore, **kwargs) -> SnapshotRunner:
@@ -79,6 +91,30 @@ def test_heroes_schema_requires_days_length_to_equal_window_days(
     schema = json.loads(Path("contracts/v6/heroes.schema.json").read_bytes())
 
     assert list(Draft202012Validator(schema).iter_errors(payload))
+
+
+def test_heroes_schema_accepts_a_partial_roster(
+    canonical_fact_store,
+) -> None:
+    _root, store = canonical_fact_store
+    window = select_analysis_window(store.seals())
+    assert window is not None
+    payload = json.loads(_runner(store).build(HEROES, window).content)
+    payload["days"][0]["rows"] = [
+        {
+            **payload["days"][0]["rows"][0],
+            "hero": "Vanessa",
+            "matchups": [
+                {
+                    **payload["days"][0]["rows"][0]["matchups"][0],
+                    "opponent_hero": "Vanessa",
+                }
+            ],
+        }
+    ]
+    schema = json.loads(Path("contracts/v6/heroes.schema.json").read_bytes())
+
+    assert list(Draft202012Validator(schema).iter_errors(payload)) == []
 
 
 def test_product_validation_failure_preserves_old_object_and_does_not_block_other_product(

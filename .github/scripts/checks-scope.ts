@@ -28,7 +28,11 @@ export interface ManualSelection {
 }
 
 export interface ChecksEvent {
-  pull_request?: { head?: { sha?: string }; base?: { sha?: string } };
+  pull_request?: {
+    head?: { sha?: string };
+    base?: { sha?: string };
+    author_association?: string;
+  };
   before?: string;
   after?: string;
   inputs?: ManualInputs;
@@ -46,7 +50,13 @@ export interface PlanRunResult {
   plan: ChecksPlan;
   compatibility: boolean;
   performance: boolean;
+  local: boolean;
 }
+
+// Members verify on their machines. Their release pull request changes
+// VERSION and runs every lane. Bot and outside pull requests have no local
+// verification, so they keep the classified lanes.
+const LOCAL_VERIFIERS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
 const PROJECT_SCOPES: Partial<Record<string, string[]>> = {
   installer: ['installer-frontend', 'installer-macos', 'installer-windows'],
@@ -107,6 +117,13 @@ function standaloneCatalogInput(file: string): boolean {
   );
 }
 
+function catalogLinuxOnlyInput(file: string): boolean {
+  return (
+    file === `${CATALOG_CRATE}src/premium-card-v1.json` ||
+    file.startsWith(`${CATALOG_CRATE}tests/`)
+  );
+}
+
 const PORTABLE_CATALOG_SOURCES = new Set(
   [
     'addressables.rs',
@@ -118,8 +135,7 @@ const PORTABLE_CATALOG_SOURCES = new Set(
     'resample.rs',
     'text.rs',
     'texture.rs',
-    'unity.rs',
-    'premium-card-v1.json'
+    'unity.rs'
   ].map((name) => `${CATALOG_CRATE}src/${name}`)
 );
 
@@ -280,10 +296,26 @@ const DESIGN_ALL_CONSUMERS = [
 
 const DOC_LINK_CHECKERS = ['release', 'installer-frontend', 'mod-macos'];
 
+const CONTRACT_BOUNDARY_PREFIXES = [
+  'governance/',
+  'bazaarplusplus-server/contracts/',
+  'bazaarplusplus-server/src/modules/web-account-api.ts',
+  'bazaarplusplus-server/src/http/web-schemas.ts',
+  'bazaarplusplus-analyzer/contracts/',
+  'bazaarplusplus-mod/docs/contracts/',
+  'packages/ui/src/catalog/',
+  'packages/ui/tools/api-surface-check.ts'
+];
+
+function requiresContractVerification(file: string): boolean {
+  return CONTRACT_BOUNDARY_PREFIXES.some((prefix) => covers(prefix, file));
+}
+
 // Explicit consumer maps for root-owned release/ and scripts/ inputs. Unknown
 // files under either directory fall through to fullScope (fail-open); tests
 // verify every non-markdown reference from projects (plus transitive TS imports).
 const RELEASE_INPUTS: [string, string[]][] = [
+  ['release/cf-purge.ts', ['release']],
   ['release/test-support/', ['release']],
   [
     'release/payload.json',
@@ -390,7 +422,10 @@ const SCRIPT_INPUTS: [string, string[]][] = [
   ['scripts/local-config.ts', ['release']],
   ['scripts/secrets.ts', ['release']],
   ['scripts/vite-plus.ts', ['release']],
-  ['scripts/install-hooks.ts', ['release']]
+  ['scripts/install-hooks.ts', ['release']],
+  // The installer builds its bundled frontend with this config.
+  ['scripts/web-vite.ts', ['ui', 'site', 'ui-docs', 'installer', 'release']],
+  ['scripts/card-art-dev.ts', ['site', 'ui-docs', 'release']]
 ];
 
 const GITHUB_SCRIPT_RELEASE_ONLY = new Set([
@@ -398,7 +433,8 @@ const GITHUB_SCRIPT_RELEASE_ONLY = new Set([
   '.github/scripts/check-mod-dependency-update.ts',
   '.github/scripts/codeql-scope.ts',
   '.github/scripts/dependabot-auto-merge.ts',
-  '.github/scripts/release-secrets.ts'
+  '.github/scripts/release-secrets.ts',
+  '.github/scripts/ops-alert.ts'
 ]);
 
 function matchInput(
@@ -437,28 +473,31 @@ export function classifyChanges(changes: DiffChange[] | null): ChecksPlan {
       const sharedConsumers = SHARED_INPUTS.filter(([input]) =>
         covers(input, file)
       ).flatMap(([, consumers]) => consumers);
-      // Only mod (DocsHygieneTests, TenWinBuildMarkdownTests) and installer
-      // (docs:check) verify their own Markdown; other projects' non-contract
-      // docs only need root tooling checks (script-references.test.ts).
-      if (
-        file.endsWith('.md') &&
-        project !== 'mod' &&
-        project !== 'installer' &&
-        sharedConsumers.length === 0
-      ) {
+      if (file.endsWith('.md')) {
+        // Root tooling checks every tracked Markdown file
+        // (docs-hygiene.test.ts, script-references.test.ts).
         select('release', `Project documentation: ${file}`);
-        continue;
+        // Only mod (DocsHygieneTests, TenWinBuildMarkdownTests) and installer
+        // (docs:check) also verify their own Markdown.
+        if (
+          project !== 'mod' &&
+          project !== 'installer' &&
+          sharedConsumers.length === 0
+        )
+          continue;
       }
       select(
-        project === 'installer' &&
-          (installerFrontendOnly(file) || standaloneCatalogInput(file))
-          ? 'installer-frontend'
-          : project === 'mod' &&
-              (file.endsWith('.md') ||
-                (file.startsWith('bazaarplusplus-mod/src/BazaarPlusPlus/') &&
-                  file.endsWith('.cs')))
-            ? 'mod-macos'
-            : project,
+        project === 'installer' && catalogLinuxOnlyInput(file)
+          ? 'card-catalog'
+          : project === 'installer' &&
+              (installerFrontendOnly(file) || standaloneCatalogInput(file))
+            ? 'installer-frontend'
+            : project === 'mod' &&
+                (file.endsWith('.md') ||
+                  (file.startsWith('bazaarplusplus-mod/src/BazaarPlusPlus/') &&
+                    file.endsWith('.cs')))
+              ? 'mod-macos'
+              : project,
         `Project input: ${file}`
       );
       // Consumers depend on the wire contract, not on installer source.
@@ -467,7 +506,7 @@ export function classifyChanges(changes: DiffChange[] | null): ChecksPlan {
         for (const scope of ['card-catalog', ...CATALOG_CONSUMERS])
           select(scope, `Catalog exporter: ${file}`);
       }
-      if (windowsBuildInput(project, file))
+      if (!catalogLinuxOnlyInput(file) && windowsBuildInput(project, file))
         select(`${project}-windows`, `Windows build input: ${file}`);
       if (
         file.endsWith('.just') ||
@@ -476,21 +515,37 @@ export function classifyChanges(changes: DiffChange[] | null): ChecksPlan {
         select('release', `Command recipe or tooling: ${file}`);
       for (const consumer of sharedConsumers)
         select(consumer, `Shared input: ${file}`);
+    } else if (file.startsWith('governance/')) {
+      const sharedConsumers = SHARED_INPUTS.filter(([input]) =>
+        covers(input, file)
+      ).flatMap(([, consumers]) => consumers);
+      select('release', `Governance input: ${file}`);
+      for (const consumer of sharedConsumers)
+        select(consumer, `Governance input: ${file}`);
     } else if (file.startsWith('packages/ui/')) {
+      const apiSurfaceSnapshot =
+        file === 'packages/ui/src/catalog/api-surface.snapshot.json';
       const catalog =
         file === 'packages/ui/catalog.ts' ||
         file.startsWith('packages/ui/src/catalog/');
-      for (const consumer of catalog ? CATALOG_CONSUMERS : UI_CONSUMERS)
-        select(consumer, `UI kit: ${file}`);
+      const consumers = apiSurfaceSnapshot
+        ? UI_CONSUMERS
+        : catalog
+          ? CATALOG_CONSUMERS
+          : UI_CONSUMERS;
+      for (const consumer of consumers) select(consumer, `UI kit: ${file}`);
       if (file === 'packages/ui/src/catalog/contract.json')
         select('card-catalog', `Exporter contract: ${file}`);
       if (file === 'packages/ui/package.json' || file.endsWith('.just'))
         select('release', `UI kit config: ${file}`);
+      if (file.endsWith('.md'))
+        select('release', `UI kit documentation: ${file}`);
     } else if (file.startsWith('packages/runs/')) {
       for (const scope of [...WEB_SCOPES, 'release']) select(scope, file);
     } else if (file.startsWith('design/')) {
       if (file.endsWith('.md')) {
-        // Removing or replacing design docs can break links checked by mod and installer.
+        // Removing or replacing design docs can break links and cited paths
+        // checked by mod and installer.
         const consumers =
           status === 'D' || status === 'T' ? DOC_LINK_CHECKERS : ['release'];
         for (const consumer of consumers)
@@ -539,12 +594,15 @@ export function classifyChanges(changes: DiffChange[] | null): ChecksPlan {
         for (const consumer of consumers)
           select(consumer, `Workspace script: ${file}`);
       }
+    } else if (file === 'tsconfig.web.json') {
+      for (const consumer of [...UI_CONSUMERS, 'release'])
+        select(consumer, `Web TypeScript base: ${file}`);
     } else if (file.startsWith('.agents/') || file.startsWith('.claude/')) {
       select('release', `Agent configuration: ${file}`);
     } else if (file.startsWith('docs/') || /^[^/]+\.md$/.test(file)) {
-      // Installer docs:check and mod DocsHygieneTests resolve links to root
-      // docs. Removing/moving their targets needs those checks too; editing
-      // prose only needs root tooling checks.
+      // Installer docs:check and mod DocsHygieneTests resolve links and cited
+      // paths to root docs. Removing/moving their targets needs those checks
+      // too; editing prose only needs root tooling checks.
       if (status === 'D' || status === 'T') {
         for (const consumer of DOC_LINK_CHECKERS)
           select(consumer, `Removed or replaced root documentation: ${file}`);
@@ -617,14 +675,19 @@ export function planRun({
   runGit,
   dependencyProblems = []
 }: PlanRunOptions): PlanRunResult {
-  const result = (plan: ChecksPlan, compatibility = false): PlanRunResult => {
+  const result = (
+    plan: ChecksPlan,
+    compatibility = false,
+    local = false
+  ): PlanRunResult => {
     const desktop = ['mod-macos', 'mod-windows'].some(
       (scope) => plan[scope].length > 0
     );
     return {
       plan,
       compatibility: desktop && compatibility,
-      performance: desktop && eventName === 'workflow_dispatch'
+      performance: desktop && eventName === 'workflow_dispatch',
+      local
     };
   };
   if (dependencyProblems.length) {
@@ -638,6 +701,33 @@ export function planRun({
     return result(manualScope(event.inputs), true);
   try {
     const changes = readChanges(eventName, event, cwd, runGit);
+    if (
+      eventName === 'pull_request' &&
+      LOCAL_VERIFIERS.has(event.pull_request?.author_association ?? '') &&
+      !changes.some(({ file }) => file === 'VERSION')
+    ) {
+      if (changes.some(({ file }) => requiresContractVerification(file))) {
+        return result(
+          Object.fromEntries(
+            SCOPES.map((scope) => [
+              scope,
+              scope === 'release'
+                ? [
+                    'Contract or governance input requires the Ubuntu tooling gate'
+                  ]
+                : []
+            ])
+          ),
+          false,
+          false
+        );
+      }
+      return result(
+        Object.fromEntries(SCOPES.map((scope) => [scope, []])),
+        false,
+        true
+      );
+    }
     return result(
       classifyChanges(changes),
       changes.some(
@@ -666,7 +756,7 @@ if (import.meta.main) {
   }
   if (process.env.HISTORY_FETCH_OUTCOME !== 'success')
     dependencyProblems.push('History fetch failed');
-  const { plan, compatibility, performance } = planRun({
+  const { plan, compatibility, performance, local } = planRun({
     eventName: process.env.GITHUB_EVENT_NAME,
     event,
     dependencyProblems
@@ -677,7 +767,7 @@ if (import.meta.main) {
     .join('\n');
   fs.appendFileSync(
     process.env.GITHUB_OUTPUT as string,
-    `${output}\ncompatibility=${compatibility}\nperformance=${performance}\nplan=${JSON.stringify(plan)}\n`
+    `${output}\ncompatibility=${compatibility}\nperformance=${performance}\nlocal=${local}\nplan=${JSON.stringify(plan)}\n`
   );
   console.log(JSON.stringify(plan, null, 2));
 }

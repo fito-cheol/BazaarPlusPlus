@@ -19,8 +19,8 @@ Each key holds a mutable current snapshot for one independent consumer.
 Hero ids are normalized through the alias table in
 [`hero-aliases.json`](../../contracts/v6/hero-aliases.json). A Run becomes an
 Accepted Run only when its normalized hero and final rank are canonical. The
-canonical ranks are `Bronze`, `Silver`, `Gold`, `Diamond`, `Master`, `Masters`,
-and `Legendary`. Rejecting a Run also rejects its Battles and card snapshots.
+canonical ranks are `Bronze`, `Silver`, `Gold`, `Diamond`, and `Legendary`.
+Rejecting a Run also rejects its Battles and card snapshots.
 
 `Legendary` maps to the `legend` segment; every other canonical rank maps to
 `non_legend`. A Battle inherits the segment of its owning Run. The `all`
@@ -120,17 +120,17 @@ A completed Accepted Run contributes a layout when:
   tier (Bronze, Silver, Gold, Diamond, or Legendary), and an in-range slot;
 - the items occupy all 10 board slots exactly once.
 
-Socket-effect overlays (`card_type = 7`) share a socket with an item. They are
-removed before identity and occupancy are evaluated.
+Socket-effect overlays (`card_type = 7`) share a socket with an item. Every item
+with a non-zero `card_type` is removed before identity and occupancy are
+evaluated.
 
 A layout with any invalid item excludes the entire Run from Build Corpus
 statistics and Representative Layout selection. It does not change the
 Accepted Run population used by Hero metrics. Tier names are trimmed and
 matched without case sensitivity.
 
-A Build Identity is its hero plus the sorted multiset of card template IDs.
-Position, tier, and enchantment belong to layouts, not identity. Every eligible
-run with that identity contributes to `completed_run_count`; every such Run
+Every eligible run with a given Build Identity contributes to
+`completed_run_count`; every such Run
 with 10 victories and non-negative losses contributes to
 `ten_win_run_count`. An identity becomes a candidate after at least one
 Ten-Win Run.
@@ -173,9 +173,11 @@ For each hero, candidates are ordered by:
 3. ascending `p75_ten_win_final_day`, with `null` last;
 4. ascending Build Identity.
 
-The core corpus is the first 500 candidates. For every candidate card absent
-from that core, append the highest-ranked candidate containing it. Appended
-candidates retain the same ranking order and may cover several absent cards.
+The core corpus is the first 500 candidates. Then, for each candidate card
+absent from that core in ascending card template ID order, append the
+highest-ranked candidate containing it, unless an earlier append already
+covers that card. Appended candidates follow that card order, not the ranking
+order, and may cover several absent cards.
 
 ## Validation and publication
 

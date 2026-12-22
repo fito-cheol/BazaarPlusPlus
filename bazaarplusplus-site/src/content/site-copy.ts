@@ -395,6 +395,12 @@ type LocalizedSiteCopy = {
     bindSteps: string;
     checkBinding: string;
     bindingPending: string;
+    upgradeTitle: string;
+    upgradeIntro: string;
+    upgradeSteps: string;
+    generateUpgradeCode: string;
+    checkUpgrade: string;
+    upgradePending: string;
     linkedAt: string;
     unlink: string;
     unlinkWarning: string;
@@ -536,6 +542,14 @@ const zh: LocalizedSiteCopy = {
     bindSteps: '在游戏中打开「对局历史」，进入「BPP 账号」并输入绑定码。',
     checkBinding: '检查绑定状态',
     bindingPending: '暂未检测到绑定。请在游戏里提交绑定码后再检查。',
+    upgradeTitle: '升级到新游戏账号',
+    upgradeIntro:
+      '游戏已切换至新账号体系。无需解绑，请用新版客户端输入升级绑定码以关联新游戏账号，原有历史战绩与复盘会自动保留。',
+    upgradeSteps:
+      '在新版游戏中打开「对局历史」，进入「BPP 账号」并输入绑定码完成升级。',
+    generateUpgradeCode: '生成升级绑定码',
+    checkUpgrade: '检查升级状态',
+    upgradePending: '暂未检测到升级完成。请在新版游戏里提交绑定码后再检查。',
     linkedAt: '绑定于 {date}',
     unlink: '解绑',
     unlinkWarning:
@@ -793,8 +807,7 @@ const zh: LocalizedSiteCopy = {
   },
   codex: {
     title: '游戏图鉴',
-    subtitle:
-      '检索物品、技能、野怪阵容与掉落、技能训练师、商人卡池以及事件与祭坛。',
+    subtitle: '检索物品、技能、野怪阵容、技能训练师、商人卡池以及事件与祭坛。',
     filtersLabel: '图鉴筛选',
     tabLabel: '图鉴分类',
     tabs: {
@@ -985,7 +998,7 @@ const zh: LocalizedSiteCopy = {
         {
           title: '确认插件生效',
           description:
-            '主菜单设置按钮上方会出现图鉴按钮；下方游戏版本信息会显示 BPP version。'
+            '主菜单设置按钮上方会出现图鉴按钮；下方游戏版本信息会显示 BPP 版本号。'
         }
       ]
     },
@@ -1099,7 +1112,7 @@ const zh: LocalizedSiteCopy = {
     community: {
       title: '社区版（非官方）',
       linux:
-        'Linux / Fedora：社区维护的 RPM，BPP 团队不提供支持，问题请到该 fork 的 Issues 反馈。',
+        'Linux / Steam Proton：社区维护，BPP 团队不提供支持，问题请到该 fork 的 Issues 反馈。',
       linkLabel: 'yceachan/BazaarPlusPlus'
     },
     desktopNoteTitle: 'Windows 与 macOS 安装提示',
@@ -1230,6 +1243,15 @@ const en: LocalizedSiteCopy = {
     checkBinding: 'Check link status',
     bindingPending:
       'The account is still unlinked. Submit the code in the game, then check again.',
+    upgradeTitle: 'Upgrade game account link',
+    upgradeIntro:
+      'The game has migrated to a new account ID system. Generate an upgrade bind code and submit it in the updated game client without unlinking; your historical runs and reviews stay preserved.',
+    upgradeSteps:
+      'Open Game History in the updated game client, go to BPP Account, and enter the bind code to upgrade.',
+    generateUpgradeCode: 'Generate upgrade code',
+    checkUpgrade: 'Check upgrade status',
+    upgradePending:
+      'The upgrade hasn’t finished yet. Submit the code in the updated game client, then check again.',
     linkedAt: 'Linked {date}',
     unlink: 'Unlink',
     unlinkWarning:
@@ -1497,7 +1519,7 @@ const en: LocalizedSiteCopy = {
   codex: {
     title: 'Game Codex',
     subtitle:
-      'Browse items, skills, monster boards and drops, skill trainers, merchant pools, and events.',
+      'Browse items, skills, monster boards, skill trainers, merchant pools, and events.',
     filtersLabel: 'Codex filters',
     tabLabel: 'Codex category',
     tabs: {
@@ -1818,7 +1840,7 @@ const en: LocalizedSiteCopy = {
     community: {
       title: 'Community builds (unofficial)',
       linux:
-        "Linux / Fedora: a community-maintained RPM. The BPP team doesn't support it; report problems on that fork's Issues.",
+        "Linux / Steam Proton: community-maintained. The BPP team doesn't support it; report problems on that fork's Issues.",
       linkLabel: 'yceachan/BazaarPlusPlus'
     },
     desktopNoteTitle: 'Windows and macOS install notes',

@@ -1,9 +1,15 @@
-name: Card Art
+name: Operations / Card Art
 
 on:
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
+    inputs:
+      force:
+        description: Force re-extract and publish even when Steam/GameData ETags match
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -29,7 +35,9 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: bazaarplusplus-mod/global.json
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+          cache: true
+          cache-dependency-path: bazaarplusplus-mod/tools/SteamSnapshot/packages.lock.json
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: just@1.58.0
       - name: Compare Steam and GameData with the published set
@@ -43,7 +51,11 @@ jobs:
             404) rm "$RUNNER_TEMP/previous.json" ;;
             *) echo "Previous Card Art index returned HTTP $status" >&2; exit 1 ;;
           esac
-          state="$(just release::card-art stale "$RUNNER_TEMP/previous.json" | tail -n 1)"
+          if [ "${{ inputs.force }}" = "true" ]; then
+            state='{"stale":true,"reason":"forced"}'
+          else
+            state="$(just release::card-art stale "$RUNNER_TEMP/previous.json" | tail -n 1)"
+          fi
           echo "stale=$(jq -r .stale <<< "$state")" >> "$GITHUB_OUTPUT"
           echo "Card Art source: $state" >> "$GITHUB_STEP_SUMMARY"
       - name: Download the art bundles and GameData
@@ -83,9 +95,38 @@ jobs:
             done <<< "$files"
           fi
           just installer::card-art "$RUNNER_TEMP/game" "$RUNNER_TEMP/card-art" --require-fx --buildid "$BUILDID" --gamedata-etag "$GAMEDATA" --zh-etag "$ZH" "${previous[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Verify published UI compatibility before replacing Card Art
+        if: steps.stale.outputs.stale == 'true'
+        run: bun governance/probe.ts --npm-compat "$RUNNER_TEMP/card-art"
       - name: Publish
         if: steps.stale.outputs.stale == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: just release::card-art publish "$RUNNER_TEMP/card-art" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  alert:
+    needs: card-art
+    if: >-
+      !cancelled() && !contains(needs.*.result, 'cancelled') &&
+      github.event_name == 'schedule' &&
+      (contains(needs.*.result, 'failure') ||
+       needs.card-art.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      OPS_ALERT_KEY: card-art
+      OPS_ALERT_SUMMARY: Scheduled Card Art workflow failed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+      - run: bun .github/scripts/ops-alert.ts ${{ !contains(needs.*.result, 'failure') && '--resolve' || '' }}

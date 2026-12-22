@@ -4,6 +4,7 @@ import {
   formatBytes,
   formatDateTime,
   formatDuration,
+  formatGameMode,
   formatRank,
   formatRatingDelta,
   formatRunResultLabel
@@ -14,15 +15,28 @@ const zhT = (key: Parameters<typeof formatMessage>[1]) =>
 const enT = (key: Parameters<typeof formatMessage>[1]) =>
   formatMessage('en', key);
 
+describe('History game mode labels', () => {
+  it.each([
+    ['Ranked', '排位', 'Ranked'],
+    ['Unranked', '匹配', 'Unranked'],
+    ['Normal', '普通', 'Normal'],
+    ['Tournament', '锦标赛', 'Tournament'],
+    ['tournament', '锦标赛', 'Tournament'],
+    ['  Tournament  ', '锦标赛', 'Tournament'],
+    ['CustomMode', 'CustomMode', 'CustomMode']
+  ])('presents game mode %s in each locale', (mode, zh, en) => {
+    expect(formatGameMode(mode, zhT)).toBe(zh);
+    expect(formatGameMode(mode, enT)).toBe(en);
+  });
+});
+
 describe('History rank labels', () => {
   it.each([
-    ['Legend', '传奇', 'Legendary'],
     ['Legendary', '传奇', 'Legendary'],
     ['Gold 1', '黄金 1', 'Gold 1'],
     ['Diamond III', '钻石 III', 'Diamond III'],
     ['bronze', '青铜', 'Bronze'],
     ['Silver', '白银', 'Silver'],
-    ['Masters', '大师', 'Master'],
     ['Mythic', 'Mythic', 'Mythic']
   ])('presents rank %s in each locale', (rank, zh, en) => {
     expect(formatRank(rank, zhT)).toBe(zh);

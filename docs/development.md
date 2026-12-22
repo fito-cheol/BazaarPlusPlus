@@ -13,17 +13,16 @@ just doctor
 
 配置文件、分节和取值写法都由 `bun scripts/workspace.ts --help` 说明。它说不出来的约定：
 
-- 旧机器升级时，将原 `config.ini` 的分区转为 `config.toml` 的 table，逐项核对字符串值并运行 `just setup --skip-deps` 后再移除旧文件；程序只读取 TOML。
 - 配置目录（默认 `~/.config/bazaarplusplus`）由同一台机器的所有 clone 共用，必须放在任何 checkout 之外。新机器要单独恢复这个私有目录，以及游戏、平台工具链和系统证书；Git clone 不带这些东西。
 - `config.toml` 按用途组织为 TOML table（如 `[server]`，字段写作 `KEY = "value"`），所有值都是单行字符串，数字标识符和空值也要加引号。`analyzer` 分区可以省略：程序提供默认状态目录和运行参数，只在需要覆盖机器路径、运行预算、内存或线程数时填写。已有状态目录要保留 `BPP_DATA_ROOT` 覆盖或先迁移数据；仅恢复配置不会恢复分析数据。
 - 只改 `config.toml`。server 与 bot 的 `.dev.vars` 和 analyzer 的 `.env` 是它的受管理副本；改完配置运行 `just setup --skip-deps`，或者直接用会自动刷新副本的 `just server::dev`、`just bot::dev`、`just analyzer::cli <command>`。直接跑 bun/uv 命令读到的是当前副本，不会刷新。
-- Cloudflare 只有一把 token：操作员 token（`[cloudflare] CLOUDFLARE_API_TOKEN`），必须是 Account API Token（`release/r2-store.ts` 和 analyzer 的 `object_store.py` 只在 `/accounts/{account_id}/tokens/verify` 校验），权限是 R2 读写所有桶，加 Wrangler 部署需要的权限。本机发版、部署都用它；GitHub 上它是一个仓库级 secret，`release.yml`、`checks.yml`、`analyzer.yml` 和 `deploy-site.yml` 共用，Dependabot 也注册同一份。Dependabot PR 会在 CI 里执行依赖更新带进来的代码，并能拿到这把可写 token；为了只维护一把 token，接受这个风险。R2 的 S3 密钥对不单独保存：Access Key ID 是 token 的 id，Secret Access Key 是 token 值的 SHA-256，`release/r2-store.ts` 与 analyzer 的 `object_store.py` 自己推导。账号 ID 不是 secret，本地唯一来源是 `[cloudflare] CLOUDFLARE_ACCOUNT_ID`。
+- Cloudflare 只有一把 token：操作员 token（`[cloudflare] CLOUDFLARE_API_TOKEN`），必须是 Account API Token（`release/r2-store.ts` 和 analyzer 的 `object_store.py` 只在 `/accounts/{account_id}/tokens/verify` 校验），权限是 R2 读写所有桶，加 Wrangler 部署需要的权限。本机发版、部署都用它；GitHub 上它是一个仓库级 secret，所有用到它的工作流共用（见 `release/github-secrets.json`），Dependabot 也注册同一份。Dependabot PR 会在 CI 里执行依赖更新带进来的代码，并能拿到这把可写 token；为了只维护一把 token，接受这个风险。R2 的 S3 密钥对不单独保存：Access Key ID 是 token 的 id，Secret Access Key 是 token 值的 SHA-256，`release/r2-store.ts` 与 analyzer 的 `object_store.py` 自己推导。账号 ID 不是 secret，本地唯一来源是 `[cloudflare] CLOUDFLARE_ACCOUNT_ID`。
 - GitHub secrets 和变量按 `release/github-secrets.json` 同步：`just secrets-check` 只列名字，`just secrets-sync` 把本地有值的项通过 `gh` 写上去（值走 stdin，不打印）；人工步骤只剩造 token、导出证书和放入镜像服务器的 SSH 私钥，见[产品发布](release.md#github-actions-发版)。
 - `doctor` 只是清单：退出成功不代表远端权限、签名密码或服务可用。
 
 ### 游戏程序集
 
-桌面 mod 对照快照锁 `bazaarplusplus-mod/build/game-libs.lock.json` 指向的 Game Assembly Snapshot 编译（词条见根 `GLOSSARY.md`，决定见 [ADR 0004](adr/0004-pinned-game-assembly-snapshots.md)）。`bazaarplusplus-mod/build/ManagedPath.props` 优先采用已下载的锁定快照，也可复用版本与锁条目一致的本机 Steam 安装。新 clone 在 `just setup` 之后执行一次：
+桌面 mod 对照快照锁 `bazaarplusplus-mod/build/game-libs.lock.json` 指向的 Game Assembly Snapshot 编译（词条见根 `GLOSSARY.md`，决定见 [ADR 0004](adr/0004-snapshot-lock.md)）。`bazaarplusplus-mod/build/ManagedPath.props` 优先采用已下载的锁定快照，也可复用版本与锁条目一致的本机 Steam 安装。新 clone 在 `just setup` 之后执行一次：
 
 ```bash
 just mod::fetch macos online      # Windows 用 windows
@@ -33,13 +32,13 @@ just mod::fetch macos online      # Windows 用 windows
 
 它说不出来的约定：
 
-- 显式 `-p:ManagedPath`（或 `config.toml` `[machine]` 的 `BPP_MANAGED_PATH`）绕过锁解析，但只是换一种取包方式，不是换一套程序集：`mod::check` 里的 `lock-check` 对它解析到的目录核对，版本串被某个锁条目记录而 sha256 不一致即失败，不被任何条目记录只告警；`release::prepare` 则直接拒绝不对应任何锁条目的目录。
+- 显式 `-p:ManagedPath`（或 `config.toml` `[machine]` 的 `BPP_MANAGED_PATH`）绕过锁解析，但只是换一种取包方式，不是换一套程序集：`mod::check` 里的 `lock-check` 对 `BPP_MANAGED_PATH`（未设时为 `ManagedPath.props` 解析出的目录）核对，版本串被某个锁条目记录而 sha256 不一致即失败，不被任何条目记录只告警，只写在命令行上的 `-p:ManagedPath` 不经过这项核对；`release::prepare` 则直接拒绝不对应任何锁条目的目录。
 - 锁条目为空时 `mod::lock-check` 和 `release::check` 只告警；构建仍须解析所选渠道的锁条目，不会借用其他渠道的条目。
 - Linux 没有本机 Steam 安装，`ManagedPath.props` 默认取 macos 锁条目。云端 Claude session 由 `.claude/hooks/session-start.sh` 在启动时执行 `just mod::fetch macos online`，凭据来自云端环境变量 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID`；只编译 macOS 这一份程序集，Windows 程序集上的差异仍由 CI 的 Windows lane 发现。
 - installer 的 Rust 代码在 Linux 上也能编译并跑 `installer::check`、`installer::test`，前提是装好 [Tauri 的 Linux 系统依赖](https://tauri.app/start/prerequisites/)（云端由环境的 setup script 安装）。只在 macOS 或 Windows 上用到的代码要按平台加 `cfg`，否则 Linux 上的 Clippy 会报未使用；靠文件权限位制造失败的测试在 root 下用 `test_support::permission_bits_are_bypassed` 跳过。macOS 与 Windows 的实际行为仍由 CI 的对应 lane 验证。
-- 锁只通过 PR 推进。桌面条目由 `.github/workflows/steam-snapshot-watch.yml` 自动采集，它定时按渠道比较 Steam buildid 和锁，有实际变化时开 PR 并把 Mod 检查结果写进正文，由人合并。手动采集用 `just mod::steam-capture <platform> <channel>`，不需要本机安装游戏（[ADR 0015](adr/0015-steam-snapshot-capture.md)）。没有 Steam 登录时，在挂了对应 Steam 分支的机器上 `just mod::snapshot`。两种方式都要再 `just mod::publish <platform> <channel>` 上传私有存储，然后提交锁文件。
+- 锁只通过 PR 推进。桌面条目由 `.github/workflows/steam-snapshot-watch.yml` 自动采集，它定时按渠道比较 Steam buildid 和锁，有实际变化时开 PR 并把 Mod 检查结果写进正文，由人合并。手动采集用 `just mod::steam-capture <platform> <channel>`，不需要本机安装游戏（[ADR 0004](adr/0004-snapshot-lock.md)）。没有 Steam 登录时，在挂了对应 Steam 分支的机器上 `just mod::snapshot`。两种方式都要再 `just mod::publish <platform> <channel>` 上传私有存储，然后提交锁文件。
 - Steam 凭据由操作员提供，存在配置目录的 `keys/`：`just mod::steam-login` 在终端登录并写入 `steam-snapshot-login.json`；`steam-beta-passwords.json` 是一个 JSON 对象，键是 Steam 分支名，值是访问代码。`just secrets-sync` 把它们写入 `steam` GitHub Environment，这个 Environment 只允许 `master` 部署。任务报告登录或访问代码被拒绝时，更新对应文件并重新同步。
-- Android 每个来源一个键：`android-publisher`（发行商 APK）与 `android-play`（Google Play），快照是 Interop Snapshot（[ADR 0008](adr/0008-interop-snapshots-in-snapshot-lock.md)、[ADR 0019](adr/0019-android-launcher-adaptations.md)）。`just with-config release just mod::fetch android <publisher|play>` 打印 interop 目录，并把 Loader Release 解到 `game-libs/loader-<tag>/`；Android 工程导入 `bazaarplusplus-mod/build/InteropPath.props` 取 `InteropPath` 与 `LemonLoaderPath`，默认用 `android-publisher`，设环境变量 `BppAndroidSource=play`（或传 `-p:BppAndroidSource=play`）改用 Play 的条目。推进通常由 `android-apk-watch.yml` 完成（[发布文档](release.md#android-发布顺序)）；手动推进时 `just mod::snapshot-android <base.apk> [<split.apk> ...]` 按 `versionName` 写入对应的键，沿用这个键（为空时用另一个 Android 键）的工具链，只在 Linux x64 上生成 interop；在其他主机上要传 `--interop <dir>`，用对同一组 APK 生成好的目录。换工具链的选项见 `bun release/game-libs.ts --help`；Cpp2IL 用发布页的 Linux 二进制，并对照 GitHub 资产摘要核对。之后 `just mod::publish android <publisher|play>` 上传 interop、官方 APK 与工具链（APK 约 2.8 GB，一次流式上传），再提交锁文件。interop 归档以目录摘要为键而非自身摘要，所以 publish 会把已存的归档读回核对，内容不符就替换；macOS tar 若不带 `COPYFILE_DISABLE=1` 会把扩展属性打成 `._` 成员，Linux 上解出来就是多余文件，摘要随之改变。
+- Android 每个来源一个键：`android-publisher`（发行商 APK）与 `android-play`（Google Play），快照是 Interop Snapshot（[ADR 0004](adr/0004-snapshot-lock.md)）。`just with-config release just mod::fetch android <publisher|play>` 打印 interop 目录，并把 Loader Release 解到 `game-libs/loader-<tag>/`；Android 工程导入 `bazaarplusplus-mod/build/InteropPath.props` 取 `InteropPath` 与 `LemonLoaderPath`，默认用 `android-publisher`，设环境变量 `BppAndroidSource=play`（或传 `-p:BppAndroidSource=play`）改用 Play 的条目。推进通常由 `android-apk-watch.yml` 完成（[发布文档](release.md#android-发布顺序)）；手动推进时 `just mod::snapshot-android <base.apk> [<split.apk> ...]` 按 `versionName` 写入对应的键，沿用这个键（为空时用另一个 Android 键）的工具链，只在 Linux x64 上生成 interop；在其他主机上要传 `--interop <dir>`，用对同一组 APK 生成好的目录。换工具链的选项见 `bun release/game-libs.ts --help`；Cpp2IL 用发布页的 Linux 二进制，并对照 GitHub 资产摘要核对。之后 `just mod::publish android <publisher|play>` 上传 interop、官方 APK 与工具链（APK 约 2.8 GB，一次流式上传），再提交锁文件。interop 归档以目录摘要为键而非自身摘要，所以 publish 会把已存的归档读回核对，内容不符就替换；macOS tar 若不带 `COPYFILE_DISABLE=1` 会把扩展属性打成 `._` 成员，Linux 上解出来就是多余文件，摘要随之改变。
 
 ## 环境与依赖
 
@@ -48,20 +47,20 @@ just mod::fetch macos online      # Windows 用 windows
 | 范围 | 版本来源 | 安装依赖 |
 | --- | --- | --- |
 | just | 本仓库用 `just 1.58.0` 验证 | macOS `brew install just`；Windows `winget install --id Casey.Just --exact` |
-| 根发布工具、`packages/*`、installer、site、ui-docs | 根 `package.json` 的 `packageManager` 与各自 `engines` | 根目录 `bun install --frozen-lockfile`；site 和 ui-docs 另需 `bun run playwright install chromium`（`site::e2e` 和 `ui-docs::test` 需要） |
-| server、bot | 各自 `package.json` 的 `engines` 与 `packageManager` | 各自目录 `bun install --frozen-lockfile` |
+| 根发布工具、`packages/*`、installer、site、ui-docs | 根 `package.json` 的 `packageManager` 与 `engines`；installer 声明相同版本 | 根目录 `bun install --frozen-lockfile`；site 和 ui-docs 另需 `bun run playwright install chromium`（`site::e2e` 和 `ui-docs::test` 需要） |
+| server、bot | 与根 `package.json` 相同的 `packageManager` 与 `engines`，`scripts/workspace-topology.test.ts` 校验各处一致 | 各自目录 `bun install --frozen-lockfile` |
 | mod | `bazaarplusplus-mod/global.json`；快照锁指向的游戏程序集，见[游戏程序集](#游戏程序集) | .NET restore |
 | installer Rust | `bazaarplusplus-installer/rust-toolchain.toml`；[Tauri 系统依赖](https://tauri.app/start/prerequisites/) | locked Cargo |
 | analyzer | `bazaarplusplus-analyzer/.python-version`、uv | analyzer 目录 `uv sync --locked` |
 | Android App | `bazaarplusplus-android/toolchain.lock.json`（JDK、AGP、SDK）、Gradle wrapper | JDK 由 `JAVA_HOME` 指定；Android SDK 由 `ANDROID_HOME` 或 `local.properties` 指定，装好锁定的 platform 和 build-tools；Gradle 依赖由 wrapper 下载 |
 
-Windows 在 Git Bash 中执行 just，`bash`、`just` 和语言工具链都要在 PATH 上。`JUSTFILE` 的 shell 保持 Bash：参数转发依赖 Bash 的位置参数。Windows 原生构建另需 PowerShell 7.6.0 或更高版本；正式包的平台工具链和签名材料见[产品发布](release.md)。
+Windows 在 Git Bash 中执行 just，`bash`、`just` 和语言工具链都要在 PATH 上。`JUSTFILE` 的 shell 保持 Bash：参数转发依赖 Bash 的位置参数。正式包的平台工具链和签名材料见[产品发布](release.md)。
 
 ### 根工具
 
-根工具是 `release/`、`scripts/`、`.github/scripts/`、`design/`、`bazaarplusplus-mod/scripts/` 和 `.agents/skills/*/scripts/` 里的 TypeScript。它们共用根目录的一套工具链：`tsconfig.json`（严格类型检查）、`vite.config.ts`（`lint` 块拦住绕过类型检查的写法，`fmt` 块管格式）和 `vitest.config.ts`（`release` 和 `tooling` 两个测试项目）。根目录的 lint 和格式化覆盖除各 `bazaarplusplus-*` 项目（`bazaarplusplus-mod/scripts/` 除外）和 Markdown 以外的所有文件，包括 `design/`。门禁是 `just commands-check` 和 `just release::test`。项目自己的脚本留在项目里，用项目的门禁，例如 installer 的 `scripts/`：Bun 也直接运行它们，所以 `bazaarplusplus-installer/scripts/tsconfig.json` 继承根目录的编译选项。
+根工具是 `release/`、`scripts/`、`.github/scripts/`、`design/`、`bazaarplusplus-mod/scripts/` 和 `.agents/skills/*/scripts/` 里的 TypeScript。它们共用根目录的一套工具链：`tsconfig.json`（严格类型检查）、`vite.config.ts`（`lint` 块拦住绕过类型检查的写法，`fmt` 块管格式）和 `vitest.config.ts`（测试项目）。根目录的 lint 和格式化覆盖除各 `bazaarplusplus-*` 项目（`bazaarplusplus-mod/scripts/` 除外）、`packages/ui` 和 Markdown 以外的所有文件，包括 `design/`。门禁是 `just commands-check` 和 `just release::test`。项目自己的脚本留在项目里，用项目的门禁，例如 installer 的 `scripts/`：Bun 也直接运行它们，所以 `bazaarplusplus-installer/scripts/tsconfig.json` 继承根目录的编译选项。
 
-根工具、packages/ui、installer、site 和 ui-docs 用 Vite+（`vp`）：`vp check` 一次跑格式、lint 和类型检查，`vp test` 跑 Vitest，`vp build` 构建，`vp pack` 打包 `@bazaarplusplus/ui`；oxlint 和 oxfmt 的版本由 `vite-plus` 固定。server 与 bot 仍直接用 oxlint、oxfmt 和 Vitest 4，因为 `@cloudflare/vitest-pool-workers` 还不支持 Vite+ 自带的 Vitest 5（[ADR 0017](adr/0017-vite-plus.md)）。各项目使用同一组格式选项（根工具、packages/ui、installer、site、ui-docs 在 `vite.config.ts` 的 `fmt` 块，server 与 bot 在 `.oxfmtrc.json`），只有忽略路径不同。改格式选项时一起改。
+根工具、packages/ui、installer、site 和 ui-docs 用 Vite+（`vp`）：`vp check` 一次跑格式、lint 和类型检查，`vp test` 跑 Vitest，`vp build` 构建，`vp pack` 打包 `@bazaarplusplus/ui`；oxlint 和 oxfmt 的版本由 `vite-plus` 固定。server 与 bot 仍直接用 oxlint、oxfmt 和 Vitest 4，因为 `@cloudflare/vitest-pool-workers` 还不支持 Vite+ 自带的 Vitest 5（[ADR 0017](adr/0017-vite-plus.md)）。各项目使用同一组格式选项，只有忽略路径不同。选项写在三处：`scripts/web-vite.ts` 的 `webFmt`（packages/ui、installer、site、ui-docs 共用）、根 `vite.config.ts` 的 `fmt` 块、server 与 bot 的 `.oxfmtrc.json`；改格式选项时三处一起改。
 
 - Bun 直接运行 `.ts` 文件，没有单独的构建步骤。继续限制为可擦除的语法：`erasableSyntaxOnly` 拒绝 enum、namespace 和参数属性。相对 import 写 `.ts` 扩展名。类型 import 写成 `import type`，避免隐式运行时依赖。
 - 新脚本按用途放：发布模块放 `release/`，开发者工具和共享 helper 放 `scripts/`（Android 设备工具在 `scripts/android/`，开发维护脚本在 `scripts/dev/`），只给 CI 用的放 `.github/scripts/`。测试和模块放在同一目录，命名为 `<模块>.test.ts`。
@@ -87,11 +86,13 @@ Mod 的自动更新只开放测试工具白名单。编译期依赖同样可能�
 
 云端 Actions 按用途命名为 `CI /`（代码验证）、`Security /`（安全扫描）、`Delivery /`（发布部署）和 `Operations /`（后台任务与依赖维护）。代码验证由 `.github/scripts/checks-scope.ts` 的 `classifyChanges` 选择项目，`planRun` 决定是否附加快照兼容性和性能检查；`.github/workflows/checks.yml` 执行计划，汇总消费同一份范围清单并显示本次计划验证的内容。PR 比较 merge-base 到 head，master push 比较 before 到 after，删除与重命名的新旧路径都参与分类。项目自己的命令 recipe 只选择本项目及根工具；已识别的仓库元数据、非契约文档、`design/**/*.md`（非删除）及仅由根工具使用的 `release/` / `scripts/` 模块只选根工具。未知共享输入或无法取得可靠 diff 时仍全量验证。跨项目契约扩展到消费者；未登记的源码依赖（含 `release/`、`scripts/` 与 `design/` 的传递导入）由根工具测试阻止规则漂移。
 
-Site 的 `site::ci` 在同一次验证中复用构建产物：部署预检和浏览器测试检查的是同一份 `dist`，独立的本地 preview 和 e2e 仍先构建。`deploy-site.yml` 在 `master` push 的预览部署只执行 `site::build`（PR 门禁已跑过完整 `site::ci`），手动部署仍执行 `site::check site::test`；`deploy-ui-docs.yml` 在 `master` push 的生产部署执行 `ui-docs::check` 与单元测试、跳过已在 PR 跑过的 Playwright E2E，手动部署仍执行完整 E2E。
+Site 的 `site::ci` 在同一次验证中复用构建产物：部署预检和浏览器测试检查的是同一份 `dist`，独立的本地 preview 和 e2e 仍先构建。`deploy-site.yml` 在 `master` push 的预览部署只执行 `site::build`，手动部署执行 `site::check site::test`；`deploy-ui-docs.yml` 直接部署生产，push 和手动都执行完整的 `ui-docs::check ui-docs::test`（含 Playwright E2E）。
 
 Android App 的 `android::ci` 在同一次 Gradle 调用中完成 `check` 和 `test` 的任务，省去第二次启动与配置；本地仍可独立执行这两个门禁。
 
-`Checks summary` 要求分类成功，且所有选中的 job 真正成功；未选中的不阻塞，选中后失败、取消或意外跳过会阻塞。Mod 的共享源码、测试与构建输入仍验证 Desktop Host 和 Android Host；只有桌面 Host 的 C# 源码改动不选择 Android，桌面目录中的共享图片和 JSON 仍选择两种 Host。Mod 文档只在 macOS 执行包含文档约束的测试，删除根文档或 `design/` 文档时只触发根工具、Installer 前端和 Mod macOS 的链接检查。Installer 前端只消费已提交绑定，原生输入在 macOS 重新生成绑定并检查 diff，依据见 [Installer ADR 0004](../bazaarplusplus-installer/docs/adr/0004-tauri-specta-command-bindings.md)。Windows 的触发提高到构建、依赖、工具链和显式 Windows 路径等输入变化；具体路径由分类器维护。普通共享源码中仅 Windows 生效的问题，允许推迟到发布验证发现。
+成员（`author_association` 为 OWNER、MEMBER 或 COLLABORATOR）的 PR 由本地验证，云端不选择任何项目，`Checks summary` 直接通过；修改 `VERSION` 的发布 PR 全量验证。Dependabot、自动化和外部贡献者的 PR 没有本地验证，仍按改动范围选择项目。成员 PR 引入的问题可能到发布 PR 或下一个机器人 PR 才在云端发现。
+
+`Checks summary` 要求分类成功，且所有选中的 job 真正成功；未选中的不阻塞，选中后失败、取消或意外跳过会阻塞。Mod 的共享源码、测试与构建输入仍验证 Desktop Host 和 Android Host；只有桌面 Host 的 C# 源码改动不选择 Android，桌面目录中的共享图片和 JSON 仍选择两种 Host。任何项目的 Markdown 改动都选择根工具，由 `scripts/docs-hygiene.test.ts` 检查链接、锚点和行号引用；Mod 文档另在 macOS 执行 Mod 自己的文档约束测试，删除根文档或 `design/` 文档时只触发根工具、Installer 前端和 Mod macOS 的链接与路径引用检查。Installer 前端只消费已提交绑定，原生输入在 macOS 重新生成绑定并检查 diff，依据见 [Installer ADR 0004](../bazaarplusplus-installer/docs/adr/0004-tauri-specta-command-bindings.md)。Windows 的触发提高到构建、依赖、工具链和显式 Windows 路径等输入变化；具体路径由分类器维护。普通共享源码中仅 Windows 生效的问题，允许推迟到发布验证发现。
 
 staging/ptr 的 CompatCheck 编译只在 Snapshot Lock 更新、手动检查和桌面发布前执行；墙钟性能测试只在手动检查和桌面发布前执行，退出日常云端门禁。手动入口可按 scope/platform 显式选择平台并执行扩展检查，生成 `Manual checks (<scope>/<platform>)`，不能替代 PR 的 `Checks summary`。不可靠 diff 的自动运行保守补齐双平台及兼容检查。安全扫描（`codeql.yml`）由 `.github/scripts/codeql-scope.ts` 按改动语言独立裁剪，汇总为 `CodeQL summary` 门禁，每周定时全量扫描两种语言；`dependency-review.yml` 独立运行，不参与范围裁剪。
 
@@ -101,9 +102,9 @@ staging/ptr 的 CompatCheck 编译只在 Snapshot Lock 更新、手动检查和�
 
 游戏程序集快照只存在于私有存储，不进公开仓库或 Actions cache。Mod job 使用 `CLOUDFLARE_API_TOKEN` 和账号变量 `CLOUDFLARE_ACCOUNT_ID`；Dependabot 也要注册对应 secrets。被选中的仓库内 job 缺凭据会失败。fork PR 保留明确的跳过例外，汇总说明未验证游戏兼容性；合并前仍需本地验证证据，不能把跳过当作通过。
 
-配置静态检查不能证明机器人已经成功更新锁文件；首次启用及工具链升级后需查看 Dependabot 的实际更新日志，尤其是它的包管理器支持范围尚未覆盖仓库所用版本时。新的 CI 检查需在 GitHub 首轮成功后再设为必需检查。
+配置静态检查不能证明机器人已经成功更新锁文件；工具链升级后需查看 Dependabot 的实际更新日志，尤其是它的包管理器支持范围尚未覆盖仓库所用版本时。新的 CI 检查需在 GitHub 首轮成功后再设为必需检查。
 
-自动合并工作流只执行目标分支的可信脚本，通过 API 读取 PR 数据，不执行 PR 代码。仓库须开启 auto-merge 和 Actions 审批权限；分支规则继续执行审批和必需检查要求，脚本不再重复维护检查清单。GitHub 原生 auto-merge 等待这些要求满足，不使用管理员绕过。工作流摘要显示跳过、等待合并或已合并的结果；首次配置完仓库权限后，可重跑机器人工作流。
+自动合并工作流只执行目标分支的可信脚本，通过 API 读取 PR 数据，不执行 PR 代码。仓库须开启 auto-merge 和 Actions 审批权限；分支规则继续执行审批和必需检查要求，脚本不再重复维护检查清单。GitHub 原生 auto-merge 等待这些要求满足，不使用管理员绕过。工作流摘要显示跳过、等待合并或已合并的结果。
 
 组织策略禁止 Actions 审批时，符合条件的 PR 仍可登记 auto-merge，但保留人工 Approve；组织管理员放开该权限后才可自动审批。两种情况均不取消审批或 CI 要求。
 

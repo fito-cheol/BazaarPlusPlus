@@ -76,13 +76,35 @@ test('root documents, each project and global inputs select their daily gates', 
     ['bazaarplusplus-installer/package.json'],
     ['installer', 'installer-windows', 'release']
   );
-  expectScopes(['bazaarplusplus-mod/docs/MEMORY.md'], ['mod-macos']);
+  expectScopes(['bazaarplusplus-mod/docs/MEMORY.md'], ['mod-macos', 'release']);
   expectScopes(
     ['bazaarplusplus-mod/src/BazaarPlusPlus.Mobile/Ui/ScrollTracker.cs'],
     ['mod']
   );
   expectScopes(['bazaarplusplus-analyzer/src/main.py'], ['analyzer']);
   expectScopes(['bazaarplusplus-site/src/main.tsx'], ['site']);
+  for (const project of ['server', 'bot'])
+    for (const file of [
+      'package.json',
+      'bunfig.toml',
+      '.oxfmtrc.json',
+      '.oxlintrc.json'
+    ])
+      expectScopes([`bazaarplusplus-${project}/${file}`], [project, 'release']);
+  for (const project of ['site', 'ui-docs'])
+    expectScopes(
+      [`bazaarplusplus-${project}/bunfig.toml`],
+      [project, 'release']
+    );
+  expectScopes(
+    ['tsconfig.web.json'],
+    ['ui', 'site', 'ui-docs', 'installer-frontend', 'release']
+  );
+  expectScopes(
+    ['scripts/web-vite.ts'],
+    ['ui', 'site', 'ui-docs', 'installer', 'release']
+  );
+  expectScopes(['scripts/card-art-dev.ts'], ['site', 'ui-docs', 'release']);
   for (const file of [
     'VERSION',
     'bun.lock',
@@ -108,14 +130,17 @@ test('shared inputs select owners and every contract consumer', () => {
       'bazaarplusplus-server/contracts/mod-api-errors.json',
       ['server', 'mod', 'analyzer', 'bot']
     ],
-    ['bazaarplusplus-server/docs/api-reference.md', ['server', 'mod', 'bot']],
+    [
+      'bazaarplusplus-server/docs/api-reference.md',
+      ['server', 'mod', 'bot', 'release']
+    ],
     [
       'bazaarplusplus-analyzer/contracts/v6/hero-aliases.json',
       ['analyzer', 'mod', 'site', 'installer', 'bot']
     ],
     [
       'bazaarplusplus-analyzer/docs/specs/consumer-data-contract.md',
-      ['analyzer', 'mod', 'site', 'installer', 'bot']
+      ['analyzer', 'mod', 'site', 'installer', 'bot', 'release']
     ],
     [
       'bazaarplusplus-mod/docs/contracts/run-payload-v6.md',
@@ -224,6 +249,67 @@ test('Card Catalog gates follow the contract, standalone CLI and embedded export
     [crate + 'src/main.rs', 'bazaarplusplus-installer/src-tauri/Cargo.lock'],
     [...catalog, 'installer-macos', 'installer-windows']
   );
+  expectScopes(
+    [crate + 'src/premium-card-v1.json'],
+    [
+      'ui',
+      'installer-frontend',
+      'site',
+      'ui-docs',
+      'release',
+      'bot',
+      'card-catalog'
+    ]
+  );
+  expectScopes(
+    [crate + 'tests/card-catalog.test.rs'],
+    [
+      'ui',
+      'installer-frontend',
+      'site',
+      'ui-docs',
+      'release',
+      'bot',
+      'card-catalog'
+    ]
+  );
+  expectScopes(
+    ['packages/ui/src/catalog/api-surface.snapshot.json'],
+    ['ui', 'installer-frontend', 'site', 'ui-docs']
+  );
+});
+
+test('web contracts fan out to Site and governance contracts retain release coverage', () => {
+  expectScopes(
+    ['bazaarplusplus-server/src/modules/web-account-api.ts'],
+    ['server', 'site']
+  );
+  expectScopes(
+    ['bazaarplusplus-server/contracts/web-api.openapi.json'],
+    ['server', 'site']
+  );
+  expectScopes(
+    ['governance/domain/heroes.json'],
+    ['release', 'ui', 'site', 'analyzer', 'bot', 'mod']
+  );
+});
+
+test('local verifier bypass still runs the release gate for contracts', () => {
+  const plan = planRun({
+    eventName: 'pull_request',
+    event: {
+      pull_request: {
+        author_association: 'MEMBER',
+        base: { sha: 'b'.repeat(40) },
+        head: { sha: 'c'.repeat(40) }
+      }
+    },
+    runGit: (args) =>
+      args[0] === 'merge-base'
+        ? 'a'.repeat(40)
+        : 'M\0governance/domain/heroes.json\0'
+  });
+  assert.deepEqual(selected(plan), ['release']);
 });
 
 test('deletions and cross-directory moves include old and new consumers', () => {
@@ -447,7 +533,7 @@ test('release, workspace scripts and agent configs select only their real consum
     'scripts/qqbot/hero-report.ts',
     'scripts/android/setup-device.ts',
     'scripts/just.test.ts',
-    '.agents/setup',
+    '.agents/skills/walkthrough/SKILL.md',
     '.claude/hooks/session-start.sh',
     '.github/scripts/codeql-scope.ts',
     '.github/scripts/checks-scope.test.ts'
@@ -511,7 +597,7 @@ test('every executable or data reference from projects into shared tooling and t
   const TS_IMPORT =
     /^\s*(?:import|export)\s+(?!type\s)[^;'"]*?\bfrom\s+['"](\.[^'"]+)['"]|^\s*import\s+['"](\.[^'"]+)['"]|\bimport\(\s*['"](\.[^'"]+)['"]\s*\)/gm;
   const RELATIVE_ROOT_REF =
-    /(?:\.\.\/)+(?:release|scripts|design|packages\/ui\/src\/catalog)\/[\w./-]+/g;
+    /(?:\.\.\/)+(?:governance|release|scripts|design|packages\/ui\/src\/catalog)\/[\w./-]+/g;
   const resolveRelative = (
     fromFile: string,
     specifier: string
@@ -531,6 +617,7 @@ test('every executable or data reference from projects into shared tooling and t
     target.startsWith('release/') ||
     target.startsWith('scripts/') ||
     target.startsWith('design/') ||
+    target.startsWith('governance/') ||
     target === 'packages/ui/catalog.ts' ||
     target.startsWith('packages/ui/src/catalog/');
 
@@ -627,7 +714,12 @@ test('Installer build inputs request Windows while ordinary source uses macOS', 
     'index.html',
     'static/image.png'
   ]) {
-    expectScopes([`bazaarplusplus-installer/${file}`], ['installer-frontend']);
+    expectScopes(
+      [`bazaarplusplus-installer/${file}`],
+      file.endsWith('.md')
+        ? ['installer-frontend', 'release']
+        : ['installer-frontend']
+    );
   }
   for (const file of [
     'src-tauri/build.rs',
@@ -885,10 +977,11 @@ test('repository metadata and project recipes do not fan out to all platforms', 
     ],
     ['mod', 'release']
   );
-  expectScopes(
-    ['packages/ui/package.json'],
-    ['ui', 'installer-frontend', 'site', 'ui-docs', 'release']
-  );
+  for (const file of ['packages/ui/package.json', 'packages/ui/README.md'])
+    expectScopes(
+      [file],
+      ['ui', 'installer-frontend', 'site', 'ui-docs', 'release']
+    );
   expectScopes(['bazaarplusplus-site/site.just'], ['site', 'release']);
   expectScopes(['bazaarplusplus-site/package.json'], ['site', 'release']);
   expectScopes(['bazaarplusplus-site/src/windows.ts'], ['site']);
@@ -947,4 +1040,38 @@ test('extended checks belong only to selected desktop Mod jobs', () => {
     assert.equal(plan.performance, false, file);
   }
   assert.equal(planChecks({ eventName: 'push', event: {} }).performance, false);
+});
+
+test('member pull requests run no lanes unless they change VERSION; bot and outside pull requests keep theirs', () => {
+  const pullRequest = (association: string | undefined, file: string) =>
+    planChecks({
+      eventName: 'pull_request',
+      event: {
+        pull_request: {
+          head: { sha: 'b'.repeat(40) },
+          base: { sha: 'a'.repeat(40) },
+          author_association: association
+        }
+      },
+      runGit: ([command]) =>
+        command === 'merge-base' ? 'a'.repeat(40) : `M\0${file}\0`
+    });
+  const source = 'bazaarplusplus-mod/src/BazaarPlusPlus.Core/Example.cs';
+  for (const association of ['OWNER', 'MEMBER', 'COLLABORATOR']) {
+    const member = pullRequest(association, source);
+    assert.deepEqual(selected(member.plan), [], association);
+    assert.equal(member.local, true, association);
+    const release = pullRequest(association, 'VERSION');
+    assert.deepEqual(selected(release.plan), [...SCOPES].sort(), association);
+    assert.equal(release.local, false, association);
+  }
+  for (const association of ['CONTRIBUTOR', 'NONE', undefined]) {
+    const other = pullRequest(association, source);
+    assert.deepEqual(
+      selected(other.plan),
+      ['mod-android', 'mod-macos'],
+      String(association)
+    );
+    assert.equal(other.local, false, String(association));
+  }
 });

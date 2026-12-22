@@ -14,6 +14,10 @@ check:
 test:
     bun run test --project release
 
+# Inspect reference-aware R2 retention. The command is read-only unless --apply is explicit.
+r2-gc *args:
+    bun scripts/workspace.ts run release -- bun release/r2-gc.ts "$@"
+
 # Prepare one platform Payload; optional arguments are MSBuild properties.
 [arg('platform', pattern='macos|windows|android')]
 prepare platform *args:
@@ -38,7 +42,7 @@ mirror platform *args:
 verify-mirror *args:
     bun release/cli.ts verify-mirror "$@"
 
-# Publish every platform at VERSION; with --platform, publish one platform's manifest.
+# Publish Windows and macOS at VERSION; with --platform, publish one platform's manifest (Android only this way).
 promote *args:
     bun scripts/workspace.ts run release -- bun release/cli.ts promote "$@"
 

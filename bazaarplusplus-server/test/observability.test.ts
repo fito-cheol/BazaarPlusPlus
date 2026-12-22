@@ -2,11 +2,17 @@ import { env } from 'cloudflare:test';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import worker from '../src/index';
-import { logEvent } from '../src/observability';
+import { contractVersion, logEvent } from '../src/observability';
 import { makeBundleFixture, uploadRequest } from './fixtures/bundle';
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+test('contract versions accept bounded tokens and collapse untrusted values', () => {
+  expect(contractVersion('6.5.0')).toBe('6.5.0');
+  expect(contractVersion('https://example.invalid/version')).toBe('unknown');
+  expect(contractVersion('v'.repeat(65))).toBe('unknown');
 });
 
 test('exact forbidden fields are omitted and reported in encounter order', () => {
@@ -145,11 +151,36 @@ test('structured logs omit caller identities, secrets, bodies and presigned URLs
     (await worker.fetch(uploadRequest(fixture.body, fixture.headers), env))
       .status
   ).toBe(201);
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response(JSON.stringify({ id: account, userName: 'Player' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    })
+  );
+  const sessionRes = await worker.fetch(
+    new Request('https://mod-api-v6.bazaarplusplus.com/ghost-battles/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        game_token: 'sensitive-game-token-must-not-be-logged',
+        game_account_id: account,
+        platform: 'Steam',
+        flavor: 'Paid'
+      })
+    }),
+    env
+  );
+  fetchSpy.mockRestore();
+  expect(sessionRes.status).toBe(200);
+  const { session_token: sessionToken } = await sessionRes.json<{
+    session_token: string;
+  }>();
   expect(
     (
       await worker.fetch(
         new Request(
-          `https://mod-api-v6.bazaarplusplus.com/ghost-battles?player_account_id=${account}`
+          `https://mod-api-v6.bazaarplusplus.com/ghost-battles?player_account_id=${account}`,
+          { headers: { Authorization: `Bearer ${sessionToken}` } }
         ),
         env
       )
@@ -158,8 +189,11 @@ test('structured logs omit caller identities, secrets, bodies and presigned URLs
 
   const output = JSON.stringify([...log.mock.calls, ...error.mock.calls]);
   expect(output).not.toContain(account);
+  expect(output).not.toContain('sensitive-game-token-must-not-be-logged');
+  expect(output).not.toContain(sessionToken);
   expect(output).not.toContain(env.BUNDLE_SYNC_TOKEN);
   expect(output).not.toContain(env.BAZAARDB_DELIVERY_TOKEN);
   expect(output).not.toContain(env.R2_PRESIGN_SECRET_ACCESS_KEY);
+  expect(output).not.toContain(env.ACCOUNT_CODE_SECRET);
   expect(output).not.toContain('X-Amz-');
 });

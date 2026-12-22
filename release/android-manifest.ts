@@ -25,8 +25,6 @@ import {
   candidateBuildId,
   candidateKey,
   assertMirrorUrl,
-  managedPayloadKey,
-  managedPayloadChunkIndexKey,
   managedChunksBaseUrl
 } from './manifest-core.ts';
 import type {
@@ -41,7 +39,7 @@ export type AndroidLoader = Pick<LoaderPin, 'tag' | 'sha256'>;
 
 export type AndroidAdaptations = Record<AndroidSource, AndroidAdaptation>;
 
-// Older Apps and mods read the publisher's adaptation from the top-level fields (ADR 0019).
+// Older Apps and mods read the publisher's adaptation from the top-level fields (ADR 0012).
 export type AndroidReleaseFacts = {
   app: AndroidAppDownload;
   managedPayload: ManagedPayloadDownload;
@@ -51,13 +49,12 @@ export type AndroidReleaseFacts = {
   selfUpdatable: boolean;
   historyDatabaseUserVersion: number;
   nonManagedPayloadDigest: string;
-  adaptations?: AndroidAdaptations;
+  adaptations: AndroidAdaptations;
 };
 
 export interface AndroidPlatformFragment
   extends FragmentIdentity, AndroidReleaseFacts {
   kind: 'android-app';
-  adaptations: AndroidAdaptations;
   installer?: undefined;
   updater?: undefined;
   signatureFile?: undefined;
@@ -120,7 +117,7 @@ export type AndroidCarriedReleaseOptions = Omit<
   'app' | 'selfUpdatable'
 >;
 
-// The Android App selects an adaptation by the installed game's signer (ADR 0019).
+// The Android App selects an adaptation by the installed game's signer (ADR 0012).
 export const ANDROID_GAME_SIGNERS: Readonly<Record<AndroidSource, string>> =
   Object.freeze({
     publisher:
@@ -425,17 +422,15 @@ function validateAndroidRelease(
     throw new Error(`Unexpected Android App URL: ${app.url}`);
   assertInteropRecord(release.interop, `${platform} ${version}`);
   const { adaptations } = release;
-  // A manifest promoted before ADR 0019 has one Managed Payload per version.
-  const baseManagedKey = adaptations
-    ? androidManagedPayloadKey(version, 'publisher')
-    : managedPayloadKey(version, platform);
+  const baseManagedKey = androidManagedPayloadKey(version, 'publisher');
   const managedKey =
     buildId === undefined
       ? baseManagedKey
       : candidateKey(version, buildId, baseManagedKey);
-  const baseChunkIndexKey = adaptations
-    ? androidManagedPayloadChunkIndexKey(version, 'publisher')
-    : managedPayloadChunkIndexKey(version, platform);
+  const baseChunkIndexKey = androidManagedPayloadChunkIndexKey(
+    version,
+    'publisher'
+  );
   const managedChunkIndexKey =
     buildId === undefined
       ? baseChunkIndexKey
@@ -452,8 +447,10 @@ function validateAndroidRelease(
     `${RELEASE_BASE_PATH}/${managedKey}`
   )
     throw new Error(`Unexpected Managed Payload URL: ${managedPayload.url}`);
-  if (adaptations === undefined) return;
-  if (!isDeepStrictEqual(Object.keys(adaptations), ANDROID_SOURCES))
+  if (
+    !adaptations ||
+    !isDeepStrictEqual(Object.keys(adaptations), ANDROID_SOURCES)
+  )
     throw new Error(
       `${platform} ${version} adaptations must be exactly ${ANDROID_SOURCES.join(', ')}`
     );
@@ -517,10 +514,6 @@ export function validateAndroidFragment(
       `${platform} platform fragment for ${version} is of kind ${JSON.stringify(fragment?.kind)}, not android-app`
     );
   assertFragmentIdentity(fragment, version, platform, buildId);
-  if (fragment.adaptations === undefined)
-    throw new Error(
-      `${platform} platform fragment for ${version} has no adaptations`
-    );
   validateAndroidRelease(fragment, version, platform, buildId);
   return fragment;
 }

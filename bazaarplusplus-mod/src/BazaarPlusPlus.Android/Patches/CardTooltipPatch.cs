@@ -176,6 +176,14 @@ internal static class CardTooltipRenderPatch
         {
             AndroidPatchHost.ReportProbeError("preview_switches", exception);
         }
+        try
+        {
+            AndroidPatchHost.Features?.RunSkillImpactTooltip?.Prepare(controller, tooltipData);
+        }
+        catch (Exception exception)
+        {
+            AndroidPatchHost.ReportProbeError("run_skill_impact", exception);
+        }
         AndroidPatchHost.Features?.EnchantPreview?.Prepare(tooltipData);
         AndroidUpgradePreviewValues.Prepare(tooltipData);
     }
@@ -183,35 +191,93 @@ internal static class CardTooltipRenderPatch
     [HarmonyFinalizer]
     private static void Finalizer()
     {
+        AndroidPatchHost.Features?.RunSkillImpactTooltip?.Clear();
         AndroidPatchHost.Features?.EnchantPreview?.Clear();
         AndroidUpgradePreviewValues.Return();
     }
 }
 
-[HarmonyPatch(typeof(EffectBlockRenderer), nameof(EffectBlockRenderer.RenderPassive))]
+// RenderPassive and RenderPassiveEffectTextBlock take a by-ref list of native structs.
+// Read the rendered slots after the handler returns the list to its pool.
+[HarmonyPatch(typeof(CardTooltipTypeHandler), nameof(CardTooltipTypeHandler.RenderPassiveEffects))]
 internal static class EnchantPreviewPassivePatch
 {
     [HarmonyPostfix]
-    private static void Postfix(EffectBlockRenderer __instance, string text)
+    private static void Postfix(CardTooltipController controller)
     {
         try
         {
+            var slots = controller.passiveEffectObjects;
+            if (slots == null || slots.Length == 0)
+                return;
+            // Keep the fitted label stable across pooled cards with different effect counts.
+            var passive = slots[slots.Length - 1];
+            if (passive == null)
+                return;
+            for (var index = slots.Length - 1; index >= 0; index--)
+            {
+                var slot = slots[index];
+                if (slot == null || string.IsNullOrEmpty(slot.textObject?.text))
+                    continue;
+                AppendPreviews(controller, slot);
+                break;
+            }
+            var text = passive.textObject?.text ?? string.Empty;
             var section = AndroidPatchHost.Features?.EnchantPreview?.TakePending(
-                __instance._passiveText.textObject
+                passive.textObject
             );
+            // TakePending restores the item's height. Restore the skill's height before
+            // fitting a new item on the same native label.
+            try
+            {
+                var features = AndroidPatchHost.Features;
+                features?.RunSkillImpactTooltip?.ApplyToPassive(
+                    controller,
+                    passive,
+                    text,
+                    EncounterPreviewPatch.PreviewTextPercent(features)
+                );
+            }
+            catch (Exception exception)
+            {
+                AndroidPatchHost.ReportProbeError("run_skill_impact", exception);
+            }
             if (section == null)
                 return;
-            __instance._passiveParentVisibility.SetVisible(true);
-            __instance._dividerParent?.SetActive(true);
-            __instance._passiveText.SetText(
-                string.IsNullOrEmpty(text) ? section : $"{text}\n{section}"
-            );
-            AndroidPatchHost.Features?.EnchantPreview?.Fit(__instance._passiveText.textObject);
+            ShowPassive(controller, passive);
+            passive.SetText(string.IsNullOrEmpty(text) ? section : $"{text}\n{section}");
+            AndroidPatchHost.Features?.EnchantPreview?.Fit(passive.textObject);
         }
         catch (Exception exception)
         {
             AndroidPatchHost.ReportProbeError("enchant_preview", exception);
         }
+    }
+
+    private static void AppendPreviews(
+        CardTooltipController controller,
+        CardEffectTooltipController slot
+    )
+    {
+        var original = slot.textObject?.text;
+        if (string.IsNullOrEmpty(original))
+            return;
+        var text = original;
+        PackageMerchantSummaryPatch.Append(controller, ref text);
+        EncounterPreviewPatch.Append(controller, ref text);
+        if (text != original)
+            slot.SetText(text);
+    }
+
+    internal static void ShowPassive(
+        CardTooltipController controller,
+        CardEffectTooltipController slot
+    )
+    {
+        controller.passiveEffectParentVisibilityControl?.SetVisible(true);
+        controller.dividerParent?.SetActive(true);
+        slot.SetVisible(true);
+        slot.ShowQuestBorder(false);
     }
 }
 

@@ -96,7 +96,7 @@ internal static class AndroidReplayItemSetupReadinessPatch
     }
 }
 
-[HarmonyPatch(typeof(ReplayState), nameof(ReplayState.SpawnCombatCards), new Type[0])]
+[HarmonyPatch(typeof(ReplayState), nameof(ReplayState.SpawnCombatCards), typeof(bool))]
 internal static class AndroidReplayBoardSpawnReadinessPatch
 {
     [HarmonyPostfix]

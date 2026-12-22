@@ -12,7 +12,9 @@ import {
 } from 'vite-plus/test';
 import {
   CardCatalog,
+  CardText,
   CardTile,
+  Board,
   SkillTile,
   createCardCatalogClient,
   useCardCatalog,
@@ -23,6 +25,8 @@ import {
 const en = 'text-en-00000000000000000000.json';
 const zh = 'text-zh-11111111111111111111.json';
 const art = '0123456789abcdef0123.webp';
+const stove = 'c017c0dd-af3c-47e0-b510-3661d9dcd7f2';
+const cooler = 'd5515ae3-b98d-4272-8add-82f441969ffe';
 const shiny = { tags: [], lines: [] };
 const heavy = { tags: ['Weapon'], lines: [] };
 
@@ -56,6 +60,8 @@ beforeEach(() => {
       },
       icons: {
         burn: art,
+        coins: art,
+        shield: art,
         bad: '../escape.webp'
       },
       names: { RADAR: 'Radar Module', SWORD: 'Sword', AILA: 'Aila' },
@@ -75,7 +81,38 @@ beforeEach(() => {
           enchantments: { Shiny: 0, Heavy: 1 }
         }
       },
-      names: { AILA: '爱伊拉' },
+      socketEffects: {
+        '38686c0c-ef93-4fb3-81ce-4f5f6d918f11': {
+          title: '音符 D（护盾）',
+          socketEffect: {
+            kind: 'musicNote',
+            musicNote: 'D',
+            tag: 'Shield',
+            icon: 'shield'
+          },
+          lines: [
+            {
+              id: 0,
+              available: true,
+              resolved: 'full',
+              tiers: ['Gold'],
+              segments: [
+                { text: '此处的' },
+                { keyword: 'Shield', label: '护盾' },
+                { text: '物品冷却时间缩短 ' },
+                {
+                  token: '{aura.0}',
+                  unit: 'percent',
+                  tiers: { Gold: 10 }
+                },
+                { text: '%' }
+              ]
+            }
+          ],
+          enchantments: {}
+        }
+      },
+      names: { AILA: '爱伊拉', [stove]: '炉灶', [cooler]: '冷却器' },
       tagLabels: {}
     }
   };
@@ -123,6 +160,43 @@ function Cards({ cards }: { cards: CardInput[] }) {
       card={card(item)}
     />
   ));
+}
+
+function SocketCardProbe() {
+  const { card } = useCardCatalog();
+  return (
+    <CardTile
+      card={card({
+        templateId: '38686c0c-ef93-4fb3-81ce-4f5f6d918f11',
+        type: 'Item',
+        tier: 'Gold',
+        enchant: null
+      })}
+    />
+  );
+}
+
+function SocketBoardProbe() {
+  const { card } = useCardCatalog();
+  const socket = {
+    ...card({
+      templateId: '38686c0c-ef93-4fb3-81ce-4f5f6d918f11',
+      type: 'SocketEffect',
+      tier: 'Gold',
+      enchant: null
+    }),
+    id: 'socket',
+    slot: 1,
+    size: 1 as const
+  };
+  return <Board cards={[socket]} emptyLabel="Empty" missingLabel="Missing" />;
+}
+
+function SocketNameProbe() {
+  const { name } = useCardCatalog();
+  return (
+    <div data-stove={name(stove) ?? ''} data-cooler={name(cooler) ?? ''} />
+  );
 }
 
 const input = (templateId: string | null, extra: Partial<CardInput> = {}) => ({
@@ -184,6 +258,107 @@ function ChromeProbe() {
 }
 
 describe('CardCatalog', () => {
+  it('spaces keyword icons only when they touch preceding content', async () => {
+    const shield = { keyword: 'Shield', label: '护盾' };
+    await act(async () =>
+      root.render(
+        <CardCatalog
+          source={{ base: '/catalog', revision: 'icon-gap' }}
+          locale="zh"
+        >
+          <CardText
+            unavailable="Unavailable"
+            line={{
+              id: 0,
+              available: true,
+              resolved: 'full',
+              tiers: ['Gold'],
+              segments: [
+                shield,
+                { text: '获得' },
+                shield,
+                { text: '+1' },
+                shield,
+                { text: 'Gain 1 ' },
+                { keyword: 'Shield', label: 'Shield' },
+                { text: '\n' },
+                shield,
+                { token: 'amount', tiers: { Gold: 10 } },
+                shield
+              ]
+            }}
+          />
+        </CardCatalog>
+      )
+    );
+    expect(
+      [...container.querySelectorAll('.bpp-keyword img')].map((icon) =>
+        icon.hasAttribute('data-adjacent')
+      )
+    ).toEqual([false, true, true, false, false, true]);
+  });
+
+  it('distinguishes currency from Gold tier words and keeps localized tag chips', async () => {
+    await act(async () =>
+      root.render(
+        <CardCatalog
+          source={{ base: '/catalog', revision: 'keywords' }}
+          locale="zh"
+        >
+          <CardText
+            unavailable="Unavailable"
+            keywords={{
+              enchant: { label: 'Enchant', description: 'Add an enchantment' },
+              gold: { label: 'Gold', description: 'Coins' },
+              weapons: { label: 'Weapons', description: 'Deal damage' }
+            }}
+            line={{
+              id: 0,
+              available: true,
+              resolved: 'full',
+              tiers: ['Gold'],
+              segments: [
+                { keyword: 'Gold', label: '黄金' },
+                { text: '级 ' },
+                { keyword: 'Gold', label: 'Gold' },
+                { text: '-tier ' },
+                { keyword: 'Gold', label: 'Gold' },
+                { text: ' tier ' },
+                { keyword: 'Enchants', label: 'Enchants' },
+                { keyword: 'small', label: 'Small' },
+                { keyword: 'Weapons', label: 'Weapons' },
+                { keyword: 'Gold', label: '金币' }
+              ]
+            }}
+          />
+        </CardCatalog>
+      )
+    );
+    const tiers = container.querySelectorAll('.bpp-keyword-gold.bpp-tier-gold');
+    expect([...tiers].map((node) => node.textContent)).toEqual([
+      '黄金',
+      'Gold',
+      'Gold'
+    ]);
+    expect(
+      container
+        .querySelector('.bpp-keyword-enchants.bpp-keyword-enchant')
+        ?.getAttribute('title')
+    ).toBe('Add an enchantment');
+    const coins = container.querySelectorAll('.bpp-keyword-gold img');
+    expect(coins).toHaveLength(1);
+    expect(coins[0].parentElement?.textContent).toBe('金币');
+    expect(coins[0].parentElement?.title).toBe('Coins');
+    expect(tiers[0].hasAttribute('title')).toBe(false);
+    const chips = container.querySelectorAll('.bpp-keyword-chip');
+    expect([...chips].map((node) => node.textContent)).toEqual([
+      'Small',
+      'Weapons'
+    ]);
+    expect(chips[0].hasAttribute('title')).toBe(false);
+    expect(chips[1].getAttribute('title')).toBe('Deal damage');
+  });
+
   it('names cards from the index in English, then from the Run, then by PvP or id', async () => {
     await render('en', 'en-names', [
       input('RADAR'),
@@ -220,6 +395,80 @@ describe('CardCatalog', () => {
     const dialog = document.querySelector('dialog')!;
     expect(dialog.querySelector('h2')?.textContent).toBe('雷达模块');
     expect(dialog.textContent).toContain('闪亮');
+  });
+
+  it('uses localized socket-effect Card Text for a known template before falling back', async () => {
+    await act(async () =>
+      root.render(
+        <CardCatalog
+          source={{ base: '/catalog/', revision: 'socket' }}
+          locale="zh"
+        >
+          <SocketCardProbe />
+        </CardCatalog>
+      )
+    );
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector('.bpp-card')?.getAttribute('aria-label')
+      ).toContain('音符 D（护盾）')
+    );
+    await act(async () =>
+      container.querySelector<HTMLElement>('.bpp-card')?.click()
+    );
+    await vi.waitFor(() => {
+      const dialog = document.querySelector('dialog');
+      expect(dialog?.textContent).toContain('10%');
+      expect(dialog?.textContent).toContain('护盾');
+    });
+  });
+
+  it('uses the catalog attribute icon alongside the note label', async () => {
+    await act(async () =>
+      root.render(
+        <CardCatalog
+          source={{ base: '/catalog/', revision: 'socket-icon' }}
+          locale="zh"
+        >
+          <SocketBoardProbe />
+        </CardCatalog>
+      )
+    );
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector('.bpp-socket-effect-icon-image')
+      ).not.toBeNull()
+    );
+    expect(
+      container
+        .querySelector<HTMLImageElement>('.bpp-socket-effect-icon-image')
+        ?.getAttribute('src')
+    ).toBe('/catalog/' + art);
+    expect(
+      container.querySelector('.bpp-socket-effect-note')?.textContent
+    ).toBe('♪ D');
+  });
+
+  it('keeps catalog names consistent with localized socket-effect titles', async () => {
+    await act(async () =>
+      root.render(
+        <CardCatalog
+          source={{ base: '/catalog/', revision: 'socket-names' }}
+          locale="zh"
+        >
+          <SocketNameProbe />
+        </CardCatalog>
+      )
+    );
+    await vi.waitFor(() =>
+      expect(container.querySelector('[data-stove]')).not.toBeNull()
+    );
+    expect(
+      container.querySelector('[data-stove]')?.getAttribute('data-stove')
+    ).toBe('火位');
+    expect(
+      container.querySelector('[data-cooler]')?.getAttribute('data-cooler')
+    ).toBe('冰位');
   });
 
   it('resolves portrait and emblem hero icons with alias normalization and rejects unsafe paths', async () => {
@@ -272,7 +521,7 @@ describe('CardCatalog', () => {
     await vi.waitFor(() => expect(names()).toEqual(['Renamed Sword']));
   });
 
-  it('retries a failed index fetch after remounting (ADR 0025)', async () => {
+  it('retries a failed index fetch after remounting', async () => {
     const saved = files['index.json'];
     delete files['index.json'];
     await render('en', 'retry-case', [input('SWORD')]);
@@ -329,6 +578,39 @@ describe('CardCatalog', () => {
       )
     );
     await vi.waitFor(() => expect(names()).toEqual(['Refreshed Sword']));
+    expect(calls).toBe(2);
+  });
+
+  it('refreshes active catalog subscriptions when the client is cleared', async () => {
+    let calls = 0;
+    let title = 'Active Sword';
+    const client = createCardCatalogClient({
+      fetch: async () => {
+        calls += 1;
+        return Response.json({
+          version: 4,
+          cards: {},
+          names: { SWORD: title }
+        });
+      }
+    });
+
+    await act(async () =>
+      root.render(
+        <CardCatalog
+          source={{ base: '/active-clear/' }}
+          locale="en"
+          client={client}
+        >
+          <Cards cards={[input('SWORD')]} />
+        </CardCatalog>
+      )
+    );
+    await vi.waitFor(() => expect(names()).toEqual(['Active Sword']));
+
+    title = 'Refreshed Active Sword';
+    client.clear();
+    await vi.waitFor(() => expect(names()).toEqual(['Refreshed Active Sword']));
     expect(calls).toBe(2);
   });
 

@@ -3,57 +3,57 @@
   "staleAfterDays": 30,
   "entries": {
     "macos-online": {
-      "gameVersion": "1.0.13176-prod-macos-arm64-2b11c7ea",
-      "sha256": "44b7148ea9fd9de492a1e539e70fc31eff95028728787a94c7afcdb64e085f5e",
-      "buildid": "26592248",
+      "gameVersion": "1.0.13639-prod-macos-arm64-1d386c65",
+      "sha256": "8b14333453feb2195b38f25118551b07c85f02e48a8419c541021436a92c43e1",
+      "buildid": "27551845",
       "steamBranch": "public",
-      "capturedAt": "2026-11-11T23:03:14.906Z"
+      "capturedAt": "2026-12-21T21:18:31.828Z"
     },
     "macos-staging": {
-      "gameVersion": "1.0.13409-staging-macos-arm64-467337d8",
-      "sha256": "2fd3dd887d19a9be04b031fae6dbdf9fb3c262f8a2a411a70645ddfcaa09011b",
-      "buildid": "27131094",
+      "gameVersion": "1.0.13628-staging-macos-arm64-c41a6018",
+      "sha256": "29ab3388298dcc1396d0486d7e83ae66934236aae132f524de62b1f8b8cf8443",
+      "buildid": "27524184",
       "steamBranch": "staging",
-      "capturedAt": "2026-12-04T04:50:20.889Z"
+      "capturedAt": "2026-12-19T09:40:08.450Z"
     },
     "macos-ptr": {
-      "gameVersion": "1.0.13121-ptr-macos-arm64-84d93d55",
-      "sha256": "ed23aacce484f6e140ab275eab97779e7b57c24815a75f0d072f57c38bea2717",
-      "buildid": "26511034",
+      "gameVersion": "1.0.13631-ptr-macos-arm64-c41a6018",
+      "sha256": "ba84960e7db1611b1989f30a73fb04e8e2f16206959d44680ac2a0a826f4b23f",
+      "buildid": "27534817",
       "steamBranch": "public_test_realm",
-      "capturedAt": "2026-11-07T20:29:34.479Z"
+      "capturedAt": "2026-12-19T19:20:22.577Z"
     },
     "windows-online": {
-      "gameVersion": "1.0.13175-prod-windows-x64-2b11c7ea",
-      "sha256": "cd15dd342fb312a432fbbcb9d76b87813aea7e6a2534ef8e5f68dc1c02f1e405",
-      "buildid": "26592248",
+      "gameVersion": "1.0.13638-prod-windows-x64-1d386c65",
+      "sha256": "0eedb68d072f1f4a480109a7d522877d74fa080fa236ec0fc4e29be444ad065b",
+      "buildid": "27551845",
       "steamBranch": "public",
-      "capturedAt": "2026-11-11T23:03:19.515Z"
+      "capturedAt": "2026-12-21T21:18:37.512Z"
     },
     "windows-staging": {
-      "gameVersion": "1.0.13408-staging-windows-x64-467337d8",
-      "sha256": "6a1b2fbc80a6cf9a88813d7a2b824e170e9550f7f74c91d62592348624cfa987",
-      "buildid": "27131094",
+      "gameVersion": "1.0.13624-staging-windows-x64-c41a6018",
+      "sha256": "81f778833ba6d2bf54cec3b3802998f8871b36f14cee8536bad867b9d11cf6dd",
+      "buildid": "27524184",
       "steamBranch": "staging",
-      "capturedAt": "2026-12-04T04:50:26.489Z"
+      "capturedAt": "2026-12-19T09:40:11.820Z"
     },
     "windows-ptr": {
-      "gameVersion": "1.0.13122-ptr-windows-x64-84d93d55",
-      "sha256": "f1e67357ff23b9570cf34a395164ca8e43601c260a42d4197d620fbfc2329730",
-      "buildid": "26511034",
+      "gameVersion": "1.0.13631-ptr-windows-x64-c41a6018",
+      "sha256": "7e65e8f8e4724bb8683a72ddf75948d59077158a0f02c94a797850ecfc7739e8",
+      "buildid": "27534817",
       "steamBranch": "public_test_realm",
-      "capturedAt": "2026-11-07T20:29:43.191Z"
+      "capturedAt": "2026-12-19T19:20:27.236Z"
     },
     "android-publisher": {
-      "gameVersion": "1.0.13269-production-android-337a7d86",
-      "versionCode": 13269,
-      "apkSha256": "7402d986a6bd0b2f89eb690f061c9d3551288e7a9c18b4647fbe2a232ed4a8db",
-      "apkEtag": "7366226ba513272c8660e40cdbf12d19",
+      "gameVersion": "1.0.13659-production-android-df7d0f55",
+      "versionCode": 13659,
+      "apkSha256": "985733d788152f36ee580098db08f9f3df72161559f33d7bd5ce59d622700c26",
+      "apkEtag": "76d7f3d4d0c709207192aa5fb7849daf-27",
       "splitApkSha256s": [],
-      "il2cppSha256": "ad25efb4eafd3be4621bc719d22554e5e4a03e514234af86a17e80984679f2f5",
-      "metadataSha256": "fbc4935c6180538ff4db544da75706704d509c39a02f0eb9fa6db2045c61e67a",
+      "il2cppSha256": "91bcadd464a8995d9689e87224d9d32679da28ac61ab974e73c880eea40e5208",
+      "metadataSha256": "60c8bab0acb676dfdf1e7ed5631331ca35c0d82326940d07a08d40c693a28dd0",
       "unityVersion": "6000.3.27f2",
-      "interopSha256": "164b571e1e7f41364ced7be6037e65a8f565f5d7f2b4bdc12a10c4946a215002",
+      "interopSha256": "e6192d8e8d118f650184b95e752db1b733e8a5915d967ed73239ea02a0ea1376",
       "loader": {
         "tag": "v0.7.4-android.4",
         "sha256": "e098b943b4f83baf219e9ce330be2aa0bc7c69e019f4968ee362bfb7aaee8506",
@@ -73,20 +73,20 @@
           "sha256": "52d49cc84918c112d5713a6de83269d33f03c4c7c3ed721fbd2c8c00adf4ca80"
         }
       },
-      "capturedAt": "2026-11-18T21:59:16.241Z"
+      "capturedAt": "2026-12-22T02:13:02.374Z"
     },
     "android-play": {
-      "gameVersion": "1.0.10",
-      "versionCode": 13333,
-      "apkSha256": "82100a76dc894cbb223c8f3b4f37907879d645690ba3f279782ee7db5a0e8e5f",
+      "gameVersion": "1.0.14",
+      "versionCode": 13626,
+      "apkSha256": "f98a5449a096a8a25492a1ffac6014c05451df1a752881f3eab6165b5729766b",
       "apkEtag": null,
       "splitApkSha256s": [
-        "98eb10b7be683db4c8cbfd14a49587b33a03e547e7e7bbaf16aaeacd0b5c2a45"
+        "f497910aa65c72918b94e009dc0686616c6a28cdb18beaadf22b46889e839896"
       ],
-      "il2cppSha256": "7f5a06fc8be74a3098c84806fd17cc8fa4c23b6b15970527b96e77eb621cbc3f",
-      "metadataSha256": "0c0bea5a13da352eb50810cd94840a57eb84a50df719223848f5986c4142b56f",
+      "il2cppSha256": "b0820de9e1772f9a1a6b5520e62430e1cb7dcbf5d1ca18a8722bf4f5841ac69e",
+      "metadataSha256": "185b68b59c724fb8d88fec04797d09e88130f8dc314db6e317f9974d9863a1f5",
       "unityVersion": "6000.3.27f2",
-      "interopSha256": "2f28712cc4993d5e524c60d2a91c7070b759ec32ec960716306f611f7b798e6f",
+      "interopSha256": "0da480084e8b9fd443192b5c0f3778734666932601d8c9665f0173f1fab81ba4",
       "loader": {
         "tag": "v0.7.4-android.4",
         "sha256": "e098b943b4f83baf219e9ce330be2aa0bc7c69e019f4968ee362bfb7aaee8506",
@@ -106,7 +106,7 @@
           "sha256": "52d49cc84918c112d5713a6de83269d33f03c4c7c3ed721fbd2c8c00adf4ca80"
         }
       },
-      "capturedAt": "2026-11-29T10:25:22.737Z"
+      "capturedAt": "2026-12-21T21:36:49.869Z"
     }
   }
 }

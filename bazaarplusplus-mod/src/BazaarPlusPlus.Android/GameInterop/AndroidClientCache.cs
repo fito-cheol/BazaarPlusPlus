@@ -1,20 +1,24 @@
-using Il2CppBazaarGameShared.TempoNet.Models;
+using System.Globalization;
 using Il2CppInterop.Runtime;
 using Il2CppTheBazaar;
+using Il2CppTheBazaar.AppFramework;
+using Il2CppTheBazaar.Auth;
 
 namespace BazaarPlusPlus.Android.GameInterop;
 
 internal static class AndroidClientCache
 {
+    internal static AccountSessionCoordinator? Session =>
+        Services.TryGet<AccountSessionCoordinator>(out _);
+
     public static string? TryGetProfileAccountId()
     {
         try
         {
-            var profile = ClientCache.Profile;
-            if (profile == null || !profile.HasData)
-                return null;
-            var accountId = profile.Value?.AccountId.ToString();
-            return string.IsNullOrWhiteSpace(accountId) ? null : accountId;
+            // The SDK leaves PlayerProfile.AccountId at Guid.Empty.
+            var session = Session;
+            var id = session == null ? null : AndroidGameIds.Unboxed(() => session.AccountId);
+            return id is > 0 ? id.Value.ToString(CultureInfo.InvariantCulture) : null;
         }
         catch
         {
@@ -22,14 +26,18 @@ internal static class AndroidClientCache
         }
     }
 
-    public static string? TryGetProfileUsername()
+    public static string? TryGetProfileUsername() => TryGetProfileName(display: false);
+
+    public static string? TryGetProfileDisplayUsername() => TryGetProfileName(display: true);
+
+    private static string? TryGetProfileName(bool display)
     {
         try
         {
             var profile = ClientCache.Profile;
             if (profile == null || !profile.HasData)
                 return null;
-            var username = profile.Value?.Username;
+            var username = display ? profile.Value?.GetDisplayUsername() : profile.Value?.Username;
             return string.IsNullOrWhiteSpace(username) ? null : username;
         }
         catch
@@ -44,12 +52,11 @@ internal static class AndroidClientCache
         rating = null;
         try
         {
-            var observable = ClientCache.Rank;
-            if (observable == null || !observable.HasData)
-                return false;
-            var response = observable.Value;
-            rank = response.Rank.ToString();
-            rating = response.Rating;
+            var session = Session;
+            var standing = session?.RankStanding;
+            if (standing != null && standing.Rank != Il2CppBazaar.Rank.Unknown)
+                rank = standing.Rank.ToString();
+            rating = session?.RatingRanking?.Score;
             return !string.IsNullOrWhiteSpace(rank) || rating.HasValue;
         }
         catch
@@ -64,19 +71,28 @@ internal static class AndroidClientCache
     // change.
     public static IDisposable SubscribeRankRefreshed(Action<string?, int?> onRefreshed)
     {
+        // Profile-only updates must not complete the run with its pre-sync score. Compare
+        // native instances because two managed proxies can wrap the same ranking.
+        var previous = Session?.RatingRanking;
         var listener =
-            DelegateSupport.ConvertDelegate<Il2CppSystem.Action<PlayerRankResponse>>(
-                new Action<PlayerRankResponse>(response =>
-                    onRefreshed(response.Rank.ToString(), response.Rating)
-                )
+            DelegateSupport.ConvertDelegate<Il2CppSystem.Action<PlayerProfile>>(
+                new Action<PlayerProfile>(_ =>
+                {
+                    var ranking = Session?.RatingRanking;
+                    if (previous?.Pointer == ranking?.Pointer)
+                        return;
+                    previous = ranking;
+                    if (ranking != null && TryGetRank(out var rank, out var rating))
+                        onRefreshed(rank, rating);
+                })
             ) ?? throw new InvalidOperationException("Il2CppInterop returned no delegate.");
-        ClientCache.Rank.Subscribe(listener);
-        return new RankSubscription(listener);
+        var observable = ClientCache.Profile;
+        observable.Subscribe(listener);
+        return new RankSubscription(() => observable.Unsubscribe(listener));
     }
 
-    private sealed class RankSubscription(Il2CppSystem.Action<PlayerRankResponse> listener)
-        : IDisposable
+    private sealed class RankSubscription(Action unsubscribe) : IDisposable
     {
-        public void Dispose() => ClientCache.Rank.Unsubscribe(listener);
+        public void Dispose() => unsubscribe();
     }
 }

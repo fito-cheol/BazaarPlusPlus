@@ -39,6 +39,7 @@ export function CardStatsOverlay({
   const gems = stats.gems ?? [];
   const multicast =
     stats.multicast && stats.multicast > 1 ? stats.multicast : null;
+  const soloMulticast = gems.length === 0 && multicast !== null;
   const ammo = stats.ammo && stats.ammo.max > 0 ? stats.ammo : null;
   if (!gems.length && !multicast && !ammo) return null;
 
@@ -59,7 +60,10 @@ export function CardStatsOverlay({
     return (
       <span className="bpp-card-stats" data-mode="flat" aria-hidden="true">
         {(gems.length > 0 || multicast !== null) && (
-          <span className="bpp-card-stats-flat bpp-card-stats-flat-top">
+          <span
+            className="bpp-card-stats-flat bpp-card-stats-flat-top"
+            data-solo-multicast={soloMulticast || undefined}
+          >
             {gems.map((gem) => {
               const icon = usable(catalog?.icon(gem.kind));
               return (
@@ -158,7 +162,10 @@ export function CardStatsOverlay({
   return (
     <span className="bpp-card-stats" data-mode="native" aria-hidden="true">
       {(gems.length > 0 || multicast !== null) && (
-        <span className="bpp-card-stats-top">
+        <span
+          className="bpp-card-stats-top"
+          data-solo-multicast={soloMulticast || undefined}
+        >
           {gems.length > 0 && (
             <span className="bpp-card-gems" data-count={gems.length}>
               {gems.map((gem) => {
@@ -184,6 +191,7 @@ export function CardStatsOverlay({
                       />
                     )}
                     <span
+                      key={gem.value}
                       className="bpp-card-gem-value"
                       data-digits={digitBucket}
                     >
@@ -209,7 +217,10 @@ export function CardStatsOverlay({
                   onError={() => markFailed(multicastPlate)}
                 />
               )}
-              <span className="bpp-card-multicast-label">×{multicast}</span>
+              <span className="bpp-card-multicast-label">
+                <span>×</span>
+                {multicast}
+              </span>
             </span>
           )}
         </span>
