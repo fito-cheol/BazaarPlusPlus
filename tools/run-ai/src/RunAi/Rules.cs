@@ -2,11 +2,17 @@ using System.Text.Json;
 
 namespace RunAi;
 
-/// <summary>전투 결과를 정하는 쪽. 가상 판은 결과만 받는다.</summary>
+/// <summary>전투 하나의 결과. Won이 null이면 판단 불가(엔진이 계산하지 못함)이고 Reason에 막은 효과를 적는다.</summary>
+public readonly record struct FightOutcome(bool? Won, string? Reason = null)
+{
+    public static FightOutcome Win => new(true);
+    public static FightOutcome Loss => new(false);
+}
+
+/// <summary>전투 결과를 정하는 쪽. 가상 판은 결과만 받는다. 계산할 수 없으면 승패를 지어내지 않고 판단 불가를 돌려준다.</summary>
 public interface IFighter
 {
-    /// <summary>true 승, false 패. Unsupported 등 계산 불가는 fallback으로 정하고 Computed=false를 돌려준다.</summary>
-    (bool Won, bool Computed) Fight(RunState run, Opponent opponent, Random rng);
+    FightOutcome Fight(RunState run, Opponent opponent, Random rng);
 }
 
 /// <summary>
@@ -33,7 +39,7 @@ public sealed class Rules(GameData data, OpponentPool opponents)
         "받침대(Pedestal) 만남은 아이템 하나의 등급을 1 올리는 것으로 줄임",
         "일반 시간의 만남 3개는 그날 일반 묶음 하나에서 고르게 뽑음(실제 출현 확률은 모름)",
         "보관함 칸 10개",
-        "계산 불가 전투는 50% 동전 던지기로 정함",
+        "계산 불가 전투가 나오면 승패를 정하지 않고 그 판을 「판단 불가」로 끝냄(성적에서 뺌)",
         "몬스터에게 지면 보상 없음(명성 손실 0은 game_modes 근거)",
         "카드에 없는 등급이 나오면 가장 가까운 등급",
         "상점 새로고침은 횟수 제한 없이 같은 값(기록 105건 중 91건 일치)",
@@ -254,7 +260,7 @@ public sealed class Rules(GameData data, OpponentPool opponents)
         var rows = data.DayRows[Math.Clamp(s.Day, 1, data.DayRows.Keys.Max())];
         bool IsCombatRow(List<string> r) => r.Any(id => data.HasCard(id) && GameData.Str(data.Card(id), "Type") == "CombatEncounter");
         bool Usable(string id) => data.HasCard(id) && !s.Excluded.Contains(id)
-            && !GameData.Str(data.Card(id), "InternalName").StartsWith("PvP")
+            && !GameData.Str(data.Card(id), "InternalName").Contains("PvP", StringComparison.Ordinal)
             && GameData.Str(data.Card(id), "Type") is "EventEncounter" or "CombatEncounter" or "PedestalEncounter";
         var candidates = s.Hour == 2
             ? rows.Where(IsCombatRow).SelectMany(r => r)
@@ -273,8 +279,14 @@ public sealed class Rules(GameData data, OpponentPool opponents)
         if (o.Template == "pvp")
         {
             var opponent = opponents.ForDay(s.Day, rng);
-            var (won, computed) = fighter.Fight(s, opponent, rng);
-            log?.Add($"D{s.Day} PvP vs {opponent.Label}: {(won ? "승" : "패")}{(computed ? "" : "(계산 불가, 동전)")}");
+            var fight = fighter.Fight(s, opponent, rng);
+            if (fight.Won is not { } won)
+            {
+                log?.Add($"D{s.Day} PvP vs {opponent.Label}: 판단 불가({fight.Reason})");
+                s.EndUndecided(fight.Reason);
+                return;
+            }
+            log?.Add($"D{s.Day} PvP vs {opponent.Label}: {(won ? "승" : "패")}");
             if (won)
                 s.Victories++;
             else
@@ -311,9 +323,15 @@ public sealed class Rules(GameData data, OpponentPool opponents)
         {
             case "CombatEncounter":
                 var monster = Opponent.FromMonster(data, def);
-                var (won, computed) = monster == null ? (false, false) : fighter.Fight(s, monster, rng);
-                log?.Add($"D{s.Day} 몬스터 {o.Name}: {(won ? "승" : "패")}{(computed ? "" : "(계산 불가, 동전)")}");
-                if (won)
+                var mfight = monster == null ? new FightOutcome(null, "몬스터 자료 없음") : fighter.Fight(s, monster, rng);
+                if (mfight.Won is not { } mwon)
+                {
+                    log?.Add($"D{s.Day} 몬스터 {o.Name}: 판단 불가({mfight.Reason})");
+                    s.EndUndecided(mfight.Reason);
+                    return;
+                }
+                log?.Add($"D{s.Day} 몬스터 {o.Name}: {(mwon ? "승" : "패")}");
+                if (mwon)
                 {
                     s.Gold += Int(def, "RewardCombatGold");
                     s.Xp += Int(def, "RewardCombatXp");

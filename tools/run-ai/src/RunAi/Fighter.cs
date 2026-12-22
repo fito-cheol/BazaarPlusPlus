@@ -36,8 +36,11 @@ public sealed class EngineFighter(GameData data) : IFighter
         return battle;
     }
 
-    /// <summary>엔진을 한 번 돌린다. null = 계산 불가.</summary>
-    public bool? Once(RunState s, Opponent o, int seed)
+    /// <summary>실제 전투에서 막은 이유(앞보기 평가는 따로 센다).</summary>
+    public static readonly ConcurrentDictionary<string, int> FightReasons = new();
+
+    /// <summary>엔진을 한 번 돌린다. Won=null이면 계산 불가이고 Reason에 막은 효과가 있다.</summary>
+    public FightOutcome Once(RunState s, Opponent o, int seed)
     {
         SimulationResult r;
         try
@@ -46,39 +49,41 @@ public sealed class EngineFighter(GameData data) : IFighter
         }
         catch (Exception e)
         {
-            Reasons.AddOrUpdate("예외 " + e.GetType().Name, 1, (_, n) => n + 1);
-            return null;
+            var why = "예외 " + e.GetType().Name;
+            Reasons.AddOrUpdate(why, 1, (_, n) => n + 1);
+            return new(null, why);
         }
         if (r.Outcome == Outcome.Unsupported)
         {
-            Reasons.AddOrUpdate(r.Reason ?? "?", 1, (_, n) => n + 1);
-            return null;
+            var why = r.Reason ?? "?";
+            Reasons.AddOrUpdate(why, 1, (_, n) => n + 1);
+            return new(null, why);
         }
         // 시간 초과는 패배로 본다(추정: 실제 게임은 모래폭풍으로 결국 끝남).
-        return r.Outcome == Outcome.PlayerWins;
+        return new(r.Outcome == Outcome.PlayerWins);
     }
 
-    public (bool Won, bool Computed) Fight(RunState s, Opponent o, Random rng)
+    /// <summary>실제 전투. 계산 불가면 승패를 지어내지 않고 판단 불가를 돌려준다.</summary>
+    public FightOutcome Fight(RunState s, Opponent o, Random rng)
     {
         Interlocked.Increment(ref _fights);
         var result = Once(s, o, rng.Next());
-        if (result is { } won)
-            return (won, true);
-        Interlocked.Increment(ref _unsupported);
-        return (rng.NextDouble() < 0.5, false);
+        if (result.Won == null)
+        {
+            Interlocked.Increment(ref _unsupported);
+            FightReasons.AddOrUpdate(result.Reason ?? "?", 1, (_, n) => n + 1);
+        }
+        return result;
     }
 
     /// <summary>
     /// 앞보기용 점수: 이기면 1, 지면 버틴 시간 비율의 0.3배(30초 = 0.3). 모두 지는 보드끼리도 비교되게 한다.
-    /// 계산 불가는 0점으로 센다.
+    /// 상대·시드 중 하나라도 계산 불가면 점수를 만들지 않는다(Score=null, Reason=막은 효과).
     /// </summary>
-    public double Score(RunState s, IReadOnlyList<Opponent> opponents, int seeds, int baseSeed) =>
-        ScoreDetail(s, opponents, seeds, baseSeed).Score;
-
-    public (double Score, double Uncomputable) ScoreDetail(RunState s, IReadOnlyList<Opponent> opponents, int seeds, int baseSeed)
+    public (double? Score, string? Reason) Evaluate(RunState s, IReadOnlyList<Opponent> opponents, int seeds, int baseSeed)
     {
         double sum = 0;
-        int total = 0, blocked = 0;
+        var total = 0;
         for (var i = 0; i < opponents.Count; i++)
             for (var k = 0; k < seeds; k++)
             {
@@ -87,35 +92,67 @@ public sealed class EngineFighter(GameData data) : IFighter
                 {
                     r = Engine.Simulate(Build(s, opponents[i]), data.Cards, baseSeed + i * 7919 + k);
                 }
-                catch (Exception)
+                catch (Exception e)
                 {
-                    total++;
-                    blocked++;
-                    continue;
+                    return (null, "예외 " + e.GetType().Name);
                 }
-                total++;
-                // 계산 불가는 0점: 엔진이 계산할 수 없는 보드를 AI가 피하게 한다(가상 판이 동전 던지기로 흐르지 않게).
                 if (r.Outcome == Outcome.Unsupported)
-                {
-                    blocked++;
-                    continue;
-                }
+                    return (null, r.Reason ?? "?");
+                total++;
                 sum += r.Outcome == Outcome.PlayerWins ? 1 : 0.3 * Math.Min(1.0, r.Frames / 600.0);
             }
-        return total == 0 ? (0.3, 0) : (sum / total, (double)blocked / total);
+        return total == 0 ? (null, "상대 없음") : (sum / total, null);
     }
 
-    /// <summary>앞보기용 승률: 상대 여럿 × 시드 여럿. 계산 불가는 빼고, 모두 불가면 0.5.</summary>
-    public double WinRate(RunState s, IReadOnlyList<Opponent> opponents, int seeds, int baseSeed)
+    /// <summary>
+    /// 현재 보드 승률: 상대 여럿 × 시드 여럿의 승 비율과 95% 구간(상대 단위 부트스트랩).
+    /// 계산 불가 전투가 하나라도 있으면 승률을 만들지 않고 막은 이유와 비율만 낸다.
+    /// </summary>
+    public WinEstimate WinRate(RunState s, IReadOnlyList<Opponent> opponents, int seeds, int baseSeed)
     {
-        int wins = 0, total = 0;
+        var perOpponent = new List<double>();
+        int blocked = 0, total = 0;
+        string? reason = null;
         for (var i = 0; i < opponents.Count; i++)
+        {
+            int wins = 0, n = 0;
             for (var k = 0; k < seeds; k++)
-                if (Once(s, opponents[i], baseSeed + i * 7919 + k) is { } won)
+            {
+                total++;
+                var r = Once(s, opponents[i], baseSeed + i * 7919 + k);
+                if (r.Won is not { } won)
                 {
-                    total++;
-                    wins += won ? 1 : 0;
+                    blocked++;
+                    reason ??= r.Reason;
+                    continue;
                 }
-        return total == 0 ? 0.5 : (double)wins / total;
+                n++;
+                wins += won ? 1 : 0;
+            }
+            if (n == seeds)
+                perOpponent.Add((double)wins / n);
+        }
+        if (blocked > 0 || perOpponent.Count == 0)
+            return new WinEstimate(null, null, null, opponents.Count, seeds, (double)blocked / Math.Max(1, total), reason);
+        var mean = perOpponent.Average();
+        var rng = new Random(baseSeed);
+        var boots = new double[2000];
+        for (var b = 0; b < boots.Length; b++)
+        {
+            double sum = 0;
+            for (var j = 0; j < perOpponent.Count; j++)
+                sum += perOpponent[rng.Next(perOpponent.Count)];
+            boots[b] = sum / perOpponent.Count;
+        }
+        Array.Sort(boots);
+        return new WinEstimate(mean, boots[49], boots[1949], opponents.Count, seeds, 0, null);
     }
+}
+
+/// <summary>현재 보드 승률 추정. Mean이 null이면 판단 불가.</summary>
+public sealed record WinEstimate(double? Mean, double? Low, double? High, int Opponents, int Seeds, double Blocked, string? Reason)
+{
+    public override string ToString() => Mean is { } m
+        ? $"{m:P0}({Low:P0}~{High:P0}, 상대 {Opponents}×{Seeds})"
+        : $"판단 불가({Reason}, 막힘 {Blocked:P0})";
 }

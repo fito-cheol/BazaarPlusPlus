@@ -1,8 +1,13 @@
 {
-  "rule": "판 단위로 개발용과 시험용을 나눈다. 시험용 시드의 결과와 시험용 상대(아래 test_opponent_runs가 낸 PvP 보드)는 AI를 고치는 데 쓰지 않는다. AI의 앞보기는 언제나 개발용 상대만 쓴다. 봉인 판(c678065a, 81be19e1)과 combat-sim/holdout.json의 전투는 어느 쪽에도 넣지 않는다.",
+  "rule": "판 단위로 연습용과 시험용을 나눈다. 시험용 시드의 결과와 시험용 상대(test_opponent_runs가 낸 PvP 보드)는 AI를 고치는 데 쓰지 않는다. 연습용 상대는 앞보기 전용(lookahead_runs)과 실제로 싸우는 상대(나머지)로 나눠 겹치지 않게 한다. runs.status가 active인 판은 읽지 않는다.",
   "dev_seeds": [1, 100],
-  "test_seeds": [10001, 10200],
-  "test_opponent_runs": ["795557ca", "8d016806"],
-  "sealed_runs": ["c678065a", "81be19e1"],
+  "test_seeds": [10201, 10400],
+  "test_opponent_runs": ["795557ca", "8d016806", "c678065a"],
+  "lookahead_runs": ["b59051c3", "3f9b870a", "e26c46a0"],
+  "excluded_runs": {"81be19e1": "진행 중인 판(status=active)"},
+  "history": [
+    {"fixed_at": "2026-12-22", "test_seeds": [10001, 10200], "test_opponent_runs": ["795557ca", "8d016806"], "note": "1차 측정. 동전 던지기가 섞여 있어 2차 측정과 비교하지 않는다."},
+    {"fixed_at": "2026-12-22", "note": "2차 시험 상대 중 795557ca·8d016806은 1차 측정에서 한 번 쓴 상대라 완전히 새 시험이 아니다. c678065a(Stelle, 끝난 판)는 처음 쓴다."}
+  ],
   "fixed_at": "2026-12-22"
 }

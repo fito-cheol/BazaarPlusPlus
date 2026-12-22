@@ -28,10 +28,10 @@ public class GameDataTests
     private sealed class Always(bool win) : IFighter
     {
         public int Count;
-        public (bool Won, bool Computed) Fight(RunState run, Opponent opponent, Random rng)
+        public FightOutcome Fight(RunState run, Opponent opponent, Random rng)
         {
             Count++;
-            return (win, true);
+            return new(win);
         }
     }
 
@@ -101,8 +101,23 @@ public class GameDataTests
         Assert.True(s.Level >= 2);
     }
 
+    [Fact]
+    public void An_uncomputable_fight_ends_the_run_as_undecided()
+    {
+        var r = Runner.Play(MakeRules(), new RandomAgent(), new Blocked(), 3, "Jules");
+        Assert.True(r.Finished);
+        Assert.False(r.Decided);
+        Assert.Equal("막힌 효과", r.Undecided);
+        Assert.Equal(0, r.Victories + r.Defeats);
+    }
+
+    private sealed class Blocked : IFighter
+    {
+        public FightOutcome Fight(RunState run, Opponent opponent, Random rng) => new(null, "막힌 효과");
+    }
+
     private sealed class CoinFighter : IFighter
     {
-        public (bool Won, bool Computed) Fight(RunState run, Opponent opponent, Random rng) => (rng.NextDouble() < 0.5, true);
+        public FightOutcome Fight(RunState run, Opponent opponent, Random rng) => new(rng.NextDouble() < 0.5);
     }
 }

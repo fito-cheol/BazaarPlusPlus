@@ -64,14 +64,18 @@ public sealed class Opponent
     }
 }
 
-/// <summary>저장된 PvP 전투의 상대 보드를 날짜별로 모은다. 봉인 판·봉인 전투는 읽지 않는다.</summary>
+/// <summary>저장된 PvP 전투의 상대 보드를 날짜별로 모은다. 끝난 판(runs.status가 active가 아님)만 읽는다.</summary>
 public sealed class OpponentPool
 {
+    /// <summary>해독·규칙 대조에서 빼는 판. c678065a는 시험용으로 고정(AI 조정에 쓰지 않음), 81be19e1은 진행 중인 판이라 읽지 않는다.</summary>
     public static readonly HashSet<string> SealedRuns = ["c678065a", "81be19e1"];
-    public static readonly string[] SealedBattlePrefixes = ["14bf70", "62e53b", "b5f584", "f3831b", "faa24b", "fc8954", "6435bc", "2805c0"];
 
-    /// <summary>시험용 상대를 낸 판. 이 판의 상대·결정은 AI를 고치는 데 쓰지 않는다(split.json과 같은 값).</summary>
-    public static readonly HashSet<string> TestRuns = ["795557ca", "8d016806"];
+    /// <summary>시험용 상대를 낸 판. 이 판의 상대·결정은 AI를 고치는 데 쓰지 않는다(split.json과 같은 값).
+    /// 795557ca·8d016806은 1차 측정에서 한 번 쓴 상대다.</summary>
+    public static readonly HashSet<string> TestRuns = ["795557ca", "8d016806", "c678065a"];
+
+    /// <summary>연습용 판 중 AI가 앞보기에만 쓰는 상대를 낸 판. 나머지 연습용 판의 상대와는 실제로 싸운다(겹치지 않게).</summary>
+    public static readonly HashSet<string> LookaheadRuns = ["b59051c3", "3f9b870a", "e26c46a0"];
 
     public List<Opponent> All { get; } = [];
     private readonly Dictionary<int, List<Opponent>> _byDay = [];
@@ -115,7 +119,8 @@ public sealed class OpponentPool
             select b.battle_id, coalesce(b.run_id,''), coalesce(b.day,0), coalesce(b.opponent_hero,''), coalesce(b.opponent_level,1),
                    s.opponent_hand_json, s.opponent_skills_json
             from battles b join battle_snapshots s on s.battle_id = b.battle_id
-            where b.combat_kind = 'PVPCombat'
+            join runs r on r.run_id = b.run_id
+            where b.combat_kind = 'PVPCombat' and r.status in ('completed', 'abandoned')
             order by b.recorded_at_ms
             """;
         using var reader = command.ExecuteReader();
@@ -124,8 +129,6 @@ public sealed class OpponentPool
         {
             var id = reader.GetString(0);
             var run = reader.GetString(1);
-            if (SealedRuns.Contains(run.Length >= 8 ? run[..8] : run) || SealedBattlePrefixes.Any(id.StartsWith))
-                continue;
             var level = reader.GetInt32(4);
             var o = new Opponent
             {

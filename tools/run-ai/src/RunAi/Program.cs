@@ -61,7 +61,7 @@ switch (args.FirstOrDefault())
             {
                 w.WriteLine(JsonSerializer.Serialize(r, json));
                 w.Flush();
-                Console.WriteLine($"{agentName} {args[2]} 시드 {seed} {hero}: {r.Victories}승 {r.Defeats}패 {r.Day}일 걸음 {r.Steps} 끝남={r.Finished} 불법={r.Illegal} 계산 불가 {r.Uncomputed}/{r.Fights} ({sw.Elapsed.TotalSeconds:F0}초)");
+                Console.WriteLine($"{agentName} {args[2]} 시드 {seed} {hero}: {r.Victories}승 {r.Defeats}패 {r.Day}일 걸음 {r.Steps} 끝남={r.Finished} 불법={r.Illegal} {(r.Undecided == null ? "판정됨" : "판단 불가: " + r.Undecided)} ({sw.Elapsed.TotalSeconds:F0}초)");
             }
         });
         // 앞보기 평가 전투와 실제 전투를 합친 계산 불가 이유.
@@ -95,11 +95,13 @@ switch (args.FirstOrDefault())
 {
     var data = new GameData(Path.Combine(local, "GameData.db"));
     var all = OpponentPool.Load(data, historyDb);
-    // 실제 전투 상대: 개발용 판은 개발용 상대, 시험용 판은 시험용 상대.
-    var fightPool = all.Where(o => OpponentPool.TestRuns.Contains(o.SourceRun) == test);
+    // 실제 전투 상대: 연습용은 앞보기에 쓰지 않는 연습용 상대, 시험용은 시험용 상대.
+    var fightPool = test
+        ? all.Where(o => OpponentPool.TestRuns.Contains(o.SourceRun))
+        : all.Where(o => !OpponentPool.TestRuns.Contains(o.SourceRun) && !OpponentPool.LookaheadRuns.Contains(o.SourceRun));
     var fighter = new EngineFighter(data);
-    // AI가 앞보기에 쓰는 상대는 언제나 개발용 상대뿐이다.
-    LookaheadAgent.Pool = all.Where(o => !OpponentPool.TestRuns.Contains(o.SourceRun));
+    // AI가 앞보기에 쓰는 상대는 언제나 앞보기용 연습 상대뿐이다(실제 상대와 겹치지 않음).
+    LookaheadAgent.Pool = all.Where(o => OpponentPool.LookaheadRuns.Contains(o.SourceRun));
     return (new Rules(data, fightPool), fighter, all);
 }
 
@@ -115,8 +117,10 @@ void PrintUnknown()
 {
     foreach (var (k, v) in Spawner.Unknown.OrderByDescending(x => x.Value).Take(15))
         Console.WriteLine($"  해석 못 함 {v,5} {k}");
-    foreach (var (k, v) in EngineFighter.Reasons.OrderByDescending(x => x.Value).Take(10))
-        Console.WriteLine($"  계산 불가 {v,5} {k}");
+    foreach (var (k, v) in EngineFighter.FightReasons.OrderByDescending(x => x.Value).Take(20))
+        Console.WriteLine($"  실제 전투 계산 불가 {v,5} {k}");
+    foreach (var (k, v) in EngineFighter.Reasons.OrderByDescending(x => x.Value).Take(20))
+        Console.WriteLine($"  계산 불가(앞보기 포함) {v,5} {k}");
 }
 
 static string FindRoot()
@@ -129,7 +133,7 @@ static string FindRoot()
 
 sealed class CoinFighter : IFighter
 {
-    public (bool Won, bool Computed) Fight(RunState run, Opponent opponent, Random rng) => (rng.NextDouble() < 0.5, true);
+    public FightOutcome Fight(RunState run, Opponent opponent, Random rng) => new(rng.NextDouble() < 0.5);
 }
 
 partial class Program

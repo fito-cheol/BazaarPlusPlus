@@ -46,6 +46,15 @@ public sealed class RunState
     public HashSet<string> Excluded { get; set; } = [];
 
     public Phase Phase { get; set; }
+
+    /// <summary>판단 불가로 끝난 판이면 막은 이유. 이런 판은 승패 성적에서 뺀다.</summary>
+    public string? Undecided { get; set; }
+
+    public void EndUndecided(string? reason)
+    {
+        Undecided = reason ?? "?";
+        Phase = Phase.Done;
+    }
     public List<Offer> Offers { get; set; } = [];
     public string? Encounter { get; set; }
     public bool CanExit { get; set; }

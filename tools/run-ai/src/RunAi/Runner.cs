@@ -2,7 +2,11 @@ namespace RunAi;
 
 public sealed record RunResult(
     string Agent, int Seed, string Hero, int Victories, int Defeats, int Day, int Steps, bool Finished,
-    int Illegal, long Fights, long Uncomputed, List<string> Log);
+    int Illegal, long Fights, long Uncomputed, List<string> Log, string? Undecided = null)
+{
+    /// <summary>승패까지 판정된 판(판단 불가 없이 끝남).</summary>
+    public bool Decided => Finished && Undecided == null;
+}
 
 /// <summary>에이전트 하나로 가상 판 한 판을 끝까지 진행한다.</summary>
 public static class Runner
@@ -35,6 +39,13 @@ public static class Runner
             if (legal.Count == 0)
                 break;
             var (action, why) = agent.Choose(s, legal, mind);
+            if (action.Kind == "Undecided")
+            {
+                if (keepLog)
+                    log.Add($"D{s.Day}H{s.Hour} {s.Phase} 금{s.Gold} Lv{s.Level} 판단 불가 — {why}");
+                s.EndUndecided("선택: " + why);
+                break;
+            }
             if (!legal.Contains(action))
             {
                 illegal++;
@@ -49,7 +60,7 @@ public static class Runner
             steps++;
         }
         return new RunResult(agent.Name, seed, hero, s.Victories, s.Defeats, s.Day, steps, s.Phase == Phase.Done, illegal,
-            counting.Fights, counting.Uncomputed, log);
+            counting.Fights, counting.Uncomputed, log, s.Undecided);
     }
 
     public static string Describe(RunState s, GameAction a) => a.Kind switch
@@ -64,11 +75,11 @@ public static class Runner
     {
         public long Fights, Uncomputed;
 
-        public (bool Won, bool Computed) Fight(RunState run, Opponent opponent, Random rng)
+        public FightOutcome Fight(RunState run, Opponent opponent, Random rng)
         {
             var r = inner.Fight(run, opponent, rng);
             Fights++;
-            if (!r.Computed)
+            if (r.Won == null)
                 Uncomputed++;
             return r;
         }
