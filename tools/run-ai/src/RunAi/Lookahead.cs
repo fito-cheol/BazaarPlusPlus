@@ -324,6 +324,15 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             Interlocked.Increment(ref AdvisorShopDecisions);
             return (buy, $"[추천 {advice.Rule}] {kind}: {s.Offers[at].Name}");
         }
+        // 빈칸 수는 되는데 이어져 있지 않음: 게임에서는 카드를 옮겨 빈칸을 모을 수 있다(모드도 한 곳의 빈칸 수 place로만 본다).
+        // 그 구역의 카드를 순서대로 앞으로 모으는 배치를 먼저 하고, 다음 결정에서 추천 카드를 산다. 추천이 있을 때만 쓴다.
+        if (kind is BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.Buy or BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.EconomyBuy
+            && want is { } wc && index.TryGetValue(wc, out var wcAt) && s.Gold >= s.Offers[wcAt].Price
+            && Compact(s, rules.ItemSize(s.Offers[wcAt].Template), hand, stash) is { } compact)
+        {
+            Interlocked.Increment(ref AdvisorShopDecisions);
+            return (new GameAction("Arrange", -1, compact.Plan), $"[추천 {advice.Rule}] {kind}: 칸 모으기({compact.Section}) 뒤 {s.Offers[wcAt].Name}을 삼");
+        }
         // 칸 부족: 맞는 카드인데 칸이 없다. 사용자는 팔고 산다. 팔 카드는 칸 만들기로 고르되 살 카드는 추천한 카드로 고정한다.
         if (kind == BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.NoRoom && want is { } nr && index.TryGetValue(nr, out var nrAt)
             && RoomCandidate(s, legal, new Random(1), Opponents, Seeds, s.Offers[nrAt].Template) is { } room)
@@ -341,6 +350,27 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         }
         Interlocked.Increment(ref AiShopDecisions);
         return null;
+    }
+
+    /// <summary>size칸 카드를 놓을 이어진 빈칸이 없지만 한 구역(손 먼저)의 빈칸 수가 size 이상이면, 그 구역 카드를 칸 순서대로 앞으로 모은 배치 계획.</summary>
+    public static (string Plan, string Section)? Compact(RunState s, int size, int handFree, int stashFree)
+    {
+        if (Rules.FreeSpan(s, "Hand", size, null) >= 0 || Rules.FreeSpan(s, "Stash", size, null) >= 0)
+            return null;
+        var section = handFree >= size ? "Hand" : stashFree >= size ? "Stash" : null;
+        if (section == null)
+            return null;
+        var sockets = section == "Hand" ? Rules.UnlockedSockets(s.Level) : Enumerable.Range(0, Rules.StashSockets).ToArray();
+        var at = new Dictionary<string, int>();
+        var next = 0;
+        foreach (var c in s.Items.Where(i => i.Section == section).OrderBy(i => i.Socket))
+        {
+            at[c.Id] = sockets[next];
+            next += c.Size;
+        }
+        var plan = string.Join(";", s.Items.Select(i => $"{i.Id}:{i.Section}:{(at.TryGetValue(i.Id, out var x) ? x : i.Socket)}"));
+        var check = s.Clone();
+        return Placement.Apply(check, plan) && Rules.FreeSpan(check, section, size, null) >= 0 ? (plan, section == "Hand" ? "손" : "창고") : null;
     }
 
     private static readonly object NextLock = new();
