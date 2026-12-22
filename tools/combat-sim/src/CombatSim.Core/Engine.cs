@@ -601,14 +601,15 @@ public sealed class Engine
                 return;
             ChangeCard(card, Attr.Ammo, card.V[Attr.Ammo] - 1);
         }
-        for (var i = 1; i < card.V[Attr.Multicast]; i++)
-            _casts.Add((card, Frame + (i * MulticastGap)));
-        Cast(card);
+        // 멀티캐스트는 사용 순간에 「사용 시」 이벤트를 횟수만큼 한꺼번에 낸다. 즉시 효과는 그 프레임에 횟수만큼 나가고,
+        // 나머지 효과는 같은 효과 5프레임 간격 규칙으로 f+1, f+6, …에 나간다(관찰: Gatling Gun 멀티캐스트 2, 횟수 값 0 → 2).
+        for (var i = 0; i < Math.Max(1, card.V[Attr.Multicast]); i++)
+            Cast(card, Frame + 1 + (i * MulticastGap));
     }
 
-    private void Cast(Card card)
+    private void Cast(Card card, int usedAt)
     {
-        _used.Add((card, Frame + 1));
+        _used.Add((card, usedAt));
         Raise(new GameEvent { Kind = "BeforeItemUsed", Source = card });
         Raise(new GameEvent { Kind = "CardFired", Source = card });
     }
@@ -628,7 +629,7 @@ public sealed class Engine
         _casts.RemoveAll(x => x.Frame <= Frame);
         foreach (var (card, _) in casts)
             if (card.Alive)
-                Cast(card);
+                Cast(card, Frame + 1);
     }
 
     public void Charge(Card card, int amount)
@@ -769,9 +770,14 @@ public sealed class Engine
     {
         // 파괴 직전 효과는 카드가 살아 있을 때 발동하고, 파괴된 뒤에도 실행된다(관찰: Boom Boom Bot 파괴와 같은 프레임에 피해 100).
         Raise(new GameEvent { Kind = "BeforeCardDestroyed", Source = card, TargetCards = [card] });
+        // 날던 카드는 내려오고 「비행을 멈출 때」 효과가 발동한다(관찰: Flying 1 → 0 뒤 Bird Cage 방어막, b5f5 89·93프레임).
+        if (card.V[Attr.Flying] > 0)
+        {
+            ChangeCard(card, Attr.Flying, 0);
+            Raise(new GameEvent { Kind = "CardStoppedFlying", Source = card });
+        }
         card.Alive = false;
-        // 날던 카드는 내려온다(관찰: Flying 1 → 0, 날 때만 붙던 감속·빙결 감소도 0).
-        foreach (var attribute in new[] { Attr.Haste, Attr.Slow, Attr.Freeze, Attr.Id("Flying") })
+        foreach (var attribute in new[] { Attr.Haste, Attr.Slow, Attr.Freeze })
             if (card.V[attribute] != 0)
                 ChangeCard(card, attribute, 0);
         Recompute();

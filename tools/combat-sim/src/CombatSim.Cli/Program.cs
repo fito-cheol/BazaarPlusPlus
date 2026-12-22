@@ -16,7 +16,7 @@ switch (args.FirstOrDefault())
         Extract();
         return 0;
     case "log":
-        foreach (var set in new[] { "dev", "test", "extra" })
+        foreach (var set in new[] { "dev", "test", "extra", "holdout" })
             foreach (var id in Split(set))
             {
                 var (battle, actual) = Load(id);
@@ -202,7 +202,7 @@ int Score(string set)
 
 void Diverge(string? only)
 {
-    foreach (var id in new[] { "dev", "test", "extra" }.SelectMany(Split).Where(x => only == null || x.StartsWith(only)))
+    foreach (var id in new[] { "dev", "test", "extra", "holdout" }.SelectMany(Split).Where(x => only == null || x.StartsWith(only)))
     {
         var (battle, actual) = Load(id);
         var d = new Comparer(battle, actual, CardsAt(battle.RecordedAtMs)).FirstDivergence();

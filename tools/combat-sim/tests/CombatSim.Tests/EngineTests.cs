@@ -324,6 +324,34 @@ public class EngineTests
     }
 
     [Fact]
+    public void 멀티캐스트의_즉시_효과는_사용_순간_횟수만큼_나간다()
+    {
+        var count = Act("TActionPlayerShieldApply", Self);
+        var (_, trace, _) = Run(
+            new() { ["t"] = Definition(Ability(Fired, count, "Immediate"), Ability(Fired, Damage)) },
+            [Card("a", "t", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("Multicast", 2), ("ShieldApplyAmount", 1), ("DamageAmount", 1)])]);
+        Assert.Equal([39, 39], trace.Where(t => t.Type == "TActionPlayerShieldApply").Take(2).Select(t => t.Frame));
+        Assert.Equal([40, 45], trace.Where(t => t.Type == "TActionPlayerDamage").Take(2).Select(t => t.Frame));
+    }
+
+    [Fact]
+    public void 날던_카드가_파괴되면_비행을_멈출_때_효과가_나간다()
+    {
+        var stopped = """{"$type":"TTriggerOnCardStoppedFlying","Subject":{"$type":"TTargetCardSection","TargetSection":"SelfHand"}}""";
+        var (_, trace, _) = Run(
+            new()
+            {
+                ["d"] = Definition(Ability(Fired, Act("TActionCardDisable", FoeHand))),
+                ["f"] = Definition(Ability(stopped, Damage)),
+            },
+            [Card("x", "d", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DisableTargets", 1)]),
+             Card("b", "f", false, attrs: [("CooldownMax", 9000), ("Cooldown", 9000), ("Flying", 1)]),
+             Card("w", "f", false, socket: 2, attrs: [("DamageAmount", 5)])]);
+        // 파괴된 b가 아니라 살아 있는 w의 효과가 다음 프레임에 나간다.
+        Assert.Equal(41, trace.First(t => t.Type == "TActionPlayerDamage").Frame);
+    }
+
+    [Fact]
     public void Tempo는_21프레임마다_1씩_오른다()
     {
         var (_, _, states) = Run([], [], 3, player: new() { ["TempoGainCooldownMax"] = 1000, ["Tempo"] = 0 });
