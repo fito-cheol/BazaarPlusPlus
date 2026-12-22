@@ -89,7 +89,7 @@ foreach (var c in JArray.Parse(File.ReadAllText(args[1])).OfType<JObject>())
     }
     times.Add(clock.Elapsed.TotalMilliseconds);
     n++;
-    if (result?.Average >= ShopActionAdvisor.SaveMargin)
+    if (result is { } r && ShopActionAdvisor.WithinShops(r.Average, ShopActionAdvisor.SaveShops) >= ShopActionAdvisor.SaveChance)
     {
         save++;
         saveByHero[libHero] = saveByHero.GetValueOrDefault(libHero) + 1;
@@ -103,7 +103,7 @@ foreach (var c in JArray.Parse(File.ReadAllText(args[1])).OfType<JObject>())
     }
 }
 times.Sort();
-Console.WriteLine($"cases {n}, errors {failed}, differ from expected {differ}, next shops >= {ShopActionAdvisor.SaveMargin} (save gold if nothing fits here): {save}");
+Console.WriteLine($"cases {n}, errors {failed}, differ from expected {differ}, within {ShopActionAdvisor.SaveShops} shops >= {ShopActionAdvisor.SaveChance} (save gold if nothing fits here): {save}");
 Console.WriteLine("  by hero: " + string.Join(", ", saveByHero.Select(p => $"{p.Key} {p.Value}")));
 if (n > 0)
     Console.WriteLine($"time per case: median {times[n / 2]:F1} ms, 95% {times[(int)(n * 0.95)]:F1} ms, max {times[^1]:F1} ms");

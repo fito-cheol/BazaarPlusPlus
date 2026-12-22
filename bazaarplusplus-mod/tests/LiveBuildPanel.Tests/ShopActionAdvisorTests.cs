@@ -345,14 +345,41 @@ public sealed class ShopActionAdvisorTests
     {
         ShopAction With(double? next, params ShopOffer[] shop) =>
             ShopActionAdvisor.Recommend(Builds, Owned, shop, 10, 6, new TomorrowItems(0, false, 0), null, day: 3, nextShops: next);
-        var save = With(0.34, new ShopOffer(Weak, 3));
+        // Within 3 shops: 1 − (1 − 0.12)^3 ≈ 32% ≥ 27%.
+        var save = With(0.12, new ShopOffer(Weak, 3));
         Assert.Equal(ShopActionKind.SaveGold, save.Kind);
-        Assert.Equal("Suggest: save gold · the next shops look better (a fitting card about 1 in 3)", Text(save).Split('\n')[0]);
-        Assert.Equal(ShopActionKind.Weak, With(0.25, new ShopOffer(Weak, 3)).Kind); // inside the error
+        Assert.Equal("S25", save.Rule);
+        Assert.Equal("Suggest: save gold · chance of a fitting card within the next 3 shops about 32%", Text(save).Split('\n')[0]);
+        Assert.Equal(ShopActionKind.Weak, With(0.09, new ShopOffer(Weak, 3)).Kind); // 1 − 0.91^3 ≈ 25% < 27%
         Assert.Equal(ShopActionKind.Weak, With(null, new ShopOffer(Weak, 3)).Kind); // no evidence
         Assert.Equal(ShopActionKind.Buy, With(0.9, new ShopOffer(Good, 6)).Kind); // a fitting card here
         Assert.Equal(ShopActionKind.ShortGold, With(0.9, new ShopOffer(Good, 12)).Kind);
         Assert.Equal(ShopActionKind.EconomyBuy, With(0.9, new ShopOffer(Weak, 3), Register()).Kind); // economy comes first
+    }
+
+    [Fact]
+    public void NextShopsAreNeededOnlyWhenNothingHereCanBeBought()
+    {
+        var shop = new[] { new ShopOffer(Weak, 3) };
+        var owned5 = new[] { A, B, G(11), G(12), G(13) };
+        var builds5 = Builds.Select(b => b.Contains(A) ? (IReadOnlyCollection<Guid>)b.Concat(new[] { G(11), G(12), G(13) }).ToArray() : b).ToArray();
+        ShopAction R(IReadOnlyCollection<Guid>[] builds, Guid[] owned, ShopOffer[] offers, double? next = null) =>
+            ShopActionAdvisor.Recommend(builds, owned, offers, 10, 6, new TomorrowItems(0, false, 0), null, day: 3, nextShops: next);
+        // The three cases that need the next shops.
+        Assert.True(ShopActionAdvisor.NeedsNextShops(R(Builds, Owned, new[] { new ShopOffer(Rare, 3) }))); // Weak
+        Assert.True(ShopActionAdvisor.NeedsNextShops(R(Builds, Owned, new[] { new ShopOffer(G(99), 3) }))); // NoMatch
+        var hero = R(builds5, owned5, shop);
+        Assert.Equal(ShopActionKind.HeroFavored, hero.Kind);
+        Assert.True(ShopActionAdvisor.NeedsNextShops(hero));
+        // ... and not when something here can be bought, or with too few cards.
+        Assert.False(ShopActionAdvisor.NeedsNextShops(R(Builds, Owned, new[] { new ShopOffer(Good, 6) })));
+        Assert.False(ShopActionAdvisor.NeedsNextShops(R(Builds, new[] { A }, shop)));
+        // HeroFavored with good next shops saves gold (S26) and names the chance; no badge legend change.
+        var save = R(builds5, owned5, shop, 0.2);
+        Assert.Equal(ShopActionKind.SaveGold, save.Kind);
+        Assert.Equal("S26", save.Rule);
+        Assert.Equal("Suggest: save gold · chance of a fitting card within the next 3 shops about 49%", Text(save).Split('\n')[0]);
+        Assert.StartsWith("Cannot judge · top pick Card is used more by the whole hero", Text(R(builds5, owned5, shop, 0.05)));
     }
 
     [Fact]

@@ -45,7 +45,7 @@ public sealed class ShopRules
         ["econ"] = new[] { "none", "buy", "nofit" },
         ["next"] = new[] { "Y", "N" },
     };
-    private static readonly string[] Required = { "last_economy_day", "save_margin", "nearest_count", "minimum_median_shared", "shop_minimum_median_shared", "hero_mix_weight" };
+    private static readonly string[] Required = { "last_economy_day", "save_shops", "save_chance", "nearest_count", "minimum_median_shared", "shop_minimum_median_shared", "hero_mix_weight" };
 
     private static readonly Lazy<(ShopRules? Rules, string? Error)> Embedded = new(() =>
     {
@@ -201,8 +201,10 @@ public sealed class ShopRules
         foreach (var name in Required)
             if (!thresholds.ContainsKey(name))
                 throw new FormatException("missing threshold " + name);
-        if (thresholds["save_margin"] > 1)
-            throw new FormatException("save_margin above 1");
+        if (thresholds["save_chance"] > 1)
+            throw new FormatException("save_chance above 1");
+        if (thresholds["save_shops"] < 1 || thresholds["save_shops"] != Math.Floor(thresholds["save_shops"]))
+            throw new FormatException("save_shops must be a whole number of shops");
         // Bands must cover 0 upward without gaps or overlaps.
         var next = 0;
         foreach (var (from, to, _) in bands.OrderBy(b => b.Item1))

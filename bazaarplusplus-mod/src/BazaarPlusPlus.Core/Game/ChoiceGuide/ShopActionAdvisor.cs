@@ -102,6 +102,12 @@ public sealed record ShopAction(
     public double? NextShops { get; init; }
 
     /// <summary>Slots the suggestion uses: the card, plus its daily items for an economy buy.</summary>
+    /// <summary>Coming shops the save-gold chance covers (SaveGold only).</summary>
+    public int SaveShopsCount { get; init; }
+
+    /// <summary>Chance of a fitting card within <see cref="SaveShopsCount"/> shops (SaveGold only).</summary>
+    public double? SaveChanceValue => NextShops is { } avg && SaveShopsCount > 0 ? ShopActionAdvisor.WithinShops(avg, SaveShopsCount) : null;
+
     /// <summary>The rule table row that chose this action (shop-rules.txt id), or "table-error".</summary>
     public string? Rule { get; init; }
 
@@ -163,8 +169,21 @@ public static class ShopActionAdvisor
     /// <summary>Last day an economy card is suggested; later it only shows as a note.</summary>
     public static int LastEconomyDay => (int)Threshold("last_economy_day");
 
-    /// <summary>How much better the next shops must look before "save gold" (0-1).</summary>
-    public static double SaveMargin => Threshold("save_margin");
+    /// <summary>How many coming shops "save gold" looks ahead (rule table save_shops).</summary>
+    public static int SaveShops => (int)Threshold("save_shops");
+
+    /// <summary>Chance of a fitting card within save_shops coming shops needed for "save gold" (0-1).</summary>
+    public static double SaveChance => Threshold("save_chance");
+
+    /// <summary>Chance that at least one of <paramref name="shops"/> shops shows a fitting card: 1 − (1 − average)^shops.</summary>
+    public static double WithinShops(double average, int shops) => 1 - Math.Pow(1 - Math.Max(0, Math.Min(1, average)), shops);
+
+    /// <summary>
+    /// The shop has nothing to buy (below threshold, no match, or a hero-wide favourite) among similar
+    /// builds, so "save gold" needs the next-shop average. The game and the replay tool both use this.
+    /// </summary>
+    public static bool NeedsNextShops(ShopAction action) =>
+        action.Similar && action.Kind is ShopActionKind.Weak or ShopActionKind.NoMatch or ShopActionKind.HeroFavored;
 
     /// <summary>
     /// Cards that would pass the buy threshold (closest builds, at least the minimum, at least the
@@ -284,7 +303,7 @@ public static class ShopActionAdvisor
             Afford: afford,
             Room: room,
             Econ: pick == null ? "none" : pickFit == null ? "nofit" : "buy",
-            Next: nextShops is { } nx && nx >= table.Threshold("save_margin")
+            Next: nextShops is { } nx && WithinShops(nx, (int)table.Threshold("save_shops")) >= table.Threshold("save_chance")
         );
         var rule = table.Pick(facts);
         if (rule == null)
@@ -305,6 +324,7 @@ public static class ShopActionAdvisor
             {
                 Kind = ShopActionKind.SaveGold,
                 NextShops = nextShops,
+                SaveShopsCount = (int)table.Threshold("save_shops"),
             },
             ShopActionKind.Unknown when !facts.Gold || !facts.Sample => Make(ShopActionKind.Unknown),
             ShopActionKind.NoMatch => Make(ShopActionKind.NoMatch),
@@ -340,7 +360,10 @@ public static class ShopActionAdvisor
                 first.Add(F(T("{0} gold, {1} left", "{0}골드, {1}골드 남음"), N(action.Price!.Value), N(action.GoldLeft!.Value)));
                 break;
             case ShopActionKind.SaveGold:
-                first.Add(T("Suggest", "추천") + ": " + T("save gold · the next shops look better", "돈 모으기 · 다음 상점들이 더 나음") + " (" + Odds(action.NextShops!.Value) + ")");
+                first.Add(
+                    T("Suggest", "추천") + ": "
+                        + F(T("save gold · chance of a fitting card within the next {0} shops about {1}%", "돈 모으기 · 앞으로 상점 {0}곳 안에 맞는 카드가 나올 확률 약 {1}%"), N(action.SaveShopsCount), N((int)Math.Round(action.SaveChanceValue!.Value * 100)))
+                );
                 break;
             case ShopActionKind.ShortGold:
                 first.Add(F(T("{0} fits but is {1} gold short ({2} left)", "{0}가 맞지만 {1}골드 부족 ({2}골드 있음)"), name, N(action.Short!.Value), N(action.GoldLeft!.Value)));

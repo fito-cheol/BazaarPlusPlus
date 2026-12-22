@@ -198,7 +198,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
             _next.Result(shopKey)?.Average
         );
         // Only a shop with nothing to buy needs the next shops; the work runs off the main thread.
-        if (action.Kind is ShopActionKind.Weak or ShopActionKind.NoMatch && action.Similar)
+        if (ShopActionAdvisor.NeedsNextShops(action))
             _next.Start(shopKey, () => NextInput(library.Select(build => build.TemplateIdSet).ToArray(), owned, walk, gold, day));
         BppLog.InfoEvent(
             new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.shop_action.slots"),
@@ -254,7 +254,14 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 ["similar"] = action.Similar,
                 ["samples"] = action.SampleCount,
                 ["next_shops"] = _next.Result(shopKey) is { } next
-                    ? new Newtonsoft.Json.Linq.JObject { ["average"] = next.Average, ["shops"] = next.Shops, ["unknown"] = next.Unknown }
+                    ? new Newtonsoft.Json.Linq.JObject
+                    {
+                        ["average"] = next.Average,
+                        ["shops"] = next.Shops,
+                        ["unknown"] = next.Unknown,
+                        ["save_shops"] = ShopActionAdvisor.SaveShops,
+                        ["within_save_shops"] = ShopActionAdvisor.WithinShops(next.Average, ShopActionAdvisor.SaveShops),
+                    }
                     : null,
                 ["free"] = free,
                 ["place"] = place,

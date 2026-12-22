@@ -32,6 +32,7 @@ static class Shops
         var shops = 0;
         var pairs = new SortedDictionary<(string, string), int>();
         var lostBuys = new List<string>();
+        var saveList = new List<string>();
         var saves = settings.ToDictionary(s => s.Name, _ => 0);
         foreach (var record in Records(args, name))
         {
@@ -60,7 +61,7 @@ static class Shops
                 {
                     var clock = System.Diagnostics.Stopwatch.StartNew();
                     var action = ShopActionAdvisor.Recommend(builds40, owned, offers, gold, free, null, null, place, day, null, setting.Rules);
-                    if (action.Kind is ShopActionKind.Weak or ShopActionKind.NoMatch && action.Similar && gold != null && day != null)
+                    if (ShopActionAdvisor.NeedsNextShops(action) && gold != null && day != null)
                     {
                         var input = new NextShopOdds.Input(builds40, owned, hero!, day.Value, skills, gold.Value + income, encounter, tiers.Where(t => t.Key == day || t.Key == day + 1).ToDictionary(t => t.Key, t => t.Value));
                         var next = NextShopOdds.Run(pool, rows, input, setting.Rules);
@@ -68,10 +69,12 @@ static class Shops
                     }
                     times[setting.Name].Add(clock.Elapsed.TotalMilliseconds);
                     results[setting.Name] = action;
+                    if (setting.Name == "table" && action.Kind == ShopActionKind.SaveGold)
+                        saveList.Add($"| {file} | {day} | {(int?)record["hour"]} | {action.Rule} | {action.NextShops:P0} | {action.SaveChanceValue:P0} |");
                     var label = action.Kind + "/" + action.Rule;
                     kinds[setting.Name][label] = kinds[setting.Name].GetValueOrDefault(label) + 1;
                     // Odds check at this merchant: predicted chance of a wanted card among the shown slots.
-                    if (action.Kind == ShopActionKind.SaveGold || action.Rule is "S16" or "S17")
+                    if (action.Kind == ShopActionKind.SaveGold || action.Rule is "S16" or "S17" or "S24" or "S25" or "S26")
                         saves[setting.Name]++;
                     if (day != null && tiers.TryGetValue(day.Value, out var dayTiers) && pool.Resolve(encounter, state) is { Kind: MerchantPoolKind.Shop } resolved)
                     {
@@ -145,6 +148,7 @@ static class Shops
         const string buyHead = "| 판 | 날 | 시 | 가진 카드 종류 | 추천 | 카드 | 비슷한 빌드 | 영웅 전체 | 산 카드와 같음 | 산 카드 |";
         Table($"## 새로 생긴 사기 {newBuys.Count}곳", newBuys, buyHead);
         Table($"## 사라진 사기 {lostBuys.Count}곳 (마지막 칸: 새 추천)", lostBuys, buyHead + " 새 추천 |");
+        Table($"## 표 규칙의 돈 모으기 {saveList.Count}곳", saveList, "| 판 | 날 | 시 | 규칙 | 다음 상점 평균 | 앞으로 3곳 안 확률 |");
         Table($"## 바뀐 추천 전부 {changes.Count}곳", changes, "| 판 | 날 | 시 | 가진 카드 종류 | 전 | 후 [규칙] | 산 카드 |");
         var outAt = Array.IndexOf(args, "--out");
         if (outAt >= 0)

@@ -67,7 +67,8 @@ public sealed class ShopRulesTests
         Assert.Equal(20, ShopRules.Current.BuyThreshold(5));
         Assert.Equal(20, ShopRules.Current.BuyThreshold(40));
         Assert.Equal(6, ShopActionAdvisor.LastEconomyDay);
-        Assert.Equal(0.26, ShopActionAdvisor.SaveMargin);
+        Assert.Equal(3, ShopActionAdvisor.SaveShops);
+        Assert.Equal(0.27, ShopActionAdvisor.SaveChance);
         Assert.Equal(TenWinFitAdvisor.NearestCount, ShopRules.Current!.Threshold("nearest_count"));
         Assert.Equal(TenWinFitAdvisor.MinimumMedianShared, ShopRules.Current.Threshold("minimum_median_shared"));
     }
