@@ -101,7 +101,7 @@ switch (args.FirstOrDefault())
         var (rules, fighter, _) = Load(test: false);
         var agent = (LookaheadAgent)MakeAgent("ai", rules, fighter);
         var dummy = Path.GetFullPath(Path.Combine(local, "..", "..", "combat-sim", "dummy-targets.json"));
-        return Review.Run(rules, fighter, agent, Path.Combine(local, "decisions"), Path.Combine(local, "review", DateTime.Now.ToString("yyyyMMdd-HHmm")), dummy);
+        return Review.Run(rules, fighter, agent, Path.Combine(local, Environment.GetEnvironmentVariable("RUNAI_DECISIONS") ?? "decisions"), Path.Combine(local, "review", DateTime.Now.ToString("yyyyMMdd-HHmm")), dummy);
     }
     case "pools":
     {
@@ -125,10 +125,10 @@ switch (args.FirstOrDefault())
     case "shopdist":
     {
         var (rules, _, _) = Load(test: false);
-        return ShopDist.Run(rules, Path.Combine(local, "decisions"));
+        return ShopDist.Run(rules, Path.Combine(local, Environment.GetEnvironmentVariable("RUNAI_DECISIONS") ?? "decisions"));
     }
     case "replay":
-        return ReplayCheck.Run(new GameData(Path.Combine(local, "GameData.db")), Path.Combine(local, "decisions"));
+        return ReplayCheck.Run(new GameData(Path.Combine(local, "GameData.db")), Path.Combine(local, Environment.GetEnvironmentVariable("RUNAI_DECISIONS") ?? "decisions"));
     default:
         Console.Error.WriteLine("사용법: prepare | smoke [agent] [seed] [hero] | play <agent> <dev|test> <from> <to> | replay | review | shopdist | score <dev|test> <agents...>");
         return 2;

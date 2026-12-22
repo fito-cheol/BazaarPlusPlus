@@ -5,10 +5,12 @@
 봉인 판(c678065a, 81be19e1)은 raw 단계에서 이미 빠져 있고, 여기서도 다시 거른다.
 
 실행: python -I decode/decisions.py   (tools/run-ai 에서)
+      python -I decode/decisions.py --rewards   (몬스터 전투 보상을 넣은 기록을 local/decisions-rewards에)
 """
 import json
 import glob
 import os
+import sqlite3
 import sys
 
 SEALED = {"c678065a", "81be19e1"}
@@ -203,18 +205,44 @@ class State:
         }
 
 
-def run_file(path):
+def combat_rewards():
+    """몬스터 만남 카드(TCardEncounterCombat) → (RewardCombatGold, RewardCombatXp). GameData.db는 읽기 전용으로 연다."""
+    db = sqlite3.connect("file:" + os.path.join(LOCAL, "GameData.db").replace("\\", "/") + "?mode=ro", uri=True)
+    out = {}
+    for cid, body in db.execute("select * from cards"):
+        j = json.loads(body)
+        if j.get("$type") == "TCardEncounterCombat":
+            out[cid] = (j.get("RewardCombatGold") or 0, j.get("RewardCombatXp") or 0)
+    return out
+
+
+REWARDS = None
+
+
+def run_file(path, fix_rewards=False):
+    """fix_rewards: 몬스터 전투 보상을 전투가 끝난 메시지에 넣는다.
+    근거: 전투 뒤 메시지에 Gold·Experience가 없고, 다음 골드 변화에 보상이 한꺼번에 붙어 나온다
+    (관리 세션 집계: 몬스터 전투 뒤 첫 골드 변화 41번 중 35번의 차이가 RewardCombatGold와 같음).
+    서버 메시지에 값이 있으면 그 값을 쓰고, 없을 때만 이긴 전투(전투 뒤 상태가 Loot)에 보상을 더한다. 진 전투에는 더하지 않는다.
+    더한 값은 결정의 combat_reward에 「추정」으로 남긴다."""
+    global REWARDS
     run = os.path.basename(path)[:8]
     if run in SEALED:
         return []
+    if fix_rewards and REWARDS is None:
+        REWARDS = combat_rewards()
     state = State()
     decisions = []
     pending = None
+    fight = None  # 고른 몬스터 만남의 (gold, xp, 이름 대신 카드 id)
     for line in open(path, encoding="utf8"):
         x = json.loads(line)
         if "command" in x:
             if pending is not None:
                 decisions.append(pending)
+            if fix_rewards and x["command"] == "SendSelectEncounter":
+                pick = next((v for v in (state.snapshot().get("selection") or []) if v["id"] == (x.get("command_args") or {}).get("id")), None)
+                fight = (REWARDS.get(pick["template"]), pick["template"]) if pick and pick["template"] in REWARDS else None
             pending = {
                 "run": run,
                 "seq": x["seq"],
@@ -230,7 +258,25 @@ def run_file(path):
         if t == "NetMessageGameStateSync":
             state.apply_sync(data or {})
         elif t == "NetMessageGameSim":
+            was_combat = (state.current or {}).get("StateName") == "Combat"
             state.apply_sim(data or {})
+            now = (state.current or {}).get("StateName")
+            if fix_rewards and fight and was_combat and now != "Combat":
+                attrs = ((data or {}).get("Player") or {}).get("Attributes") or {}
+                (gold, xp), template = fight
+                won = now == "Loot"
+                added = {}
+                if won and "Gold" not in attrs and gold:
+                    state.player["Gold"] = (state.player.get("Gold") or 0) + gold
+                    added["gold"] = gold
+                if won and "Experience" not in attrs and "Level" not in attrs and xp:
+                    state.player["Experience"] = (state.player.get("Experience") or 0) + xp
+                    added["xp"] = xp
+                if pending is not None:
+                    pending["combat_reward"] = {"template": template, "won": won, "next_state": now,
+                                                "server_gold": attrs.get("Gold"), "server_xp": attrs.get("Experience"),
+                                                "added": added, "estimated": bool(added)}
+                fight = None
             if pending is not None and x.get("responds_to_seq") == pending["seq"]:
                 pending["events"] += [short(e.get("$type"))[len("GameSimEvent"):] for e in (data or {}).get("Events") or []]
                 pending["event_details"] = pending.get("event_details", []) + [
@@ -252,11 +298,16 @@ def run_file(path):
 
 
 def main():
-    out = os.path.join(LOCAL, "decisions")
+    # --rewards: 몬스터 전투 보상을 넣은 기록을 새 폴더(decisions-rewards)에 만든다. 원래 기록(decisions)은 그대로 둔다.
+    fix = "--rewards" in sys.argv
+    out = os.path.join(LOCAL, "decisions-rewards" if fix else "decisions")
+    if fix and os.path.exists(out) and os.listdir(out):
+        print(f"{out}이 이미 있습니다. 덮어쓰지 않습니다.")
+        return 3
     os.makedirs(out, exist_ok=True)
     total = 0
     for path in sorted(glob.glob(os.path.join(LOCAL, "raw", "*.jsonl"))):
-        ds = run_file(path)
+        ds = run_file(path, fix_rewards=fix)
         total += len(ds)
         with open(os.path.join(out, os.path.basename(path)), "w", encoding="utf8") as f:
             for d in ds:
