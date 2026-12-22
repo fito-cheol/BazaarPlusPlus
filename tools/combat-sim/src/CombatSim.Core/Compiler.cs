@@ -409,6 +409,12 @@ public sealed class Compiler(Engine engine)
                 var wanted = Text(e, "CardType");
                 return Where((x, _) => (x.Data.Type == wanted) != not);
             }
+            case "TCardConditionalEnchantmentEligible":
+            {
+                // 그 카드 정의에 이 인챈트가 있으면 붙일 수 있다(카드 정의 기준, 기록 대조 없음).
+                var wanted = Text(e, "Enchantment");
+                return Where((x, _) => engine.HasEnchantment(x, wanted) != not);
+            }
             case "TCardConditionalHasEnchantment":
             {
                 var wanted = Missing(e, "Enchantment", out var v) ? null : v.GetString();

@@ -188,6 +188,24 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
                     Performed(card, id, type, list, "CardPerformedReload", "CardReloaded");
                 };
             }
+            case "TActionCardEnchant":
+            {
+                // 정해진 인챈트를 붙인다. 이미 다른 인챈트가 있는 카드에 덮어쓰는 경우는 규칙을 몰라 계산 불가로 둔다.
+                var name = action.GetProperty("Enchantment").GetString()!;
+                var targets = compiler.Cards(
+                    action.GetProperty("Target"), _ => Count(card, "EnchantTargets"), null, id);
+                return c =>
+                {
+                    var list = targets(c);
+                    foreach (var target in list)
+                    {
+                        if (target.Enchant != null)
+                            throw new UnsupportedEffectException("인챈트 덮어쓰기");
+                        engine.Enchant(target, name);
+                    }
+                    Traced(card, id, type, list.Select(x => x.Id).ToList());
+                };
+            }
             case "TActionCardEnchantRandom":
             {
                 var targets = compiler.Cards(

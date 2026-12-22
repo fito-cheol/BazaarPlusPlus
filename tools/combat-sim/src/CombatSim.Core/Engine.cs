@@ -190,6 +190,12 @@ public sealed class Engine
             ? enchantment
             : throw new UnsupportedEffectException($"인챈트 정의 없음({name})");
 
+    /// <summary>카드 정의에 그 이름의 인챈트가 있는지.</summary>
+    public bool HasEnchantment(Card card, string name) =>
+        _cards.TryGetProperty(card.Data.Template, out var definition)
+        && definition.TryGetProperty("Enchantments", out var all) && all.ValueKind == JsonValueKind.Object
+        && all.TryGetProperty(name, out _);
+
     public string RollEnchantment(Card card, List<(string Name, double Weight)> pool)
     {
         var definitions = _cards.GetProperty(card.Data.Template).GetProperty("Enchantments");

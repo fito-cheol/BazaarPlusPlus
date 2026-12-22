@@ -61,7 +61,7 @@ public class EngineTests
                     foreach (var name in new[] { "Health", "Shield", "Burn", "Poison", "Rage", "Enraged", "Tempo" })
                         state[$"{p.Side}.{name}"] = p.V[Attr.Id(name)];
                 foreach (var c in e.AllCards)
-                    foreach (var name in new[] { "Cooldown", "Haste", "Slow", "Freeze", "Ammo", "Quest_1" })
+                    foreach (var name in new[] { "Cooldown", "Haste", "Slow", "Freeze", "Ammo", "Quest_1", "DamageAmount" })
                         state[$"{c.Id}.{name}"] = c.V[Attr.Id(name)];
                 states.Add(state);
             },
@@ -163,6 +163,22 @@ public class EngineTests
             player: new() { ["Health"] = 10 });
         Assert.Equal(300, states[40]["P.Health"]);
         Assert.True(result.Frames > 41);
+    }
+
+    [Fact]
+    public void 정해진_인챈트는_붙일_수_있는_카드에만_붙는다()
+    {
+        var target = """{"$type":"TTargetCardSection","TargetSection":"SelfHand","ExcludeSelf":true,"Conditions":{"$type":"TCardConditionalEnchantmentEligible","Enchantment":"Heavy"}}""";
+        var enchant = """{"$type":"TActionCardEnchant","Enchantment":"Heavy","PreventOverride":false,"Target":""" + target + "}";
+        var heavy = Definition(Ability(Fired, Damage))[..^1]
+            + ",\"Enchantments\":{\"Heavy\":{\"Attributes\":{\"DamageAmount\":7},\"Abilities\":{},\"Auras\":{},\"Tags\":[],\"HiddenTags\":[]}}}";
+        var (_, _, states) = Run(
+            new() { ["e"] = Definition(Ability(Fired, enchant)), ["w"] = heavy, ["x"] = Definition(Ability(Fired, Damage)) },
+            [Card("a", "e", attrs: [("CooldownMax", 1000), ("Cooldown", 1000)]),
+             Card("b", "w", socket: 2, attrs: [("CooldownMax", 9000), ("Cooldown", 9000), ("DamageAmount", 3)]),
+             Card("c", "x", socket: 4, attrs: [("CooldownMax", 9000), ("Cooldown", 9000), ("DamageAmount", 3)])]);
+        Assert.Equal(10, states[30]["b.DamageAmount"]);
+        Assert.Equal(3, states[30]["c.DamageAmount"]);
     }
 
     [Fact]
