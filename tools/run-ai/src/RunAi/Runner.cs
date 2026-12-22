@@ -14,6 +14,7 @@ public sealed record RunResult(
 public static class Runner
 {
     public const int MaxSteps = 5000;
+    public static readonly bool OfferLog = Environment.GetEnvironmentVariable("RUNAI_OFFERLOG") == "1";
 
     /// <summary>같은 시간·단계 안에서 판매·보관·새로고침만 반복하는 것을 막는 상한. 넘으면 그 행동들을 후보에서 뺀다.</summary>
     public const int MaxSideActions = 12;
@@ -37,6 +38,7 @@ public static class Runner
         int steps = 0, illegal = 0, side = 0;
         var counting = new CountingFighter(fighter);
         var phaseKey = "";
+        var offerSig = "";
         while (s.Phase != Phase.Done && steps < MaxSteps)
         {
             var key = $"{s.Day}/{s.Hour}/{s.Phase}/{s.Encounter}";
@@ -50,7 +52,19 @@ public static class Runner
                 legal = legal.Where(a => a.Kind is not ("Sell" or "Stash" or "Unstash" or "Reroll")).ToList();
             if (legal.Count == 0)
                 break;
+            // 제시 기록(RUNAI_OFFERLOG=1, 2026-12-23): 스킬이 든 새 선택지가 나올 때마다 한 줄. 결정에는 쓰지 않는다.
+            if (keepLog && OfferLog && s.Offers.Any(o => o.Kind == "Skill"))
+            {
+                var sig = key + "|" + string.Join(",", s.Offers.Select(o => o.Template));
+                if (sig != offerSig)
+                {
+                    offerSig = sig;
+                    log.Add($"제시 D{s.Day} {s.Phase} {(s.Free ? "무료" : "유료")} {s.Encounter} 스킬 {s.Offers.Count(o => o.Kind == "Skill")}");
+                }
+            }
             var (action, why) = agent.Choose(s, legal, mind);
+            if (keepLog && OfferLog && action.Kind is "Buy" or "Pick" && action.Index >= 0 && action.Index < s.Offers.Count && s.Offers[action.Index].Kind == "Skill")
+                log.Add($"고름 D{s.Day} {s.Phase} {(s.Free ? "무료" : "유료")} {s.Encounter} 스킬");
             if (action.Kind == "Undecided")
             {
                 if (keepLog)

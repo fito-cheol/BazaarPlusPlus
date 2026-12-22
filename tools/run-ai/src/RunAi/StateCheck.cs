@@ -1,0 +1,294 @@
+using System.Text.Json;
+
+namespace RunAi;
+
+/// <summary>
+/// 상태 대조(statecheck, 2026-12-23): 개발용 6판의 기록된 명령을 가상 규칙에 그대로 넣고,
+/// 응답 뒤 상태의 칸마다 「직전 → 직후」 변화를 기록과 비교한다. 어긋난 칸을 원인 열쇠별로 센다.
+/// - 가상 상태에 칸이 없는 것(인챈트·카드 능력치·태그·변신)은 기록 쪽 변화만 세어 「가상 상태에 칸 없음」으로 둔다.
+/// - 가상 상태에 있는 것(골드·수입·경험치·레벨·명성·최대 체력·아이템·스킬)은 가상 규칙의 변화와 비교한다.
+/// - 전투(몬스터·PvP)는 승패가 무작위라 비교하지 않고 센다. 그 밖의 무작위 결과는 넣지 못해 「무작위 가능」 표시만 붙인다.
+/// 봉인 판과 시험 갈래 판은 읽지 않는다.
+/// </summary>
+public static class StateCheck
+{
+    public static readonly string[] DevRuns = ["81c7a046", "96d3d64a", "2020bf00", "3f9b870a", "b59051c3", "e26c46a0"];
+    private static readonly string[] PlayerKeys = ["Gold", "Income", "Experience", "Level", "Prestige", "HealthMax"];
+    private static readonly HashSet<string> PriceKeys = ["BuyPrice", "SellPrice"];
+
+    public static int Run(Rules rules, GameData data, string decisionsDir, string outPath)
+    {
+        var fields = new Dictionary<string, int[]>(); // 칸 → [잰 수, 어긋남]
+        var causes = new Dictionary<string, int>();
+        var examples = new Dictionary<string, List<string>>();
+        var skipped = new Dictionary<string, int>();
+        var visits = new HashSet<string>();
+        var drift = new Dictionary<string, int>(); // 칸별 (기록 변화 − 가상 변화)의 합: 시점만 다르면 0에 가깝다
+        void Field(string f, bool miss)
+        {
+            if (!fields.TryGetValue(f, out var v))
+                fields[f] = v = new int[2];
+            v[0]++;
+            if (miss)
+                v[1]++;
+        }
+        void Cause(string key, string ex)
+        {
+            causes[key] = causes.GetValueOrDefault(key) + 1;
+            if (!examples.TryGetValue(key, out var l))
+                examples[key] = l = [];
+            if (l.Count < 3)
+                l.Add(ex);
+        }
+        string Name(string? id) => id != null && data.HasCard(id.ToLowerInvariant()) ? GameData.Str(data.Card(id.ToLowerInvariant()), "InternalName") : id ?? "?";
+
+        foreach (var run in DevRuns)
+        {
+            var file = Path.Combine(decisionsDir, run + ".jsonl");
+            if (!File.Exists(file))
+                continue;
+            var lines = File.ReadAllLines(file).Select(l => JsonDocument.Parse(l).RootElement).ToList();
+            var hero = lines.Select(l => l.GetProperty("args")).Where(a => a.ValueKind == JsonValueKind.Object && a.TryGetProperty("selectedHero", out _))
+                .Select(a => a.GetProperty("selectedHero").GetString()).FirstOrDefault() ?? "";
+            foreach (var d in lines)
+            {
+                var b = d.GetProperty("before");
+                if (b.ValueKind != JsonValueKind.Object || !d.TryGetProperty("after", out var a) || a.ValueKind != JsonValueKind.Object)
+                    continue;
+                var cmd = d.GetProperty("command").GetString()!;
+                var args = d.GetProperty("args");
+                var tag = $"{run}#{d.GetProperty("seq").GetInt32()} D{Num(b, "day")}";
+                var chosen = Str(args, "instanceId") ?? Str(args, "id") ?? Str(args, "cardId");
+                var chosenView = chosen == null ? (JsonElement?)null : Find(b, "selection", chosen) ?? Find(b, "items", chosen);
+                var where = $"{cmd} {(chosenView is { } cv ? Name(Str(cv, "template")) : "")} @{Name(Str(b, "encounter"))}".Trim();
+
+                // 1) 가상 상태에 칸이 없는 변화: 기록의 직전·직후 카드를 id로 맞춰 본다.
+                var bi = Owned(b);
+                var ai = Owned(a);
+                foreach (var (id, after) in ai)
+                {
+                    var template = Str(after, "template") ?? "";
+                    var tier = Math.Max(0, Array.IndexOf(GameData.Tiers, Str(after, "tier")));
+                    var known = data.HasCard(template.ToLowerInvariant());
+                    if (bi.TryGetValue(id, out var before))
+                    {
+                        Field("카드 종류(변신)", false);
+                        if (Str(before, "template") != template)
+                        {
+                            fields["카드 종류(변신)"][1]++;
+                            Cause($"칸 없음: 변신 / {where}", $"{tag} {Name(Str(before, "template"))}→{Name(template)}");
+                        }
+                        Field("인챈트", false);
+                        if (Str(before, "enchant") != Str(after, "enchant"))
+                        {
+                            fields["인챈트"][1]++;
+                            Cause($"칸 없음: 인챈트 붙음 / {where}", $"{tag} {Name(template)} {Str(after, "enchant")}");
+                        }
+                        Field("태그", false);
+                        if (Tags(before) != Tags(after))
+                        {
+                            fields["태그"][1]++;
+                            Cause($"칸 없음: 태그 바뀜 / {where}", $"{tag} {Name(template)} {Tags(before)}→{Tags(after)}");
+                        }
+                        // 등급이 같을 때만 능력치 변화를 센다(등급 올림은 가상 규칙이 다룬다).
+                        if (Str(before, "tier") == Str(after, "tier"))
+                            foreach (var key in Attrs(before).Keys.Union(Attrs(after).Keys))
+                            {
+                                if (PriceKeys.Contains(key) || key is "Cooldown" or "Ammo" or "Charge" or "Freeze" or "Slow" or "Haste")
+                                    continue;
+                                Field("카드 능력치", false);
+                                if (Attrs(before).GetValueOrDefault(key) != Attrs(after).GetValueOrDefault(key))
+                                {
+                                    fields["카드 능력치"][1]++;
+                                    Cause($"칸 없음: 능력치 {key} / {where}", $"{tag} {Name(template)} {Attrs(before).GetValueOrDefault(key)}→{Attrs(after).GetValueOrDefault(key)}");
+                                }
+                            }
+                    }
+                    else
+                    {
+                        Field("새 카드 인챈트", Str(after, "enchant") != null);
+                        if (Str(after, "enchant") is { } en)
+                            Cause($"칸 없음: 처음부터 인챈트 / {where}", $"{tag} {Name(template)} {en}");
+                        if (known)
+                        {
+                            var baseAttrs = data.TierAttributes(template.ToLowerInvariant(), tier);
+                            var diff = Attrs(after).Where(kv => !PriceKeys.Contains(kv.Key) && baseAttrs.TryGetValue(kv.Key, out var bv) && bv != kv.Value).Select(kv => kv.Key).ToList();
+                            Field("새 카드 능력치(기본값과)", diff.Count > 0);
+                            if (diff.Count > 0)
+                                Cause($"칸 없음: 처음부터 능력치 다름 {string.Join(",", diff.Order())} / {where}", $"{tag} {Name(template)}");
+                        }
+                    }
+                }
+
+                // 2) 가상 상태에 있는 칸: 기록 명령을 가상 규칙에 넣어 변화를 비교한다.
+                var restored = rules.FromSnapshot(b, hero);
+                if (restored == null)
+                {
+                    skipped["되살리기 실패"] = skipped.GetValueOrDefault("되살리기 실패") + 1;
+                    continue;
+                }
+                var s = restored.State;
+                // 선택지 개수: 만남에 처음 들어간 화면마다 가상 규칙으로 한 번 뽑아 개수를 견준다(어떤 카드인지는 무작위라 보지 않음).
+                if (Str(b, "state") == "Encounter" && s.Encounter != null && data.HasCard(s.Encounter) && visits.Add($"{run}/{Num(b, "day")}/{Num(b, "hour")}/{s.Encounter}"))
+                {
+                    var real = b.GetProperty("selection").GetArrayLength();
+                    var sample = rules.SampleShop(s, new Random(Num(b, "day") * 100 + Num(b, "hour")));
+                    var missCount = sample.Count != real;
+                    Field("선택지 개수(만남 첫 화면)", missCount);
+                    if (missCount)
+                        Cause($"선택지 개수 / {Name(s.Encounter)}", $"{tag} 기록 {real} 가상 {sample.Count} (스킬 기록 {b.GetProperty("selection").EnumerateArray().Count(x => Str(x, "type") == "Skill")} 가상 {sample.Count(o => o.Kind == "Skill")})");
+                }
+                GameAction? act = cmd switch
+                {
+                    "SelectItem" or "SelectSkill" or "SelectEncounter" => restored.OfferIds.IndexOf(chosen ?? "") is var i and >= 0
+                        ? new GameAction(s.Phase switch { Phase.Choice => "Encounter", Phase.Shop => "Buy", _ => "Pick" }, i) : null,
+                    "SellCard" => s.Items.FindIndex(x => x.Id == chosen) is var k and >= 0 ? new GameAction("Sell", k) : null,
+                    "ReRollSelection" => new GameAction("Reroll"),
+                    "ExitCurrentState" => new GameAction("Exit"),
+                    _ => null,
+                };
+                if (act == null)
+                {
+                    skipped[$"명령을 가상 행동으로 못 바꿈: {cmd}"] = skipped.GetValueOrDefault($"명령을 가상 행동으로 못 바꿈: {cmd}") + 1;
+                    continue;
+                }
+                if (act.Kind == "Encounter" && act.Index < s.Offers.Count
+                    && (s.Offers[act.Index].Template == "pvp" || data.HasCard(s.Offers[act.Index].Template) && GameData.Str(data.Card(s.Offers[act.Index].Template), "Type") == "CombatEncounter"))
+                {
+                    skipped["전투(승패 무작위, 비교 안 함)"] = skipped.GetValueOrDefault("전투(승패 무작위, 비교 안 함)") + 1;
+                    continue;
+                }
+                var v = s.Clone();
+                var unsolvedBefore = Spawner.ThreadUnsolved;
+                var estBefore = v.EffectsEstimated;
+                try
+                {
+                    rules.Apply(v, act, LookaheadAgent.NoFight.Instance, new Random(1));
+                }
+                catch (Exception e)
+                {
+                    Cause($"적용 실패: {e.GetType().Name} / {cmd}", $"{tag} {e.Message[..Math.Min(60, e.Message.Length)]}");
+                    continue;
+                }
+                var flag = Spawner.ThreadUnsolved > unsolvedBefore ? " [못 푼 효과]" : v.EffectsEstimated > estBefore ? " [추정 효과]" : "";
+                var vp = new Dictionary<string, (int B, int A)>
+                {
+                    ["Gold"] = (s.Gold, v.Gold), ["Income"] = (s.Income, v.Income), ["Experience"] = (s.Xp + s.Level * Rules.XpPerLevel, v.Xp + v.Level * Rules.XpPerLevel),
+                    ["Level"] = (s.Level, v.Level), ["Prestige"] = (s.Prestige, v.Prestige), ["HealthMax"] = (s.HealthMax, v.HealthMax),
+                };
+                foreach (var key in PlayerKeys)
+                {
+                    var rb = P(b, key) + (key == "Experience" ? P(b, "Level") * Rules.XpPerLevel : 0);
+                    var ra = P(a, key) + (key == "Experience" ? P(a, "Level") * Rules.XpPerLevel : 0);
+                    var miss = ra - rb != vp[key].A - vp[key].B;
+                    drift[key] = drift.GetValueOrDefault(key) + (ra - rb) - (vp[key].A - vp[key].B);
+                    Field("플레이어 " + key, miss);
+                    if (miss)
+                        Cause($"{key}{flag} / {where}", $"{tag} 기록 {rb}→{ra} 가상 {vp[key].B}→{vp[key].A}");
+                }
+                foreach (var (label, isSkill) in new[] { ("아이템(종류·등급)", false), ("스킬", true) })
+                {
+                    var rDelta = Delta(Multiset(b, isSkill), Multiset(a, isSkill));
+                    var vDelta = Delta(VMultiset(s, isSkill), VMultiset(v, isSkill));
+                    var miss = rDelta != vDelta;
+                    Field(label, miss);
+                    if (miss)
+                        Cause($"{label}{flag} / {where}", $"{tag} 기록 {Pretty(rDelta, Name)} 가상 {Pretty(vDelta, Name)}");
+                }
+            }
+        }
+
+        using var w = new StreamWriter(outPath);
+        void Out(string line)
+        {
+            Console.WriteLine(line);
+            w.WriteLine(line);
+        }
+        Out("## 칸별 어긋남");
+        Out("| 칸 | 잰 수 | 어긋남 | 비율 |");
+        Out("|---|---|---|---|");
+        foreach (var (f, v) in fields.OrderByDescending(x => x.Value[1]))
+            Out($"| {f} | {v[0]} | {v[1]} | {(v[0] == 0 ? 0 : (double)v[1] / v[0]):P1} |");
+        Out("");
+        Out("## 칸별 누적 차이(기록 변화 − 가상 변화의 합, 비교한 결정만)");
+        foreach (var (k, v) in drift)
+            Out($"- {k}: {v:+#;-#;0}");
+        Out("");
+        Out("## 비교하지 않은 결정");
+        foreach (var (k, v) in skipped.OrderByDescending(x => x.Value))
+            Out($"- {k}: {v}");
+        Out("");
+        Out("## 원인 열쇠별 어긋남(칸 / 명령 고른 것 @만남)");
+        Out("| 원인 열쇠 | 수 | 예 |");
+        Out("|---|---|---|");
+        foreach (var (k, v) in causes.OrderByDescending(x => x.Value))
+            Out($"| {k.Replace("|", "/")} | {v} | {string.Join(" ; ", examples[k]).Replace("|", "/")} |");
+        return 0;
+    }
+
+    private static Dictionary<string, JsonElement> Owned(JsonElement s)
+    {
+        var r = new Dictionary<string, JsonElement>();
+        foreach (var list in new[] { "items", "skills" })
+            if (s.TryGetProperty(list, out var arr) && arr.ValueKind == JsonValueKind.Array)
+                foreach (var it in arr.EnumerateArray())
+                    if (Str(it, "id") is { } id && (list == "skills" || Str(it, "section") is "Hand" or "Stash"))
+                        r[id] = it;
+        return r;
+    }
+
+    private static string Tags(JsonElement c) =>
+        string.Join(",", new[] { "tags", "hidden_tags" }.SelectMany(k => c.TryGetProperty(k, out var t) && t.ValueKind == JsonValueKind.Array
+            ? t.EnumerateArray().Select(x => x.ToString()) : []).Order());
+
+    private static Dictionary<string, int> Attrs(JsonElement c)
+    {
+        var r = new Dictionary<string, int>();
+        if (c.TryGetProperty("attrs", out var a) && a.ValueKind == JsonValueKind.Object)
+            foreach (var p in a.EnumerateObject())
+                if (p.Value.ValueKind == JsonValueKind.Number)
+                    r[p.Name] = (int)p.Value.GetDouble();
+        return r;
+    }
+
+    private static List<string> Multiset(JsonElement s, bool skills) =>
+        s.TryGetProperty(skills ? "skills" : "items", out var arr) && arr.ValueKind == JsonValueKind.Array
+            ? arr.EnumerateArray().Where(it => skills || Str(it, "section") is "Hand" or "Stash")
+                .Select(it => $"{(Str(it, "template") ?? "").ToLowerInvariant()}:{Math.Max(0, Array.IndexOf(GameData.Tiers, Str(it, "tier")))}").ToList()
+            : [];
+
+    private static List<string> VMultiset(RunState s, bool skills) =>
+        (skills ? s.Skills : s.Items.Where(i => i.Section is "Hand" or "Stash")).Select(c => $"{c.Template}:{c.Tier}").ToList();
+
+    /// <summary>직전 → 직후 다중집합 차이(「+이름:등급」「-이름:등급」 정렬 문자열).</summary>
+    private static string Delta(List<string> before, List<string> after)
+    {
+        var count = new Dictionary<string, int>();
+        foreach (var x in after)
+            count[x] = count.GetValueOrDefault(x) + 1;
+        foreach (var x in before)
+            count[x] = count.GetValueOrDefault(x) - 1;
+        return string.Join(" ", count.Where(kv => kv.Value != 0).OrderBy(kv => kv.Key)
+            .SelectMany(kv => Enumerable.Repeat((kv.Value > 0 ? "+" : "-") + kv.Key, Math.Abs(kv.Value))));
+    }
+
+    private static string Pretty(string delta, Func<string?, string> name) =>
+        delta == "" ? "(없음)" : string.Join(" ", delta.Split(' ').Select(x => x[0] + name(x[1..x.LastIndexOf(':')]) + x[x.LastIndexOf(':')..]));
+
+    private static JsonElement? Find(JsonElement s, string list, string id)
+    {
+        if (s.TryGetProperty(list, out var arr) && arr.ValueKind == JsonValueKind.Array)
+            foreach (var x in arr.EnumerateArray())
+                if (Str(x, "id") == id)
+                    return x;
+        return null;
+    }
+
+    private static int P(JsonElement s, string key) =>
+        s.TryGetProperty("player", out var p) && p.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : 0;
+
+    private static int Num(JsonElement s, string key) => s.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : 0;
+
+    private static string? Str(JsonElement e, string k) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+}

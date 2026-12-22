@@ -182,6 +182,13 @@ switch (args.FirstOrDefault())
         var (rules, _, _) = Load(test: false);
         return ShopDist.Run(rules, Path.Combine(local, Environment.GetEnvironmentVariable("RUNAI_DECISIONS") ?? "decisions"));
     }
+    case "statecheck":
+    {
+        // 상태 대조: 개발용 6판의 기록 명령을 가상 규칙에 넣고 칸별 어긋남을 원인 열쇠별로 센다.
+        var (rules, _, _) = Load(test: false);
+        var dir = Path.Combine(local, Environment.GetEnvironmentVariable("RUNAI_DECISIONS") ?? "decisions-v2");
+        return StateCheck.Run(rules, new GameData(Path.Combine(local, "GameData.db")), dir, Path.Combine(local, "statecheck-" + DateTime.Now.ToString("HHmm") + ".md"));
+    }
     case "replay":
         return ReplayCheck.Run(new GameData(Path.Combine(local, "GameData.db")), Path.Combine(local, Environment.GetEnvironmentVariable("RUNAI_DECISIONS") ?? "decisions"));
     default:

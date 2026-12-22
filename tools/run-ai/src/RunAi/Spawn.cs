@@ -24,6 +24,10 @@ public sealed class Spawner(GameData data)
         var weighted = new List<(JsonElement Group, double Weight)>();
         // 레벨업 표(SequentialTotal): 묶음을 순서대로 보고 모두 합쳐 Limit개에서 멈춘다(기록 레벨업 화면 57개 중 55개가 이 순서 안).
         var sequentialTotal = SequentialTotal && GameData.Str(query, "SelectionMethod") == "Sequential" && limit != null;
+        // 묶음이 하나(가중치 0, 자기 Limit 없음)인 Sequential 질의는 질의 Limit만큼 그 묶음에서 뽑는다.
+        // 근거(2026-12-23 상태 대조): Argenta·Malafang·Vermir·Regenald (Level Up), Nonna, Nufu 같은 이 모양 만남 10번 모두 질의 Limit(3)만큼 나옴. 고치기 전 가상 판은 1장.
+        var singleGroup = !sequentialTotal && limit != null && GameData.Str(query, "SelectionMethod") == "Sequential"
+            && groups.GetArrayLength() == 1 && !(groups[0].TryGetProperty("RandomWeight", out var w0) && w0.ValueKind == JsonValueKind.Number && w0.GetDouble() > 0);
         foreach (var g in groups.EnumerateArray())
         {
             if (!Prerequisites(g, run))
@@ -39,7 +43,7 @@ public sealed class Spawner(GameData data)
                 candidates = candidates.Where(c => HeroCard(c, run)).ToList();
             if (sequentialTotal && candidates.Count == 0)
                 continue;
-            var groupLimit = Fixed(g, "Limit") ?? (IsIdList(g) ? candidates.Count : 1);
+            var groupLimit = Fixed(g, "Limit") ?? (IsIdList(g) ? candidates.Count : singleGroup ? limit!.Value : 1);
             foreach (var c in Shuffle(candidates, rng, IsSequential(g)).Take(groupLimit))
                 picks.Add(Owned(new Pick(c, RollTier(c, g, run, rng, queryBehaviors)), g, run));
             if (sequentialTotal && picks.Count >= limit)

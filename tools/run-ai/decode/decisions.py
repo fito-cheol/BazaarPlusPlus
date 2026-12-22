@@ -97,15 +97,16 @@ class State:
             t = short(e.get("$type"))
             if t in ("GameSimEventCardMoved", "GameSimEventCardPurchased", "GameSimEventCardSpawned"):
                 placed.append(e.get("InstanceId"))
+            # 이벤트에 없는 칸(null)은 「바뀌지 않음」이다. 카드 목록(Cards)이 이미 채운 값을 덮지 않는다.
+            # 고친 것(2026-12-23): 스킬을 살 때 CardPurchased에는 CombatantId가 없어, Cards의 Owner: Player를 None으로 덮어 스킬이 상태에서 빠졌다.
             if t == "GameSimEventCardMoved" and e.get("InstanceId") in self.cards:
-                self.cards[e["InstanceId"]]["placement"] = {
-                    "Owner": e.get("Owner"), "Section": e.get("ToInventory"), "Socket": e.get("ToSocket")}
+                self.place(e["InstanceId"], e.get("Owner"), e.get("ToInventory"), e.get("ToSocket"))
             elif t == "GameSimEventCardPurchased" and e.get("InstanceId") in self.cards:
-                self.cards[e["InstanceId"]]["placement"] = {
-                    "Owner": e.get("CombatantId"), "Section": e.get("Section"), "Socket": e.get("LeftSocketId")}
+                self.place(e["InstanceId"], e.get("CombatantId"), e.get("Section"), e.get("LeftSocketId"))
             elif t == "GameSimEventCardSpawned" and e.get("InstanceId") in self.cards and e.get("Section"):
-                self.cards[e["InstanceId"]]["placement"] = {
-                    "Owner": e.get("CombatantId"), "Section": e.get("Section"), "Socket": e.get("Socket")}
+                self.place(e["InstanceId"], e.get("CombatantId"), e.get("Section"), e.get("Socket"))
+            elif t == "GameSimEventPlayerSkillEquipped" and e.get("InstanceId") in self.cards:
+                self.place(e["InstanceId"], e.get("Owner") or "Player", None, None)
         for e in events:
             if short(e.get("$type")) == "GameSimEventCardDisposed":
                 if e["InstanceId"] in self.cards:
@@ -121,6 +122,13 @@ class State:
             self.player[k] = v
         if data.get("CurrentState") is not None:
             self.current = data["CurrentState"]
+
+    def place(self, iid, owner, section, socket):
+        pl = dict(self.cards[iid].get("placement") or {})
+        for k, v in (("Owner", owner), ("Section", section), ("Socket", socket)):
+            if v is not None:
+                pl[k] = v
+        self.cards[iid]["placement"] = pl
 
     @staticmethod
     def span(c):
@@ -164,6 +172,10 @@ class State:
             "section": pl.get("Section"),
             "socket": pl.get("Socket"),
             "owner": pl.get("Owner"),
+            # 상태 대조용(2026-12-23): 카드 능력치 전체와 태그. 판매가·구매가도 attrs 안에 함께 있다.
+            "attrs": dict(sorted(a.items())),
+            "tags": c.get("tags"),
+            "hidden_tags": c.get("hiddentags"),
         }
 
     def snapshot(self):
@@ -300,7 +312,8 @@ def run_file(path, fix_rewards=False):
 def main():
     # --rewards: 몬스터 전투 보상을 넣은 기록을 새 폴더(decisions-rewards)에 만든다. 원래 기록(decisions)은 그대로 둔다.
     fix = "--rewards" in sys.argv
-    out = os.path.join(LOCAL, "decisions-rewards" if fix else "decisions")
+    # --out 폴더: 옛 기록을 덮지 않고 새 폴더에 쓴다(예: decisions-v2).
+    out = os.path.join(LOCAL, sys.argv[sys.argv.index("--out") + 1]) if "--out" in sys.argv else os.path.join(LOCAL, "decisions-rewards" if fix else "decisions")
     if fix and os.path.exists(out) and os.listdir(out):
         print(f"{out}이 이미 있습니다. 덮어쓰지 않습니다.")
         return 3
