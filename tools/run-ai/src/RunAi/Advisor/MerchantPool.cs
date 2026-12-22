@@ -46,6 +46,8 @@ public sealed class MerchantPool
     private readonly Dictionary<Guid, Item> _items = new();
     private readonly Dictionary<Guid, (string[] Tags, string[] HiddenTags)> _tags = new();
     private readonly Dictionary<Guid, JObject> _contexts = new();
+    // run-ai: c674e08c NextShopOdds needs only the encounter's shown-card Limit, not the full EncounterFacts of the mod.
+    private readonly Dictionary<Guid, EncounterLimit> _encounters = new();
     private readonly Dictionary<string, string> _strings = new(StringComparer.Ordinal);
     private readonly int?[,] _standard = new int?[3, 4];
 
@@ -123,6 +125,8 @@ public sealed class MerchantPool
                 prices
             );
         }
+        if (Str(Child(card, "$type")) is { } cardType && cardType.StartsWith("TCardEncounter", StringComparison.Ordinal))
+            _encounters[id] = new EncounterLimit(Int(Child(Child(Child(Child(card, "SelectionContext"), "SpawnContext"), "Limit"), "Value")));
         if (Child(Child(card, "SelectionContext"), "SpawnContext") is JObject context)
         {
             var copy = (JObject)context.DeepClone();
@@ -130,6 +134,9 @@ public sealed class MerchantPool
             _contexts[id] = copy;
         }
     }
+
+    /// <summary>The encounter's shown-card Limit from the data (run-ai subset of the mod's EncounterFacts).</summary>
+    public EncounterLimit? Encounter(Guid id) => _encounters.TryGetValue(id, out var facts) ? facts : null;
 
     /// <summary>The card's own BuyPrice where it sets one, else the game mode's standard price.</summary>
     public int? BuyPrice(Guid card, int tier)
@@ -298,3 +305,6 @@ public sealed class MerchantPool
         }
     }
 }
+
+/// <summary>run-ai subset of the mod's EncounterFacts: only the shown-card Limit.</summary>
+public sealed record EncounterLimit(int? Limit);
