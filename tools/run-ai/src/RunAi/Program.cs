@@ -165,6 +165,13 @@ switch (args.FirstOrDefault())
         return BoardCompare.Run(rules.Data, pool, new TenWinStats(buildsJson), historyDb, Path.Combine(local, args[1]),
             args.Length > 2 ? args[2].Split(',').Select(int.Parse).ToArray() : [3, 5, 7]);
     }
+    case "fitcheck":
+    {
+        // fitcheck [영웅마다 시험 수] : BuildFit 고치기 전·고친 식 비교(판을 돌리지 않음)
+        var (rules, _, _) = Load(test: false);
+        var stats = new TenWinStats(buildsJson);
+        return FitCheck.Run(rules.Data, stats, ["TheDragons", "Karnok", "Jules", "Vanessa", "Pygmalien", "Dooley", "Mak", "Stelle"], args.Length > 1 ? int.Parse(args[1]) : 100);
+    }
     case "encdist":
     {
         var (rules, _, _) = Load(test: false);
