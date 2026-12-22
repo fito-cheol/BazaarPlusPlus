@@ -495,6 +495,15 @@ public sealed class Compiler(Engine engine)
                 var op = Text(e, "Comparison");
                 var amount = e.GetProperty("Amount").GetInt32();
                 return c => Compare(op, cards(c).Count, amount);
+            case "TPrerequisiteCardAttributeComparator":
+            {
+                // 대상 카드마다 속성 Attribute와 AttributeOther를 비교한다(대상이 여럿이면 모두 만족해야 한다).
+                var subjects = AllCards(e.GetProperty("Subject"));
+                var left = Attr.Id(Text(e, "Attribute"));
+                var right = Attr.Id(Text(e, "AttributeOther"));
+                var comparison = Text(e, "Comparison");
+                return c => subjects(c) is { Count: > 0 } list && list.All(x => Compare(comparison, x.V[left], x.V[right]));
+            }
             case "TPrerequisitePlayer":
                 var players = Players(e.GetProperty("Subject"));
                 return c => players(c).Count > 0;
