@@ -35,7 +35,7 @@ public sealed class Spawner(GameData data)
             var candidates = Candidates(g, run, queryBehaviors);
             var groupLimit = Fixed(g, "Limit") ?? (IsIdList(g) ? candidates.Count : 1);
             foreach (var c in Shuffle(candidates, rng, IsSequential(g)).Take(groupLimit))
-                picks.Add(new Pick(c, RollTier(c, g, run, rng, queryBehaviors)));
+                picks.Add(Owned(new Pick(c, RollTier(c, g, run, rng, queryBehaviors)), g, run));
         }
         var remaining = (limit ?? (picks.Count == 0 ? 3 : picks.Count)) - picks.Count;
         for (var i = 0; i < remaining && weighted.Count > 0; i++)
@@ -62,11 +62,11 @@ public sealed class Spawner(GameData data)
             }
             if (TierFirst(candidates, chosen, run, rng, queryBehaviors) is { } tf)
             {
-                picks.Add(tf);
+                picks.Add(Owned(tf, chosen, run));
                 continue;
             }
             var c = candidates[rng.Next(candidates.Count)];
-            picks.Add(new Pick(c, RollTier(c, chosen, run, rng, queryBehaviors)));
+            picks.Add(Owned(new Pick(c, RollTier(c, chosen, run, rng, queryBehaviors)), chosen, run));
         }
         if (limit is { } max && picks.Count > max)
             picks = picks.Take(max).ToList();
@@ -101,6 +101,37 @@ public sealed class Spawner(GameData data)
             if ((x -= weights[i]) <= 0)
                 return new Pick(fit[i], tier);
         return new Pick(fit[^1], tier);
+    }
+
+    /// <summary>가진 카드 등급 맞춤: 고친 횟수, 기록이 부족해 지금 방식으로 둔 횟수(여러 등급으로 가짐 / Diamond 이상).</summary>
+    public static int OwnedTierSet, OwnedTierMulti, OwnedTierHigh;
+
+    /// <summary>
+    /// 이미 가진 아이템이 상점에 뽑히면 가진 등급으로 낸다. 근거(관리 세션 집계, 시험 갈래 3판 제외): 앞 시간부터 가진 카드가
+    /// 다시 나온 25장이 모두 가진 등급이었다(날짜 등급표로 따로 뽑으면 약 64%). 같은 카드를 여러 등급으로 가졌거나
+    /// 가진 등급이 Diamond 이상이면 기록이 없어 미확인으로 두고 뽑은 등급 그대로 낸다. 등급 고정 묶음은 건드리지 않는다.
+    /// RUNAI_OWNED_TIER=0이면 끈다(개발용 비교).
+    /// </summary>
+    private Pick Owned(Pick p, JsonElement group, RunState run)
+    {
+        if (Environment.GetEnvironmentVariable("RUNAI_OWNED_TIER") == "0" || HasBehavior(group, "TSpawnBehaviorTier")
+            || GameData.Str(data.Card(p.Template), "Type") != "Item")
+            return p;
+        var tiers = run.Items.Where(i => i.Template == p.Template).Select(i => i.Tier).Distinct().ToList();
+        if (tiers.Count == 0)
+            return p;
+        if (tiers.Count > 1)
+        {
+            Interlocked.Increment(ref OwnedTierMulti);
+            return p;
+        }
+        if (tiers[0] >= 3)
+        {
+            Interlocked.Increment(ref OwnedTierHigh);
+            return p;
+        }
+        Interlocked.Increment(ref OwnedTierSet);
+        return p with { Tier = tiers[0] };
     }
 
     private static bool IsIdList(JsonElement g) =>

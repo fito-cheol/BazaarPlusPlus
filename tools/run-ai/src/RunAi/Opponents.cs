@@ -121,6 +121,10 @@ public sealed class OpponentPool
         return new OpponentPool(list);
     }
 
+    /// <summary>모드 기록의 영웅 이름을 카드 자료의 이름으로 바꾼다. 시즌 21 새 영웅은 기록에 TheDragons, 카드 자료(Heroes)에 Hero8로 적힌다.
+    /// 엔진은 「같은 영웅의 카드」 조건에서 이 이름을 카드의 Heroes와 비교한다.</summary>
+    public static string GameHero(string hero) => hero == "TheDragons" ? "Hero8" : hero;
+
     private static List<Opponent> Load(GameData data, string historyDb, string side)
     {
         using var db = new SqliteConnection(
@@ -144,7 +148,7 @@ public sealed class OpponentPool
             var level = reader.GetInt32(4);
             var o = new Opponent
             {
-                Label = (side == "player" ? "자기" : "") + id[..6], Hero = reader.GetString(3), Day = reader.GetInt32(2), SourceRun = run.Length >= 8 ? run[..8] : run,
+                Label = (side == "player" ? "자기" : "") + id[..6], Hero = GameHero(reader.GetString(3)), Day = reader.GetInt32(2), SourceRun = run.Length >= 8 ? run[..8] : run,
             };
             var hp = Rules.HealthByLevel[Math.Clamp(level, 1, Rules.HealthByLevel.Length - 1)];
             o.Attributes = new() { ["Health"] = hp, ["HealthMax"] = hp, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 };
