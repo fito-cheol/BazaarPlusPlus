@@ -130,9 +130,12 @@ public class GameDataTests
     // 기록 레벨업 화면: Jules는 Lv3에 Chef Brolin만, Lv4에 B1&B2와 Silver item. 다른 영웅용 Bronze item은 받지 않는다.
     [InlineData("Jules", 3, "Chef Brolin (Level Up)", "Bronze item (Level Up)")]
     [InlineData("Jules", 4, "Silver item (Level Up)", "Argenta (Level Up)")]
+    // Core Initialization은 Dooley 카드라 Jules에게 나오지 않는다(기록 Jules Lv3 화면 3/3이 Chef Brolin 1장).
+    [InlineData("Jules", 3, "Chef Brolin (Level Up)", "Core Initialization")]
     [InlineData("Hero8", 3, "Add a Random Note", "Bronze item (Level Up)")]
-    // Karnok은 None 묶음(Dooley·Jules·Hero8가 아닐 때)인 Bronze item을 Lv3에 받고, Jules 전용 Chef Brolin은 받지 않는다.
-    [InlineData("Karnok", 3, "Bronze item (Level Up)", "Chef Brolin (Level Up)")]
+    // Karnok: None 묶음(Dooley·Jules·Hero8가 아닐 때)은 통과하지만 Bronze item 카드의 영웅 칸에 Karnok이 없어 받지 않는다.
+    // 영웅 칸에 Karnok이 있는 Tool Up (Bronze)는 받는다. 기록에 Karnok Lv3 화면이 없어 카드 자료로만 정한 기대값(미확인).
+    [InlineData("Karnok", 3, "Tool Up (Bronze) (Level Up)", "Bronze item (Level Up)")]
     public void Level_up_rewards_follow_the_hero_and_the_previous_level_row(string hero, int newLevel, string expected, string absent)
     {
         var rules = MakeRules();
@@ -145,6 +148,24 @@ public class GameDataTests
         var names = s.Pending.SelectMany(p => p.Offers).Select(o => o.Name).ToList();
         Assert.Contains(names, n => n.StartsWith(expected));
         Assert.DoesNotContain(absent, names);
+    }
+
+    [Fact]
+    public void Level_up_offers_stop_at_the_table_limit()
+    {
+        // 레벨업 표는 묶음을 순서대로 합쳐 Limit개(대부분 4개)까지 낸다. 기록 레벨업 첫 화면 57개 모두 4장 이하.
+        var rules = MakeRules();
+        foreach (var hero in new[] { "Jules", "Karnok", "Hero8" })
+            for (var level = 2; level <= 15; level++)
+            {
+                var s = rules.NewRun(hero, new Random(level));
+                s.Level = level - 1;
+                s.Xp = Rules.XpPerLevel;
+                s.Pending.Clear();
+                rules.CheckLevel(s, new Random(level));
+                var limit = (int)Data.Value.LevelUps[level - 1].GetProperty("Rewards").GetProperty("Limit").GetProperty("Value").GetDouble();
+                Assert.All(s.Pending, p => Assert.InRange(p.Offers.Count, 1, limit));
+            }
     }
 
     [Fact]

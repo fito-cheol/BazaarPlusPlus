@@ -22,6 +22,8 @@ public sealed class Spawner(GameData data)
         var queryBehaviors = Behaviors(query);
         var limit = limitOverride ?? Fixed(query, "Limit");
         var weighted = new List<(JsonElement Group, double Weight)>();
+        // 레벨업 표(SequentialTotal): 묶음을 순서대로 보고 모두 합쳐 Limit개에서 멈춘다(기록 레벨업 화면 57개 중 55개가 이 순서 안).
+        var sequentialTotal = SequentialTotal && GameData.Str(query, "SelectionMethod") == "Sequential" && limit != null;
         foreach (var g in groups.EnumerateArray())
         {
             if (!Prerequisites(g, run))
@@ -33,9 +35,15 @@ public sealed class Spawner(GameData data)
                 continue;
             }
             var candidates = Candidates(g, run, queryBehaviors);
+            if (HeroCardsOnly)
+                candidates = candidates.Where(c => HeroCard(c, run)).ToList();
+            if (sequentialTotal && candidates.Count == 0)
+                continue;
             var groupLimit = Fixed(g, "Limit") ?? (IsIdList(g) ? candidates.Count : 1);
             foreach (var c in Shuffle(candidates, rng, IsSequential(g)).Take(groupLimit))
                 picks.Add(Owned(new Pick(c, RollTier(c, g, run, rng, queryBehaviors)), g, run));
+            if (sequentialTotal && picks.Count >= limit)
+                break;
         }
         var remaining = (limit ?? (picks.Count == 0 ? 3 : picks.Count)) - picks.Count;
         for (var i = 0; i < remaining && weighted.Count > 0; i++)
@@ -115,6 +123,21 @@ public sealed class Spawner(GameData data)
     /// </summary>
     /// <summary>가진 카드 등급 맞춤을 쓸지. 새로고침이 있는 돈 내는 상점 화면에서만 켠다(Rules.BuildOffers).</summary>
     public bool MatchOwnedTier { get; init; }
+
+    /// <summary>
+    /// 레벨업 보상용: 카드의 영웅 칸이 그 영웅이나 Common인 카드만 후보로 둔다.
+    /// 근거: 기록 레벨업 후보 167장이 모두 그렇다. Jules에게 Dooley 카드 Core Initialization이 나오지 않는 이유(Jules Lv3 화면 3/3).
+    /// </summary>
+    public bool HeroCardsOnly { get; init; }
+
+    /// <summary>레벨업 보상용: SelectionMethod가 Sequential인 질의는 묶음 순서대로 합쳐 Limit개까지만 뽑는다.</summary>
+    public bool SequentialTotal { get; init; }
+
+    private bool HeroCard(string template, RunState run)
+    {
+        var heroes = GameData.Strs(data.Card(template), "Heroes");
+        return heroes.Contains("Common") || heroes.Contains(OpponentPool.GameHero(run.Hero));
+    }
 
     private Pick Owned(Pick p, JsonElement group, RunState run)
     {

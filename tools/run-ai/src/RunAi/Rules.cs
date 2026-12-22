@@ -764,7 +764,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             // 근거: 기록 레벨업 화면에서 표 2번(Chef Brolin)은 Lv3, 3번(B1&B2·Silver item)은 Lv4, 4번(Argenta)은 Lv5에 나온다.
             if (data.LevelUps.TryGetValue(s.Level - 1, out var lu) && lu.TryGetProperty("Rewards", out var rewards))
             {
-                var picks = new Spawner(data).Run(rewards, s, rng);
+                var picks = new Spawner(data) { HeroCardsOnly = true, SequentialTotal = true }.Run(rewards, s, rng);
                 if (picks.Count > 0)
                     s.Pending.Add(new PendingPick($"레벨 {s.Level}", picks.Select(p => ToOffer(s, p, true)).ToList(), true, true));
             }
