@@ -46,7 +46,13 @@ public sealed class Engine
     public int Day { get; }
     public int Frame { get; private set; } = -1;
     public bool SandstormActive => _sandstormTicks > 0;
+
+    /// <summary>지금까지 모래폭풍이 한쪽 플레이어에게 준 피해 합계(양쪽 같음).</summary>
+    public int SandstormDamage { get; private set; }
     public IReplayOracle? Oracle { get; init; }
+
+    /// <summary>참이면 상대는 체력이 0 아래로 내려가도 쓰러지지 않는다(허수아비 계산용).</summary>
+    public bool OpponentImmortal { get; init; }
 
     /// <summary>실행된 효과를 받아 보는 곳(대조·시험용).</summary>
     public Action<int, Card, string, string, IReadOnlyList<string>>? Trace { get; init; }
@@ -826,6 +832,7 @@ public sealed class Engine
             Raise(new GameEvent { Kind = "Sandstorm" });
         _sandstormTicks++;
         var damage = _sandstormTicks <= 10 ? 1 : 1 + (2 * (_sandstormTicks - 10));
+        SandstormDamage += damage;
         DealDamage(Player, damage);
         DealDamage(Opponent, damage);
         _nextSandstorm += _sandstormTicks < 5 ? 5 : _sandstormTicks < 10 ? 4 : 3;
@@ -857,10 +864,10 @@ public sealed class Engine
                     RaiseUsed(card);
                 FrameEnded?.Invoke(this);
                 var playerDead = Player.V[Attr.Health] <= 0;
-                var opponentDead = Opponent.V[Attr.Health] <= 0;
+                var opponentDead = !OpponentImmortal && Opponent.V[Attr.Health] <= 0;
                 if (playerDead || opponentDead)
                 {
-                    foreach (var dead in new[] { Player, Opponent }.Where(p => p.V[Attr.Health] <= 0))
+                    foreach (var dead in new[] { Player, Opponent }.Where(p => p.V[Attr.Health] <= 0 && !(OpponentImmortal && p == Opponent)))
                         if (_byKind.TryGetValue("PlayerDied", out var saves) && Frame + 1 < MaxFrames)
                         {
                             var ev = new GameEvent { Kind = "PlayerDied", Player = dead };

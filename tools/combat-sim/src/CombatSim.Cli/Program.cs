@@ -28,11 +28,14 @@ switch (args.FirstOrDefault())
         return 0;
     case "score":
         return Score(args.Skip(1).FirstOrDefault() ?? "dev");
+    case "dummy":
+        DummyTargets();
+        return 0;
     case "coverage":
         Coverage();
         return 0;
     default:
-        Console.Error.WriteLine("사용법: extract | log | diverge [전투 앞글자] | score [dev|test|extra|holdout] | coverage");
+        Console.Error.WriteLine("사용법: extract | log | diverge [전투 앞글자] | score [dev|test|extra|holdout] | dummy | coverage");
         return 2;
 }
 
@@ -214,6 +217,66 @@ void Diverge(string? only)
             foreach (var line in d?.Trace ?? [])
                 Console.WriteLine("   " + line);
     }
+}
+
+// 허수아비 계산: 저장된 전투의 양쪽 보드를 허수아비와 싸우게 해서 게임 날짜(Day)별 목표를 낸다.
+// 결과에는 전투 id 앞 4자리, 날짜, 수치만 넣고 이름·계정은 넣지 않는다.
+void DummyTargets()
+{
+    const int seconds = 30;
+    var marks = new[] { 10, 20 };
+    var boards = new List<Dictionary<string, object?>>();
+    foreach (var id in new[] { "dev", "test", "extra", "holdout" }.SelectMany(Split))
+    {
+        var (battle, _) = Load(id);
+        var cards = CardsAt(battle.RecordedAtMs);
+        foreach (var side in new[] { "player", "opponent" })
+        {
+            var result = Dummy.Measure(Dummy.Board(battle, side == "player"), cards, seconds, runs: 50);
+            boards.Add(new()
+            {
+                ["battle"] = id[..4],
+                ["side"] = side,
+                ["day"] = battle.Day,
+                ["unsupported"] = result.Unsupported,
+                ["curve"] = result.Curve,
+            });
+            Console.WriteLine($"{id[..4]} {side} {battle.Day}일차 "
+                + (result.Unsupported ?? $"10초 피해 {result.Curve[9].DamageMean:F0} 방어 {result.Curve[9].DefenseMean:F0}"));
+        }
+    }
+    // 날짜별 목표: 상대 보드만 쓴다(내가 이겨야 할 상대의 힘). 계산 불가는 빼고 건수에 적는다.
+    var targets = boards.Where(b => (string)b["side"]! == "opponent").GroupBy(b => (int)b["day"]!).OrderBy(g => g.Key)
+        .Select(g =>
+        {
+            var ok = g.Where(b => b["unsupported"] == null).Select(b => (List<DummySecond>)b["curve"]!).ToList();
+            var row = new Dictionary<string, object?>
+            {
+                ["day"] = g.Key,
+                ["count"] = ok.Count,
+                ["unsupported"] = g.Count() - ok.Count,
+                ["insufficient"] = ok.Count < 5,
+            };
+            foreach (var m in marks)
+                foreach (var (name, pick) in new (string, Func<DummySecond, double>)[] { ("damage", c => c.DamageMean), ("defense", c => c.DefenseMean) })
+                {
+                    var values = ok.Select(c => (int)Math.Round(pick(c[m - 1]))).Order().ToList();
+                    row[$"{name}{m}sMedian"] = Dummy.Percentile(values, 0.5);
+                    row[$"{name}{m}sP75"] = Dummy.Percentile(values, 0.75);
+                }
+            return row;
+        }).ToList();
+    var camel = new JsonSerializerOptions(json) { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
+    File.WriteAllText(Path.Combine(local, "dummy-boards.json"), JsonSerializer.Serialize(boards, camel));
+    File.WriteAllText(Path.Combine(root, "dummy-targets.json"), JsonSerializer.Serialize(new Dictionary<string, object>
+    {
+        ["note"] = "허수아비(행동 없음, 체력 매우 큼) 상대로 잰 상대 보드의 누적 피해·방어(회복+방어막). 모래폭풍 피해 제외. 상대 방해(감속·빙결·파괴) 미반영. 5건 미만은 insufficient=true.",
+        ["seconds"] = seconds,
+        ["runs"] = 50,
+        ["days"] = targets,
+    }, camel));
+    foreach (var t in targets)
+        Console.WriteLine($"{t["day"]}일차 {t["count"]}건{((bool)t["insufficient"]! ? "(표본 부족)" : "")} 20초 피해 중앙 {t["damage20sMedian"]} 위25% {t["damage20sP75"]} | 방어 중앙 {t["defense20sMedian"]} 위25% {t["defense20sP75"]}");
 }
 
 (BattleData, ActualBattle) Load(string id)
