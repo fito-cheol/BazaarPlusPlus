@@ -280,6 +280,9 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     /// <summary>추천 AI가 c674e08c 돈 모으기 확인(S40·S41)을 따른다(RUNAI_GOLDCHECK=1, r1b). 꺼져 있어도 바뀔 곳은 「S40후보 S24」처럼 센다.</summary>
     public bool GoldCheck { get; init; } = Knob("RUNAI_GOLDCHECK", 0) == 1;
 
+    /// <summary>r3: 추천 1순위를 기준 없이 산다(골드가 걸림돌이 아닐 때만). RUNAI_ADVISOR=1과 함께 쓴다.</summary>
+    public bool AdvisorTop { get; init; } = Knob("RUNAI_ADVISOR_TOP", 0) == 1;
+
     /// <summary>
     /// 시험용(기본 끔, RUNAI_SHOP_TIE=1): 만남 고르기에서 1등이 상점이 아니고, 가장 좋은 상점 후보와의 차이가 두 후보의 흔들림(미리보기 값 최대−최소) 중 큰 값보다 작고,
     /// 골드가 RUNAI_SHOP_TIE_GOLD(기본 10) 이상이면 상점을 고른다.
@@ -321,8 +324,10 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             builds, owned, shop, s.Gold, hand + stash, null, target, place: Math.Max(hand, stash), day: s.Day, nextShops: next, ownedTiers: ownedTiers);
         var advice = Ask(null);
         // 모드는 사기 추천이 없을 때만 다음 상점 확률을 따로 계산해 다시 묻는다(ShopFitBadges). 여기서는 바로 계산해 다시 묻는다.
+        BazaarPlusPlus.Game.ChoiceGuide.NextShopOdds.Result? nextOdds = null;
         if (BazaarPlusPlus.Game.ChoiceGuide.ShopActionAdvisor.NeedsNextShops(advice) && NextShops(s, builds, owned) is { } odds)
         {
+            nextOdds = odds;
             advice = Ask(odds.Average);
             // c674e08c 돈 모으기 확인: 골드가 걸림돌이 아니면 S40(새로고침 가능)·S41(사지 않고 다음으로). 모드는 늘 이 확인을 거친다.
             // RUNAI_GOLDCHECK=1일 때만 따르고, 꺼져 있으면 바뀔 곳만 센다(결정은 그대로).
@@ -335,6 +340,22 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
                 if (GoldCheck)
                     advice = checkedAdvice;
             }
+        }
+        // r3(RUNAI_ADVISOR_TOP=1): 기준 미달(S20)·영웅 인기(S21)·돈 모으기(S24~S26)에서 1순위 카드의 점수가 0보다 크고 골드가 되고
+        // 골드가 걸림돌이 아니면(GoldCheck의 두 조건을 통과) 기준 미달이어도 산다. 칸이 없으면 칸 부족(S15)처럼 팔고 산다. 걸림돌이면 지금처럼(돈 모으기는 나감).
+        if (AdvisorTop && advice.Card is { } top && top.Percent > 0 && nextOdds is { } no
+            && advice.Kind is BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.Weak or BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.HeroFavored
+                or BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.SaveGold
+            && index.TryGetValue(top.TemplateId, out var topAt) && s.Gold >= s.Offers[topAt].Price
+            && BazaarPlusPlus.Game.ChoiceGuide.ShopActionAdvisor.GoldCheck(advice with { Kind = BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.SaveGold }, no, s.Gold).Kind
+                == BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.GoldEnough)
+        {
+            var roomy = Math.Max(hand, stash) >= rules.ItemSize(s.Offers[topAt].Template) || rules.FuseTarget(s, s.Offers[topAt]) != null;
+            advice = advice with
+            {
+                Kind = roomy ? BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.Buy : BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.NoRoom,
+                Rule = $"R3-{advice.Rule}",
+            };
         }
         AdvisorRules.AddOrUpdate($"{advice.Rule} {advice.Kind}", 1, (_, n) => n + 1);
         var kind = advice.Kind;
