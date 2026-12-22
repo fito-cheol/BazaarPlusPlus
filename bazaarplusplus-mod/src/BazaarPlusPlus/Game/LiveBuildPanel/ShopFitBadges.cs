@@ -39,6 +39,11 @@ internal sealed class ShopFitBadges : MonoBehaviour
 
     private Func<string?>? _runId;
     private long _readStarted;
+    // Main-thread ms at each step of the read, written with read_ms to find where a slow read goes.
+    private readonly Newtonsoft.Json.Linq.JObject _phases = new();
+
+    private void Phase(string name) =>
+        _phases[name] = Math.Round((System.Diagnostics.Stopwatch.GetTimestamp() - _readStarted) * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 2);
     private bool _rulesLogged;
     private AdviceLog? _advice;
 
@@ -75,7 +80,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
             content["builds_window_end"] = _recommendations?.GetCorpusSummary()?.WindowEndUtc is { } windowEnd ? windowEnd.ToString("o", System.Globalization.CultureInfo.InvariantCulture) : null;
             // Main-thread time of this read up to the line (target: 5 ms per shop); not compared.
             var readMs = (System.Diagnostics.Stopwatch.GetTimestamp() - _readStarted) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            _advice.Record(run, content, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), (string?)content["kind"] == "drawn" ? null : new Newtonsoft.Json.Linq.JObject { ["read_ms"] = Math.Round(readMs, 2) });
+            _advice.Record(run, content, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), (string?)content["kind"] == "drawn" ? null : new Newtonsoft.Json.Linq.JObject { ["read_ms"] = Math.Round(readMs, 2), ["read_phases"] = _phases.DeepClone() });
         }
         catch (Exception error)
         {
@@ -111,6 +116,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
     private void Read()
     {
         _readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        _phases.RemoveAll();
         // Any selection state with item cards: the merchant shop is not always a ChoiceState.
         var walk = LiveCardSnapshotReader.Walk();
         if (walk == null || walk.Shop.Count == 0)
@@ -123,6 +129,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
             _key = null;
             return;
         }
+        Phase("walk");
         var owned = walk.Board.Concat(walk.Stash).Select(card => card.TemplateId).ToArray();
         var state = TheBazaar.Data.CurrentState;
         var gold = TheBazaar.Data.Run?.Player?.GetAttributeValue(EPlayerAttributeType.Gold);
@@ -145,6 +152,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
             return;
 
         var library = _recommendations?.HeroLibrary(walk.Hero?.ToString());
+        Phase("library");
         _hero = walk.Hero?.ToString();
         _badges.Clear();
         _targetSlot = null;
@@ -163,6 +171,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
             owned,
             walk.Shop.Select(card => card.TemplateId)
         );
+        Phase("fits");
         if (result.SampleCount == 0 || result.Fits.Count == 0)
         {
             Diagnose("empty_sample", walk.Hero?.ToString());
@@ -210,6 +219,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 .GroupBy(card => card.TemplateId)
                 .ToDictionary(g => g.Key, g => (IReadOnlyCollection<string>)g.Select(card => card.Tier!.ToString()!).ToArray())
         );
+        Phase("recommend");
         // A shop card that merges with an owned card shows its merge share (the card itself left out).
         foreach (var merge in action.MergePercents)
             percent[merge.Key] = merge.Value;
@@ -251,9 +261,11 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 placement != null ? TenWinPlacementAdvisor.SlotLabel(placement.Slot, placement.Size) : null
             )
             .ToList();
+        Phase("placement");
         if (TierOutlook(library, owned, result) is { } outlook)
             lines.Insert(1, outlook);
         _action = string.Join("\n", lines);
+        Phase("outlook");
         Advise(
             walk.Hero?.ToString(),
             new Newtonsoft.Json.Linq.JObject
