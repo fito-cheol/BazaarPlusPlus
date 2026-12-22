@@ -28,6 +28,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
     private bool _slotLogged;
     private BuildRecommendationRepository? _recommendations;
     private string? _key;
+    private readonly ShopNextOdds _next = new();
     private float _nextRead;
     private GUIStyle? _style;
     private string? _lastDiagnosis;
@@ -86,6 +87,9 @@ internal sealed class ShopFitBadges : MonoBehaviour
             state?.RerollsRemaining,
             unlocked
         );
+        var shopKey = key;
+        // A finished next-shop calculation (or the data arriving) re-runs the lines for this shop.
+        key += "|" + (ShopNextOdds.Data() != null) + "|" + _next.Done(shopKey);
         if (key == _key)
             return;
 
@@ -143,8 +147,12 @@ internal sealed class ShopFitBadges : MonoBehaviour
             tomorrow,
             ShopActionAdvisor.GoldTarget(walk.Hero?.ToString(), day),
             place,
-            day
+            day,
+            _next.Result(shopKey)?.Average
         );
+        // Only a shop with nothing to buy needs the next shops; the work runs off the main thread.
+        if (action.Kind is ShopActionKind.Weak or ShopActionKind.NoMatch && action.Similar)
+            _next.Start(shopKey, () => NextInput(library.Select(build => build.TemplateIdSet).ToArray(), owned, walk, gold, day));
         BppLog.InfoEvent(
             new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.shop_action.slots"),
             ("board_mask", unlocked),
@@ -254,6 +262,32 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 ? new double[] { w.Bronze, w.Silver, w.Gold, w.Diamond }
                 : null;
         return ShopActionAdvisor.TierOutlook(fits, top, LiveBuildPanel.ItemName(top.TemplateId), start, today, Weights);
+    }
+
+    // Next shops (later today and tomorrow): main-thread reads only; the calculation runs off it.
+    private static NextShopOdds.Input? NextInput(
+        IReadOnlyList<IReadOnlyCollection<Guid>> builds,
+        IReadOnlyCollection<Guid> owned,
+        LiveCardWalk walk,
+        int? gold,
+        int? day
+    )
+    {
+        if (gold is not { } wallet || day is not { } today || walk.Hero is not { } hero)
+            return null;
+        var player = TheBazaar.Data.Run?.Player;
+        var money = wallet + (player?.GetAttributeValue(EPlayerAttributeType.Income) ?? 0);
+        var source = new GameDataDayTierSource();
+        var context = source.Capture();
+        if (context.Status != GameDataDayTierStatus.Available || context.Manager == null)
+            return null;
+        var tiers = new Dictionary<int, IReadOnlyList<double>>();
+        foreach (var d in new[] { today, today + 1 })
+            if (source.ReadWeights(context.Manager, context.GameModeId, d, out var w) == GameDataDayTierStatus.Available)
+                tiers[d] = new double[] { w.Bronze, w.Silver, w.Gold, w.Diamond };
+        var skills = player?.Skills?.Cast<BazaarGameClient.Domain.Models.Cards.Card>().Select(card => card.TemplateId).ToArray() ?? Array.Empty<Guid>();
+        Guid? current = Guid.TryParse(TheBazaar.Data.CurrentState?.CurrentEncounterId, out var id) ? id : null;
+        return new NextShopOdds.Input(builds, owned.ToArray(), hero.ToString(), today, skills, money, current, tiers);
     }
 
     private static int SizeOf(BazaarPlusPlus.Core.Cards.CardSize? size) =>

@@ -1,0 +1,99 @@
+// Shop replay: the mod's real Core code (MerchantPool, NextShopOdds, ShopActionAdvisor) on the game
+// data file and recorded shop inputs. Game data and records stay outside the repo.
+//
+// dotnet run -c Release -- <GameData.db> <cases.json> <lib.json> [--mod-names]
+//   cases.json: [{ "h": hero as the mod names it, "hero": hero as card data names it, "day", "skills",
+//                  "own", "money", "nx": [average, ...] or null (expected, optional) }]
+//   lib.json:   { hero: [[card ids of one ten-win build], ...] }
+//   --mod-names: pass "h" (what the mod passes, e.g. TheDragons) instead of "hero".
+using System.Diagnostics;
+using BazaarPlusPlus.Game.ChoiceGuide;
+using Microsoft.Data.Sqlite;
+using Newtonsoft.Json.Linq;
+
+if (args.Length < 3)
+{
+    Console.Error.WriteLine("usage: <GameData.db> <cases.json> <lib.json> [--mod-names]");
+    return 2;
+}
+var modNames = args.Contains("--mod-names");
+string[] tierNames = { "Bronze", "Silver", "Gold", "Diamond" };
+
+GC.Collect();
+var before = GC.GetTotalMemory(true);
+var clock = Stopwatch.StartNew();
+using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = args[0], Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+connection.Open();
+string Text(object v) => v is byte[] b ? System.Text.Encoding.UTF8.GetString(b) : v.ToString() ?? "";
+IEnumerable<object[]> Query(string sql)
+{
+    using var c = connection.CreateCommand();
+    c.CommandText = sql;
+    using var r = c.ExecuteReader();
+    while (r.Read())
+    {
+        var row = new object[r.FieldCount];
+        r.GetValues(row);
+        yield return row;
+    }
+}
+var mode = JObject.Parse(Text(Query("SELECT Data FROM game_modes").First()[0]));
+var pool = new MerchantPool(MerchantPool.Child(mode, "StandardPrices"));
+foreach (var row in Query("SELECT Id, Data FROM cards"))
+    if (Guid.TryParse(Text(row[0]), out var id))
+        pool.Add(id, JObject.Parse(Text(row[1])));
+var rows = Query("SELECT SetId, Day, CardIds FROM day_hours")
+    .Select(r => new DayHourRow(Guid.Parse(Text(r[0])), Convert.ToInt32(r[1], System.Globalization.CultureInfo.InvariantCulture), JArray.Parse(Text(r[2])).Values<string>().Select(s => Guid.Parse(s!)).ToArray()))
+    .ToArray();
+var tiers = (MerchantPool.Child(mode, "ItemSkillSpawnTierPercantagesByDay") as JObject)?.Properties()
+    .ToDictionary(p => int.Parse(p.Name, System.Globalization.CultureInfo.InvariantCulture), p => (IReadOnlyList<double>)tierNames.Select(t => (double?)MerchantPool.Child(p.Value, t) ?? 0).ToArray())
+    ?? new Dictionary<int, IReadOnlyList<double>>();
+GC.Collect();
+Console.WriteLine($"data: {pool.ItemCount} items, {pool.MerchantCount} merchants, {rows.Length} day rows; load {clock.ElapsedMilliseconds} ms, kept {(GC.GetTotalMemory(true) - before) / 1048576.0:F1} MB");
+
+var lib = JObject.Parse(File.ReadAllText(args[2])).Properties()
+    .ToDictionary(p => p.Name, p => (IReadOnlyList<IReadOnlyCollection<Guid>>)p.Value.Select(b => (IReadOnlyCollection<Guid>)b.Values<string>().Select(s => Guid.Parse(s!)).ToHashSet()).ToArray());
+int n = 0, differ = 0, failed = 0, save = 0;
+var times = new List<double>();
+var saveByHero = new SortedDictionary<string, int>();
+foreach (var c in JArray.Parse(File.ReadAllText(args[1])).OfType<JObject>())
+{
+    var libHero = (string)c["h"]!;
+    var hero = modNames ? libHero : (string)c["hero"]!;
+    var own = c["own"]!.Values<string>().Select(s => Guid.Parse(s!)).ToArray();
+    var skills = c["skills"]!.Values<string>().Select(s => Guid.Parse(s!)).ToArray();
+    var day = (int)c["day"]!;
+    var input = new NextShopOdds.Input(lib[libHero], own, hero, day, skills, (int)c["money"]!, null, tiers.Where(t => t.Key == day || t.Key == day + 1).ToDictionary(t => t.Key, t => t.Value));
+    clock.Restart();
+    NextShopOdds.Result? result = null;
+    try
+    {
+        result = NextShopOdds.Run(pool, rows, input);
+    }
+    catch (Exception error)
+    {
+        failed++;
+        if (failed <= 3)
+            Console.WriteLine($"error {libHero} day {day}: {error.GetType().Name}: {error.Message}");
+    }
+    times.Add(clock.Elapsed.TotalMilliseconds);
+    n++;
+    if (result?.Average >= ShopActionAdvisor.SaveMargin)
+    {
+        save++;
+        saveByHero[libHero] = saveByHero.GetValueOrDefault(libHero) + 1;
+    }
+    if (c["nx"] is JToken nx)
+    {
+        double? expected = nx.Type == JTokenType.Null ? null : (double)nx[0]!;
+        var same = expected is { } a && result?.Average is { } b ? Math.Abs(a - b) < 1e-6 : expected == null && result == null;
+        if (!same && ++differ <= 5)
+            Console.WriteLine($"differs {libHero} day {day}: expected {expected:F4} got {result?.Average:F4}");
+    }
+}
+times.Sort();
+Console.WriteLine($"cases {n}, errors {failed}, differ from expected {differ}, next shops >= {ShopActionAdvisor.SaveMargin} (save gold if nothing fits here): {save}");
+Console.WriteLine("  by hero: " + string.Join(", ", saveByHero.Select(p => $"{p.Key} {p.Value}")));
+if (n > 0)
+    Console.WriteLine($"time per case: median {times[n / 2]:F1} ms, 95% {times[(int)(n * 0.95)]:F1} ms, max {times[^1]:F1} ms");
+return failed == 0 && differ == 0 ? 0 : 1;

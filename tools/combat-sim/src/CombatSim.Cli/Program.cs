@@ -183,6 +183,7 @@ int Score(string set)
             + (row.Computable
                 ? $"예측 {(row.PredictedWin ? "승" : "패")} 승률 {row.WinRate:P0} {row.Frames / 20.0:F1}초({row.Low / 20.0:F1}~{row.High / 20.0:F1}) {(row.Correct ? "일치" : "불일치")}"
                 : "계산 불가")
+            + (row.SingleTierRuns > 0 ? $" | 등급 가정 하나 {row.SingleTierRuns}시드" : "")
             + (row.Reasons.Count > 0 ? $" | 막힌 비율 {row.UnsupportedRate:P0}: {string.Join(", ", row.Reasons)}" : "")
             + " | 기록 대조: " + (compareError ?? (divergence == null ? "끝까지 일치" : $"{divergence.Frame}프레임에서 어긋남")));
         foreach (var line in divergence?.Differences.Take(5).Concat(divergence.Trace.Where(t => t.StartsWith($"@{divergence.Frame} ")).Take(8)) ?? [])
@@ -352,15 +353,17 @@ int Fresh()
                 + (row.Computable
                     ? $"예측 {(row.PredictedWin ? "승" : "패")} 승률 {row.WinRate:P0}(조합 범위 {row.MinWinRate:P0}~{row.MaxWinRate:P0}) {(row.Correct ? "일치" : "불일치")}"
                     : $"판단 불가({string.Join(", ", row.Reasons)})")
+                + (row.SingleTierRuns > 0 ? $" | 등급 가정 하나 {row.SingleTierRuns}시드" : "")
                 + " | 기록 대조: " + replay);
         }
     var decided = rows.Where(r => r.Row.Computable).ToList();
-    Console.WriteLine($"전투 {rows.Count}건 | 판단 불가 {rows.Count - decided.Count}건 | 승패 일치 {decided.Count(r => r.Row.Correct)}/{decided.Count}(판단한 것만) | 기록과 끝까지 일치 {rows.Count(r => r.Replay == "끝까지 일치")}/{rows.Count}");
+    Console.WriteLine($"전투 {rows.Count}건 | 판단 불가 {rows.Count - decided.Count}건 | 등급 가정 하나로 판정 {decided.Count(r => r.Row.SingleTierRuns > 0)}건 | 승패 일치 {decided.Count(r => r.Row.Correct)}/{decided.Count}(판단한 것만) | 기록과 끝까지 일치 {rows.Count(r => r.Replay == "끝까지 일치")}/{rows.Count}");
     File.WriteAllText(Path.Combine(local, $"fresh-score-{DateTime.Now:yyyyMMdd-HHmm}.json"), JsonSerializer.Serialize(new
     {
         commit,
         battles = rows.Count,
         undecided = rows.Count - decided.Count,
+        singleTier = decided.Count(r => r.Row.SingleTierRuns > 0),
         correct = decided.Count(r => r.Row.Correct),
         decided = decided.Count,
         replayMatched = rows.Count(r => r.Replay == "끝까지 일치"),

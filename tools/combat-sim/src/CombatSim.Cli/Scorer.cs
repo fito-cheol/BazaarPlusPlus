@@ -12,6 +12,9 @@ public sealed record Prediction(
     public double MaxWinRate { get; init; } = WinRate;
     public int TransformedRuns { get; init; }
 
+    /// <summary>등급 가정 하나(가장 가까운 등급)로만 계산한 시드 수. 바뀔 카드가 하나로 정해져 「다시 뽑기」가 성립하지 않는 경우다.</summary>
+    public int SingleTierRuns { get; init; }
+
     /// <summary>변신 가정 조합끼리 승패가 갈렸는지.</summary>
     public bool Split => (MinWinRate > 0.5) != (MaxWinRate > 0.5);
 
@@ -45,6 +48,7 @@ public static class Scorer
             MinWinRate = range.MinWinRate,
             MaxWinRate = range.MaxWinRate,
             TransformedRuns = range.TransformedRuns,
+            SingleTierRuns = range.SingleTierRuns,
         };
     }
 
