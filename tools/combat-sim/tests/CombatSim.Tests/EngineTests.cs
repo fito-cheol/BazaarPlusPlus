@@ -61,7 +61,7 @@ public class EngineTests
                     foreach (var name in new[] { "Health", "Shield", "Burn", "Poison", "Rage", "Enraged", "Tempo" })
                         state[$"{p.Side}.{name}"] = p.V[Attr.Id(name)];
                 foreach (var c in e.AllCards)
-                    foreach (var name in new[] { "Cooldown", "Haste", "Slow", "Freeze", "Ammo" })
+                    foreach (var name in new[] { "Cooldown", "Haste", "Slow", "Freeze", "Ammo", "Quest_1" })
                         state[$"{c.Id}.{name}"] = c.V[Attr.Id(name)];
                 states.Add(state);
             },
@@ -129,6 +129,23 @@ public class EngineTests
         Assert.Equal((900, 97), (states[0]["O.Health"], states[0]["O.Burn"]));
         Assert.Equal((900, 97), (states[9]["O.Health"], states[9]["O.Burn"]));
         Assert.Equal((803, 95), (states[10]["O.Health"], states[10]["O.Burn"]));
+    }
+
+    private static string QuestDefinition(string reward) =>
+        Definition(Ability(Fired, Act("TActionPlayerShieldApply", Self)))[..^1]
+        + ",\"Quests\":[{\"Entries\":[{\"AttributeType\":\"Quest_1\",\"Target\":3,\"Trigger\":" + Fired
+        + ",\"Update\":{\"Value\":{\"$type\":\"TFixedValue\",\"Value\":1.0}},\"Reward\":{\"Abilities\":{\"q1\":" + reward + "}}}]}]}";
+
+    [Fact]
+    public void 끝난_퀘스트는_보상_효과를_켜고_안_끝난_퀘스트는_진행값을_올린다()
+    {
+        var definitions = new Dictionary<string, string> { ["q"] = QuestDefinition(Ability(Fired, Damage)) };
+        CardData Quest(int progress) => Card("a", "q", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("ShieldApplyAmount", 1), ("DamageAmount", 7), ("Quest_1", progress)]);
+        var (_, done, _) = Run(definitions, [Quest(3)]);
+        Assert.Contains(done, t => t.Type == "TActionPlayerDamage");
+        var (_, open, states) = Run(definitions, [Quest(1)]);
+        Assert.DoesNotContain(open, t => t.Type == "TActionPlayerDamage");
+        Assert.Equal(2, states[45]["a.Quest_1"]);
     }
 
     [Fact]

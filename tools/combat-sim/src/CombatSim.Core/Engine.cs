@@ -152,6 +152,30 @@ public sealed class Engine
         if (card.Enchant != null)
             foreach (var effect in EnchantEffects(Enchantment(definition, card.Enchant)))
                 yield return effect;
+        // 전투 전에 끝난 퀘스트(진행값이 목표 이상)는 보상 효과를 켠다. 보상 속성은 저장된 값에 이미 들어 있다
+        // (관찰: Blank Slate Quest_1 30/30 → 사용할 때 독 q1, Quest_3 10/20 → 화상 q3 없음).
+        if (definition.TryGetProperty("Quests", out var quests) && quests.ValueKind == JsonValueKind.Array)
+            foreach (var quest in quests.EnumerateArray())
+                foreach (var entry in quest.GetProperty("Entries").EnumerateArray())
+                {
+                    if (!entry.TryGetProperty("Target", out var target) || target.ValueKind != JsonValueKind.Number)
+                        continue;
+                    var progress = entry.GetProperty("AttributeType").GetString()!;
+                    if (card.Base[Attr.Id(progress)] < target.GetDouble())
+                    {
+                        // 끝나지 않은 퀘스트는 발동 조건마다 진행값을 바로 올린다(관찰: Rainbow Potion 화상 부여와 같은 프레임에 Quest_3 10 → 11).
+                        if (entry.TryGetProperty("Update", out var update) && update.ValueKind == JsonValueKind.Object)
+                            yield return ("Ability", "quest:" + progress, JsonDocument.Parse(
+                                "{\"Trigger\":" + entry.GetProperty("Trigger").GetRawText() + ",\"ActiveIn\":\"HandOnly\",\"Priority\":\"Immediate\",\"Action\":{\"$type\":\"TActionCardModifyAttribute\",\"Value\":" + update.GetProperty("Value").GetRawText() + ",\"AttributeType\":\"" + progress + "\",\"Operation\":\"Add\",\"Target\":{\"$type\":\"TTargetCardSelf\"}}}").RootElement);
+                        continue;
+                    }
+                    if (!entry.TryGetProperty("Reward", out var reward) || reward.ValueKind != JsonValueKind.Object)
+                        continue;
+                    foreach (var (kind, table) in new[] { ("Ability", "Abilities"), ("Aura", "Auras") })
+                        if (reward.TryGetProperty(table, out var list) && list.ValueKind == JsonValueKind.Object)
+                            foreach (var effect in list.EnumerateObject())
+                                yield return (kind, effect.Name, effect.Value);
+                }
     }
 
     private static JsonElement Enchantment(JsonElement definition, string name) =>
