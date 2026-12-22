@@ -56,21 +56,23 @@ public static class Extractor
     }
 
     public static (BattleData Battle, ActualBattle Actual) ReadBattle(
-        string id, string replayPath, SqliteConnection db, JsonElement cards)
+        string id, string replayPath, SqliteConnection db, Func<long, JsonElement> cardsAt)
     {
         var replay = ReplayDecoder.Decode(replayPath);
         var battle = new BattleData { Id = id, Day = (int)replay.Spawn.Run.Day };
         using (var command = db.CreateCommand())
         {
-            command.CommandText = "select player_hero, opponent_hero from battles where battle_id=$id";
+            command.CommandText = "select player_hero, opponent_hero, recorded_at_ms from battles where battle_id=$id";
             command.Parameters.AddWithValue("$id", id);
             using var reader = command.ExecuteReader();
             if (reader.Read())
             {
                 battle.PlayerHero = reader.IsDBNull(0) ? "" : reader.GetString(0);
                 battle.OpponentHero = reader.IsDBNull(1) ? "" : reader.GetString(1);
+                battle.RecordedAtMs = reader.GetInt64(2);
             }
         }
+        var cards = cardsAt(battle.RecordedAtMs);
         AddPlayerCards(battle, id, db, cards);
         foreach (var (key, value) in replay.PlayerAttributes)
             battle.Player[key] = value;

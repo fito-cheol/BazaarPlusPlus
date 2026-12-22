@@ -7,6 +7,7 @@ var root = FindRoot();
 var local = Path.Combine(root, "local");
 var game = Environment.GetEnvironmentVariable("BAZAAR_GAME_PATH")
     ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Tempo Launcher - Beta", "game");
+var cardVersions = new Dictionary<long, JsonElement>();
 var json = new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
 switch (args.FirstOrDefault())
@@ -15,11 +16,12 @@ switch (args.FirstOrDefault())
         Extract();
         return 0;
     case "log":
-        foreach (var id in Split("dev"))
-        {
-            var (battle, actual) = Load(id);
-            File.WriteAllLines(Path.Combine(local, "dev", id + ".log"), ReplayLog.Render(battle, actual));
-        }
+        foreach (var set in new[] { "dev", "test", "extra" })
+            foreach (var id in Split(set))
+            {
+                var (battle, actual) = Load(id);
+                File.WriteAllLines(Path.Combine(local, set, id + ".log"), ReplayLog.Render(battle, actual));
+            }
         return 0;
     case "diverge":
         Diverge(args.Skip(1).FirstOrDefault());
@@ -30,7 +32,7 @@ switch (args.FirstOrDefault())
         Coverage();
         return 0;
     default:
-        Console.Error.WriteLine("사용법: extract | log | diverge [전투 앞글자] | score [dev|test|extra] | coverage");
+        Console.Error.WriteLine("사용법: extract | log | diverge [전투 앞글자] | score [dev|test|extra|holdout] | coverage");
         return 2;
 }
 
@@ -45,32 +47,47 @@ void Extract()
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 "AppData", "LocalLow", "Tempo Storm", "The Bazaar", "prod", "cache", "GameData.db"),
         data, overwrite: true);
-    var cardsPath = Path.Combine(local, "cards.json");
-    Console.WriteLine($"카드 {Extractor.ExtractCards(data, cardsPath)}장");
-    using var cards = JsonDocument.Parse(File.ReadAllBytes(cardsPath));
-    using var db = Extractor.OpenReadOnly(Path.Combine(game, "BazaarPlusPlusV6", "bazaarplusplus.db"));
+    // 카드 자료는 게임이 받은 시각(파일 수정 시각)으로 이름을 붙여 판마다 보관한다.
+    // 전투는 저장된 시각에 쓰이던 판으로 계산한다(가장 오래된 판은 0.json).
+    var since = new DateTimeOffset(File.GetLastWriteTimeUtc(data)).ToUnixTimeMilliseconds();
+    Directory.CreateDirectory(Path.Combine(local, "cards"));
+    var versionPath = Path.Combine(local, "cards", Directory.EnumerateFiles(Path.Combine(local, "cards")).Any() ? $"{since}.json" : "0.json");
+    Console.WriteLine($"카드 {Extractor.ExtractCards(data, versionPath)}장 → {Path.GetFileName(versionPath)}");
     foreach (var set in new[] { "dev", "test", "extra" })
+        ExtractSet(set);
+}
+
+void ExtractSet(string set)
+{
+    using var db = Extractor.OpenReadOnly(Path.Combine(game, "BazaarPlusPlusV6", "bazaarplusplus.db"));
+    Directory.CreateDirectory(Path.Combine(local, set));
+    foreach (var id in Split(set))
     {
-        Directory.CreateDirectory(Path.Combine(local, set));
-        foreach (var id in Split(set))
-        {
-            var (battle, actual) = Extractor.ReadBattle(
-                id, Path.Combine(game, "BazaarPlusPlusV6", "CombatReplays", id + ".payload.mpack.gz"), db, cards.RootElement);
-            File.WriteAllText(Path.Combine(local, set, id + ".battle.json"), JsonSerializer.Serialize(battle, json));
-            File.WriteAllText(Path.Combine(local, set, id + ".actual.json"), JsonSerializer.Serialize(actual, json));
-        }
-        Console.WriteLine($"{set} 전투 {Split(set).Count}건");
+        var (battle, actual) = Extractor.ReadBattle(
+            id, Path.Combine(game, "BazaarPlusPlusV6", "CombatReplays", id + ".payload.mpack.gz"), db, CardsAt);
+        File.WriteAllText(Path.Combine(local, set, id + ".battle.json"), JsonSerializer.Serialize(battle, json));
+        File.WriteAllText(Path.Combine(local, set, id + ".actual.json"), JsonSerializer.Serialize(actual, json));
     }
+    Console.WriteLine($"{set} 전투 {Split(set).Count}건");
+}
+
+JsonElement CardsAt(long recordedAtMs)
+{
+    if (cardVersions.Count == 0)
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(local, "cards"), "*.json"))
+            cardVersions[long.Parse(Path.GetFileNameWithoutExtension(file))] =
+                JsonDocument.Parse(File.ReadAllBytes(file)).RootElement;
+    return cardVersions.Where(v => v.Key <= recordedAtMs).MaxBy(v => v.Key).Value;
 }
 
 // 모든 아이템·스킬을 등급·인챈트별로 한 장씩 허수아비와 싸우게 해 막히는 이유를 센다.
 void Coverage()
 {
-    using var cards = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(local, "cards.json")));
+    var cards = CardsAt(long.MaxValue);
     var total = new Dictionary<string, int>();
     var blocked = new Dictionary<string, List<(string Reason, string Name)>>();
     Dictionary<string, int> Stats() => new() { ["Health"] = 20000, ["HealthMax"] = 20000, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 };
-    foreach (var card in cards.RootElement.EnumerateObject())
+    foreach (var card in cards.EnumerateObject())
     {
         var d = card.Value;
         var type = d.GetProperty("Type").GetString()!;
@@ -110,7 +127,7 @@ void Coverage()
         SimulationResult result;
         try
         {
-            result = Engine.Simulate(battle, cards.RootElement, 1);
+            result = Engine.Simulate(battle, cards, 1);
         }
         catch (Exception e)
         {
@@ -131,23 +148,25 @@ void Coverage()
 int Score(string set)
 {
     var output = Path.Combine(local, set + "-score.json");
-    if (set == "test" && File.Exists(output))
+    if (set is "test" or "holdout" && File.Exists(output))
     {
         Console.Error.WriteLine("시험용은 한 번만 잰다. 이미 결과가 있다: " + output);
         return 3;
     }
-    using var cards = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(local, "cards.json")));
+    if (set == "holdout")
+        ExtractSet(set);
     var rows = new List<Prediction>();
     foreach (var id in Split(set))
     {
         var (battle, actual) = Load(id);
-        var row = Scorer.Predict(battle, actual, cards.RootElement);
+        var cards = CardsAt(battle.RecordedAtMs);
+        var row = Scorer.Predict(battle, actual, cards);
         rows.Add(row);
         Comparer.Divergence? divergence = null;
         string? compareError = null;
         try
         {
-            divergence = new Comparer(battle, actual, cards.RootElement).FirstDivergence();
+            divergence = new Comparer(battle, actual, cards).FirstDivergence();
         }
         catch (ArgumentOutOfRangeException e)
         {
@@ -183,11 +202,10 @@ int Score(string set)
 
 void Diverge(string? only)
 {
-    using var cards = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(local, "cards.json")));
-    foreach (var id in Split("dev").Where(x => only == null || x.StartsWith(only)))
+    foreach (var id in new[] { "dev", "test", "extra" }.SelectMany(Split).Where(x => only == null || x.StartsWith(only)))
     {
         var (battle, actual) = Load(id);
-        var d = new Comparer(battle, actual, cards.RootElement).FirstDivergence();
+        var d = new Comparer(battle, actual, CardsAt(battle.RecordedAtMs)).FirstDivergence();
         Console.WriteLine($"== {id[..4]} 실제 {(actual.PlayerWon ? "승" : "패")} {actual.FrameCount}프레임: "
             + (d == null ? "끝까지 일치" : $"@{d.Frame} 어긋남, 계산 결과 {d.Result.Outcome} {d.Result.Frames} {d.Result.Reason}"));
         foreach (var line in d?.Differences.Take(only == null ? 4 : 30) ?? [])
@@ -200,7 +218,7 @@ void Diverge(string? only)
 
 (BattleData, ActualBattle) Load(string id)
 {
-    var set = new[] { "test", "extra" }.FirstOrDefault(x => Split(x).Contains(id)) ?? "dev";
+    var set = new[] { "test", "extra", "holdout" }.FirstOrDefault(x => Split(x).Contains(id)) ?? "dev";
     return (
         JsonSerializer.Deserialize<BattleData>(File.ReadAllText(Path.Combine(local, set, id + ".battle.json")))!,
         JsonSerializer.Deserialize<ActualBattle>(File.ReadAllText(Path.Combine(local, set, id + ".actual.json")))!);
@@ -208,7 +226,7 @@ void Diverge(string? only)
 
 List<string> Split(string set)
 {
-    using var split = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, set == "extra" ? "extra.json" : "split.json")));
+    using var split = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, set is "extra" or "holdout" ? set + ".json" : "split.json")));
     return split.RootElement.GetProperty(set).EnumerateArray().Select(e => e.GetString()!).ToList();
 }
 

@@ -5,6 +5,9 @@ public sealed class BattleData
 {
     public string Id { get; set; } = "";
     public int Day { get; set; }
+
+    /// <summary>전투가 저장된 시각(유닉스 ms). 그때 쓰이던 카드 자료를 고르는 데 쓴다.</summary>
+    public long RecordedAtMs { get; set; }
     public string PlayerHero { get; set; } = "";
     public string OpponentHero { get; set; } = "";
     public Dictionary<string, int> Player { get; set; } = [];
