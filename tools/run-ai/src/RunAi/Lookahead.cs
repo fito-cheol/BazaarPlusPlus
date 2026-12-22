@@ -36,6 +36,17 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     private double GoldValue(RunState s, int gold) =>
         UseGoldTable ? GoldTable.Value(s.Day, s.Hour + 1, gold) : gold * GoldWeightAt(s.Day);
 
+    /// <summary>
+    /// 수입의 가치(RUNAI_INCOME_VALUE=1, 기본 끔). 켜면 판 가치에 수입 × 남은 날 수 × 골드 1의 가치를 더한다.
+    /// 남은 날 수: 새 기준 a(ai-a3, 시드 1~100)에서 그날까지 간 판이 평균 며칠 더 갔는지(마지막 날 − 그날). 9일 이후는 판이 적다(10·5·3·2판).
+    /// </summary>
+    public bool IncomeValue { get; init; } = Knob("RUNAI_INCOME_VALUE", 0) == 1;
+
+    private static readonly double[] RemainingDays = [7.01, 7.01, 6.01, 5.01, 4.01, 3.01, 2.01, 1.01, 0.38, 1.8, 2.6, 3.33, 4.0, 3.0, 2.0];
+
+    private double IncomeWorth(RunState s) =>
+        IncomeValue ? s.Income * RemainingDays[Math.Clamp(s.Day, 0, RemainingDays.Length - 1)] * GoldWeightAt(s.Day) : 0;
+
     private double GoldWeightAt(int day) =>
         GoldUntil <= 1 ? GoldWeight : GoldWeight * Math.Clamp((GoldUntil - day) / (double)(GoldUntil - 1), 0, 1);
     public bool SellBlocked { get; init; } = Knob("RUNAI_SELL_BLOCKED", 0) == 1;
@@ -483,7 +494,7 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             return (null, detail.Reason);
         var stashValue = s.Items.Where(i => i.Section == "Stash").Sum(i => (i.Tier + 1) * i.Size) * 0.002;
         return (score + GoldValue(s, s.Gold) + s.Level * 0.01 + stashValue + s.Pending.Count * 0.02
-            + TiedWeight * Tied(s) + GrowthWeight * Growth(s) + RuleBonus(s), null);
+            + TiedWeight * Tied(s) + GrowthWeight * Growth(s) + RuleBonus(s) + IncomeWorth(s), null);
     }
 
     private int Tied(RunState s) => s.Items.Sum(rules.SellPrice);

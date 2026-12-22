@@ -157,6 +157,14 @@ switch (args.FirstOrDefault())
         }
         return 0;
     }
+    case "boards":
+    {
+        // boards <AI play 파일(local 기준)> : 3·5·7일 보드 비교
+        var (rules, _, all) = Load(test: false);
+        var pool = all.Where(o => !OpponentPool.TestRuns.Contains(o.SourceRun) && !OpponentPool.LookaheadRuns.Contains(o.SourceRun));
+        return BoardCompare.Run(rules.Data, pool, new TenWinStats(buildsJson), historyDb, Path.Combine(local, args[1]),
+            args.Length > 2 ? args[2].Split(',').Select(int.Parse).ToArray() : [3, 5, 7]);
+    }
     case "encdist":
     {
         var (rules, _, _) = Load(test: false);

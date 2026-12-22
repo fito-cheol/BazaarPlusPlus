@@ -57,6 +57,18 @@ public class GameDataTests
         Assert.Equal(5, Data.Value.Price("Skill", 2, 0, buy: true));
     }
 
+    [Theory]
+    [InlineData("8ece0ce0-1b20-41da-a3d9-262f2038af58", 7)] // Invest in Yourself (Day 3-4): 수입 +2
+    [InlineData("036ce025-fc8a-4924-b1bd-a4f6f470ebc7", 4)] // Borrow (Day 1-2): 수입 −1
+    public void Income_encounters_change_income(string template, int income)
+    {
+        var rules = MakeRules();
+        var s = rules.NewRun("Jules", new Random(1));
+        s.Offers[0] = new Offer("Encounter", template, "", 0, 0);
+        rules.Apply(s, new GameAction("Encounter", 0), new Always(true), new Random(1));
+        Assert.Equal(income, s.Income);
+    }
+
     [Fact]
     public void New_run_starts_with_recorded_values_and_three_encounters()
     {

@@ -336,6 +336,11 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         if (o.Template == "pvp")
         {
             var opponent = opponents.ForDay(s.Day, rng);
+            // 보드 비교(RUNAI_BOARDLOG=1): PvP 때 손·스킬을 남긴다. 결정에는 쓰지 않는다.
+            if (log != null && Environment.GetEnvironmentVariable("RUNAI_BOARDLOG") == "1")
+                log.Add($"D{s.Day} PvP 보드 Lv{s.Level} 체력{s.HealthMax}: "
+                    + string.Join(";", s.Items.Where(i => i.Section == "Hand").Select(i => $"{i.Template}:{i.Tier}:{i.Socket}"))
+                    + " | " + string.Join(";", s.Skills.Select(k => $"{k.Template}:{k.Tier}")));
             var fight = fighter.Fight(s, opponent, rng);
             if (fight.Won is not { } won)
             {
