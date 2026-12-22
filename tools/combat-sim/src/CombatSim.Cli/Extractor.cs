@@ -103,7 +103,11 @@ public static class Extractor
                 card.Name = definition.GetProperty("InternalName").GetString() ?? "";
                 card.Size = update?.Size?.ToString() ?? definition.GetProperty("Size").GetString() ?? "Small";
                 card.Tags = update?.Tags?.Select(t => t.ToString()).ToList() ?? Strings(definition, "Tags");
-                card.HiddenTags = update?.HiddenTags?.Select(t => t.ToString()).ToList() ?? Strings(definition, "HiddenTags");
+                // 재생 기록이 숨은 태그를 빈 목록으로 보내는 카드가 있다(예: Microphone, 정의에는 TempoReference).
+                // 비어 있으면 카드 정의 값을 쓴다. 근거: 그 태그를 조건으로 하는 Boom Mic 효과가 기록에서 발동함.
+                card.HiddenTags = update?.HiddenTags is { Count: > 0 } hidden
+                    ? hidden.Select(t => t.ToString()).ToList()
+                    : Strings(definition, "HiddenTags");
                 card.Heroes = update?.Heroes?.Select(t => t.ToString()).ToList() ?? Strings(definition, "Heroes");
             }
             if (update != null)
@@ -173,6 +177,9 @@ public static class Extractor
                 {
                     card.Heroes = Strings(definition, "Heroes");
                     card.Name = definition.GetProperty("InternalName").GetString() ?? card.Name;
+                    // 내 보드 기록의 숨은 태그도 빈 목록으로 오는 카드가 있다. 비어 있으면 카드 정의 값을 쓴다.
+                    if (card.HiddenTags.Count == 0)
+                        card.HiddenTags = Strings(definition, "HiddenTags");
                 }
                 foreach (var attribute in item.GetProperty("attributes").EnumerateObject())
                     card.Attrs[attribute.Name] = attribute.Value.GetInt32();
