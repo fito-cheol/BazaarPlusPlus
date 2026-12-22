@@ -58,6 +58,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Game/ChineseTranslations/zh-CN.overrides.json" />
+    <EmbeddedResource Include="Game/ChoiceGuide/shop-rules.txt" LogicalName="BazaarPlusPlus.ShopRules.txt" />
   </ItemGroup>
 
   <ItemGroup>

@@ -36,6 +36,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
 
     private Func<string?>? _runId;
     private long _readStarted;
+    private bool _rulesLogged;
     private AdviceLog? _advice;
 
     internal void Initialize(BuildRecommendationRepository recommendations, Func<string?>? runId = null, string? dataRoot = null)
@@ -208,6 +209,14 @@ internal sealed class ShopFitBadges : MonoBehaviour
             ("tomorrow", tomorrow.Count),
             ("kind", action.Kind.ToString())
         );
+        if (action.Rule == "table-error" && !_rulesLogged)
+        {
+            _rulesLogged = true;
+            BppLog.WarnEvent(
+                new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.shop_rules.invalid"),
+                ("error", ShopRules.Error ?? "no rule matched")
+            );
+        }
         // The lines, the gold badge and the gold slot all point at the suggested card.
         var chosen = action.Kind is ShopActionKind.Buy or ShopActionKind.EconomyBuy ? action.Card!.TemplateId : (Guid?)null;
         var placement = chosen is { } pick ? PlacementFor(pick) : null;
@@ -232,6 +241,10 @@ internal sealed class ShopFitBadges : MonoBehaviour
             new Newtonsoft.Json.Linq.JObject
             {
                 ["kind"] = action.Kind.ToString(),
+                ["rule"] = action.Rule,
+                // Which share the percent numbers are: "Nearest" = similar builds, "Hero" = every
+                // ten-win build of the hero (badges hidden then).
+                ["percent_basis"] = result.Basis.ToString(),
                 ["card"] = action.Card?.TemplateId.ToString(),
                 ["card_percent"] = action.Card?.Percent,
                 ["hero_percent"] = action.HeroPercent,
@@ -257,7 +270,9 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 ["text"] = _action,
             }
         );
-        foreach (var card in walk.Shop)
+        // Without similar builds the numbers are the hero-wide share, unrelated to the owned cards:
+        // no badges then, only the "unable to judge" line.
+        foreach (var card in result.Basis == TenWinFitBasis.Nearest ? walk.Shop : Array.Empty<LiveCardRead>())
         {
             if (card.InstanceId == null || !percent.TryGetValue(card.TemplateId, out var value))
                 continue;

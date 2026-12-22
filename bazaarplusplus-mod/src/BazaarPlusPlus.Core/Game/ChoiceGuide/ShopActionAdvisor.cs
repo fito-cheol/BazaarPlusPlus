@@ -96,6 +96,9 @@ public sealed record ShopAction(
     public double? NextShops { get; init; }
 
     /// <summary>Slots the suggestion uses: the card, plus its daily items for an economy buy.</summary>
+    /// <summary>The rule table row that chose this action (shop-rules.txt id), or "table-error".</summary>
+    public string? Rule { get; init; }
+
     public int Taken =>
         Kind switch
         {
@@ -112,18 +115,17 @@ public sealed record ShopAction(
 /// </summary>
 public static class ShopActionAdvisor
 {
+    // Thresholds come from the rule table (shop-rules.txt, with their basis); NaN when it cannot be read.
+    private static double Threshold(string name) => ShopRules.Current?.Threshold(name) ?? double.NaN;
+
     /// <summary>Minimum fit for a buy; the card must also beat its hero-wide share.</summary>
-    public const int MinimumPercent = 10;
+    public static int MinimumPercent => (int)Threshold("minimum_percent");
 
     /// <summary>Last day an economy card is suggested; later it only shows as a note.</summary>
-    public const int LastEconomyDay = 6;
+    public static int LastEconomyDay => (int)Threshold("last_economy_day");
 
-    /// <summary>
-    /// How much better the next shops must look before "save gold" (0-1 chance of a wanted card).
-    /// The shop odds missed actual results by up to 26 points in a bucket (8 recorded runs, 346
-    /// shops: predicted 35% vs actual 61%), so a smaller gap is not told apart from error.
-    /// </summary>
-    public const double SaveMargin = 0.26;
+    /// <summary>How much better the next shops must look before "save gold" (0-1).</summary>
+    public static double SaveMargin => Threshold("save_margin");
 
     /// <summary>
     /// Cards that would pass the buy threshold (closest builds, at least the minimum, at least the
@@ -135,6 +137,8 @@ public static class ShopActionAdvisor
         IEnumerable<Guid> ids
     )
     {
+        if (ShopRules.Current == null)
+            return new HashSet<Guid>();
         var candidates = ids.Where(id => !owned.Contains(id)).Distinct().ToArray();
         var fits = TenWinFitAdvisor.Rank(heroBuilds, owned, candidates);
         if (fits.Basis != TenWinFitBasis.Nearest)
@@ -178,78 +182,81 @@ public static class ShopActionAdvisor
                 CardIsEconomy = card != null && candidates[card.TemplateId].Economy,
             };
 
-        ShopAction Normal(int money)
-        {
-            if (fits.SampleCount == 0)
-                return Make(ShopActionKind.Unknown);
-            var best = fits.Fits.FirstOrDefault();
-            if (best == null || best.MatchCount == 0)
-                return Make(ShopActionKind.NoMatch);
-            var heroPercent = HeroPercent(best.TemplateId);
-            if (!similar)
-                return Make(ShopActionKind.NotSimilar, best, heroPercent);
-            if (!Passes(best))
-                return Make(ShopActionKind.Weak, best, heroPercent);
-            var offer = candidates[best.TemplateId];
-            if (offer.Price is not { } price || place is not { } open)
-                return Make(ShopActionKind.Unknown, best, heroPercent);
-            if (price > money)
-                return Make(ShopActionKind.ShortGold, best, heroPercent, price, money, price - money);
-            if (open < offer.Size)
-                return Make(ShopActionKind.NoRoom, best, heroPercent, price, money, offer.Size - open);
-            return Make(ShopActionKind.Buy, best, heroPercent, price, money - price, size: offer.Size);
-        }
+        if (ShopRules.Current is not { } table)
+            return Make(ShopActionKind.Unknown) with { Rule = "table-error" };
 
-        if (gold is not { } money)
-            return Make(ShopActionKind.Unknown);
-        var normal = Normal(money);
-        // A fitting ten-win card short of gold or room keeps the gold for it: no economy buy then.
-        // Economy buys only up to day 6 ("grow money early, spend it mid-run": guide k-0063 days 1-6,
-        // k-0041 ready by day 6). A rule from those principles, not a measured value.
-        if (normal.Kind is ShopActionKind.Buy or ShopActionKind.ShortGold or ShopActionKind.NoRoom)
-            return normal;
-        // Save gold: nothing here passes the threshold and the next shops beat this one (no wanted
-        // card, 0) by more than the measured error. Not when the sample is not similar or unreadable.
-        ShopAction SaveOr() =>
-            normal.Kind is ShopActionKind.Weak or ShopActionKind.NoMatch && similar && nextShops is { } next && next >= SaveMargin
-                ? normal with { Kind = ShopActionKind.SaveGold, NextShops = next }
-                : normal;
-        if (day is not (>= 1 and <= LastEconomyDay))
-            return SaveOr();
+        // Facts for the rule table: every calculation is here, the table only picks the row.
+        var best = fits.SampleCount == 0 ? null : fits.Fits.FirstOrDefault();
+        var match = best != null && best.MatchCount > 0;
+        var heroPercent = best != null && match ? HeroPercent(best.TemplateId) : 0;
+        var offer = match ? candidates[best!.TemplateId] : null;
+        var priced = offer?.Price != null && place != null;
+        var money = gold ?? 0;
+        var afford = priced && offer!.Price!.Value <= money;
+        var room = priced && place!.Value >= offer!.Size;
         // Economy buy: only with a fixed gain from card data, enough gold, a place for the card, and
-        // room left for its daily items next to the items already due tomorrow.
+        // room left for its daily items next to the items already due tomorrow. Only up to the last
+        // economy day ("grow money early, spend it mid-run").
         var due = tomorrow is { CountUnknown: false } known ? known.SlotsNeeded : (int?)null;
-        var pick = candidates
-            .Values.Where(o =>
-                o.Gain is { } g
-                && o.Price is { } p
-                && o.Sell is { } sl
-                && p <= money
-                && place is { } at
-                && at >= o.Size
-                && free is { } f
-                && due is { } d
-                && f - o.Size - g.Items - d >= 0
-                && EconomyValue.Breakeven(p, sl, g) is not null
-            )
-            // Day-based cards first: hour-start counts (Masterpiece) cannot be compared with days,
-            // since how many hours start a day is unconfirmed. Then the shortest break-even.
-            .OrderBy(o => o.Gain!.Earn == EconomyEarn.SellPerHour)
-            .ThenBy(o => EconomyValue.Breakeven(o.Price!.Value, o.Sell!.Value, o.Gain))
-            .ThenBy(o => o.TemplateId)
-            .FirstOrDefault();
-        if (pick == null)
-            return SaveOr();
-        if (fits.Fits.FirstOrDefault(x => x.TemplateId == pick.TemplateId) is not { } fit)
-            return normal;
-        return Make(ShopActionKind.EconomyBuy, fit, HeroPercent(fit.TemplateId), pick.Price, money - pick.Price!.Value, size: pick.Size) with
+        var pick = gold == null || day is not { } today || today < 1 || today > LastEconomyDay
+            ? null
+            : candidates
+                .Values.Where(o =>
+                    o.Gain is { } g
+                    && o.Price is { } p
+                    && o.Sell is { } sl
+                    && p <= money
+                    && place is { } at
+                    && at >= o.Size
+                    && free is { } f
+                    && due is { } d
+                    && f - o.Size - g.Items - d >= 0
+                    && EconomyValue.Breakeven(p, sl, g) is not null
+                )
+                // Day-based cards first: hour-start counts (Masterpiece) cannot be compared with days,
+                // since how many hours start a day is unconfirmed. Then the shortest break-even.
+                .OrderBy(o => o.Gain!.Earn == EconomyEarn.SellPerHour)
+                .ThenBy(o => EconomyValue.Breakeven(o.Price!.Value, o.Sell!.Value, o.Gain))
+                .ThenBy(o => o.TemplateId)
+                .FirstOrDefault();
+        var pickFit = pick == null ? null : fits.Fits.FirstOrDefault(x => x.TemplateId == pick.TemplateId);
+        var facts = new ShopFacts(
+            Gold: gold != null,
+            Sample: fits.SampleCount > 0,
+            Match: match,
+            Similar: similar,
+            Passes: match && Passes(best!),
+            Priced: priced,
+            Afford: afford,
+            Room: room,
+            Econ: pick == null ? "none" : pickFit == null ? "nofit" : "buy",
+            Next: nextShops is { } nx && nx >= SaveMargin
+        );
+        var rule = table.Pick(facts);
+        if (rule == null)
+            return Make(ShopActionKind.Unknown) with { Rule = "table-error" };
+        var action = rule.Kind switch
         {
-            Economy = economy.Where(id => id != pick.TemplateId).ToArray(),
-            Gain = pick.Gain,
-            Sell = pick.Sell,
+            ShopActionKind.Buy => Make(ShopActionKind.Buy, best, heroPercent, offer!.Price, money - offer.Price!.Value, size: offer.Size),
+            ShopActionKind.ShortGold => Make(ShopActionKind.ShortGold, best, heroPercent, offer!.Price, money, offer.Price!.Value - money),
+            ShopActionKind.NoRoom => Make(ShopActionKind.NoRoom, best, heroPercent, offer!.Price, money, offer.Size - place!.Value),
+            ShopActionKind.EconomyBuy => Make(ShopActionKind.EconomyBuy, pickFit, HeroPercent(pickFit!.TemplateId), pick!.Price, money - pick.Price!.Value, size: pick.Size) with
+            {
+                Economy = economy.Where(id => id != pick.TemplateId).ToArray(),
+                Gain = pick.Gain,
+                Sell = pick.Sell,
+            },
+            ShopActionKind.SaveGold => Make(match ? ShopActionKind.Weak : ShopActionKind.NoMatch, match ? best : null, heroPercent) with
+            {
+                Kind = ShopActionKind.SaveGold,
+                NextShops = nextShops,
+            },
+            ShopActionKind.Unknown when !facts.Gold || !facts.Sample => Make(ShopActionKind.Unknown),
+            ShopActionKind.NoMatch => Make(ShopActionKind.NoMatch),
+            var other => Make(other, best, heroPercent),
         };
+        return action with { Rule = rule.Id };
     }
-
 
     private static string T(string en, string ko) => L.Resolve(new LocalizedTextSet(en, en, null, en, en, ko, en));
 
