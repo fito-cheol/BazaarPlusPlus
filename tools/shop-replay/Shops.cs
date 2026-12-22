@@ -37,6 +37,12 @@ static class Shops
         // shop and days 1-2 apart; and the shops of the similar-build 20-30% bin. stderr only.
         var heroBins = new double[2, 10, 3];
         var bin2030 = new List<string>();
+        // Calibration on distinct showings only: the first screen of a shop, and rerolls that bring new
+        // cards. Same cards again and screens after a buy are left out. Slots come from the data. stderr only.
+        var lastShown = new Dictionary<string, string[]>();
+        var showings = new List<(string Shop, string Kind, int Day, double? Hero, bool HeroHit, double? Similar, bool SimilarHit)>();
+        var showKinds = new Dictionary<string, int>();
+        var slotsDiffer = 0;
         var shops = 0;
         var pairs = new SortedDictionary<(string, string), int>();
         var lostBuys = new List<string>();
@@ -142,6 +148,37 @@ static class Shops
                         }
                     }
                 }
+                {
+                    var shopKey = $"{file}|{day}|{(int?)record["hour"]}|{encounter}";
+                    var shownIds = offers.Select(o => o.TemplateId.ToString()).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+                    string kind;
+                    if (!lastShown.TryGetValue(shopKey, out var prev))
+                        kind = "first";
+                    else if (prev.SequenceEqual(shownIds))
+                        kind = "same";
+                    else
+                    {
+                        var left = prev.ToList();
+                        kind = shownIds.All(left.Remove) ? "after_buy" : "new_cards";
+                    }
+                    lastShown[shopKey] = shownIds;
+                    showKinds[kind] = showKinds.GetValueOrDefault(kind) + 1;
+                    if (kind is "first" or "new_cards" && day != null && tiers.TryGetValue(day.Value, out var dt)
+                        && pool.Resolve(encounter, state) is { Kind: MerchantPoolKind.Shop } rs)
+                    {
+                        var slots = Math.Max(1, pool.Encounter(encounter)?.Limit ?? 3);
+                        if (slots != offers.Length)
+                            slotsDiffer++;
+                        var all = rs.Groups.SelectMany(g => g.Cards).Select(c => c.TemplateId).Distinct().Where(id => !owned.Contains(id)).ToArray();
+                        var heroWanted = BazaarPlusPlus.Game.ChoiceGuide.TenWinFitAdvisor.Rank(builds40, Array.Empty<Guid>(), all).Fits.Where(f => f.Percent >= 5).Select(f => f.TemplateId).ToHashSet();
+                        var hp = MerchantOdds.AtLeastOne(rs.Groups, dt, (id, _) => heroWanted.Contains(id), slots);
+                        var rules = settings.First(x => x.Name == "table").Rules;
+                        var offered = rs.Groups.SelectMany(g => g.Cards).Select(c => c.TemplateId).Distinct().ToArray();
+                        var wanted = ShopActionAdvisor.Wanted(builds40, owned, offered, rules);
+                        double? sp = wanted.Count > 0 ? MerchantOdds.AtLeastOne(rs.Groups, dt, wanted, slots) : null;
+                        showings.Add((shopKey, kind, day.Value, hp, offers.Any(o => heroWanted.Contains(o.TemplateId)), sp, offers.Any(o => wanted.Contains(o.TemplateId))));
+                    }
+                }
                 var before = results["before"];
                 var after = results["table"];
                 // The earlier rules had no separate "hero-wide favourite" reason: it was "below threshold".
@@ -194,6 +231,40 @@ static class Shops
                             Console.Error.WriteLine($"   {i * 10}-{i * 10 + 10}%: shops {n}, predicted {mean:P0}, actual {k / n:P0} (95% {lo:P0}-{hi:P0}){(n >= 20 ? (mean >= lo && mean <= hi ? " in" : " OUT") : "")}");
                         }
                 }
+                Console.Error.WriteLine("showings: " + string.Join(", ", showKinds.Select(k => $"{k.Key} {k.Value}")) + $"; data slots differ from shown cards on {slotsDiffer} of {showings.Count} distinct showings");
+                double[] edges = { 0, 0.2, 0.4, 0.6, 1.0001 };
+                foreach (var (label, pick) in new (string, Func<(string Shop, string Kind, int Day, double? Hero, bool HeroHit, double? Similar, bool SimilarHit), (double?, bool)>)[]
+                    { ("hero-wide", x => (x.Hero, x.HeroHit)), ("similar-build", x => (x.Similar, x.SimilarHit)) })
+                    foreach (var (dayLabel, keep) in new (string, Func<int, bool>)[] { ("all days", _ => true), ("days 1-2", d => d <= 2) })
+                    {
+                        Console.Error.WriteLine($"{label}, distinct showings, {dayLabel} (95% by resampling shops):");
+                        for (var i = 0; i < 4; i++)
+                        {
+                            var rowsIn = showings.Where(x => keep(x.Day)).Select(x => (x.Shop, v: pick(x))).Where(x => x.v.Item1 is { } p && p >= edges[i] && p < edges[i + 1]).ToList();
+                            if (rowsIn.Count == 0)
+                                continue;
+                            var byShop = rowsIn.GroupBy(x => x.Shop).Select(g => (n: g.Count(), k: g.Count(x => x.v.Item2), p: g.Sum(x => x.v.Item1!.Value))).ToArray();
+                            var rng = new Random(7);
+                            var diffs = new List<double>();
+                            for (var draw = 0; draw < 4000; draw++)
+                            {
+                                double n = 0, k = 0;
+                                for (var j = 0; j < byShop.Length; j++)
+                                {
+                                    var g = byShop[rng.Next(byShop.Length)];
+                                    n += g.n;
+                                    k += g.k;
+                                }
+                                diffs.Add(k / n);
+                            }
+                            diffs.Sort();
+                            var nn = rowsIn.Count;
+                            var mean = rowsIn.Average(x => x.v.Item1!.Value);
+                            var actual = rowsIn.Count(x => x.v.Item2) / (double)nn;
+                            var (lo, hi) = (diffs[100], diffs[3899]);
+                            Console.Error.WriteLine($"   {edges[i] * 100:F0}-{Math.Min(100, edges[i + 1] * 100):F0}%: showings {nn}, shops {byShop.Length}, predicted {mean:P0}, actual {actual:P0} (95% {lo:P0}-{hi:P0}) {(mean >= lo && mean <= hi ? "in" : "OUT")}");
+                        }
+                    }
                 Console.Error.WriteLine("similar-build 20-30% shops:");
                 foreach (var line in bin2030)
                     Console.Error.WriteLine("   " + line);

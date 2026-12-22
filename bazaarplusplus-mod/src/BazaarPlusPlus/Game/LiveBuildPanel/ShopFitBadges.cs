@@ -460,7 +460,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 _key = null; // Cards dealt in after the selection is set.
                 continue;
             }
-            _badges.Add(new Badge(controller, EncounterChoiceAdvisor.Short(option, LiveBuildPanel.ItemName), choice.Pick == i));
+            _badges.Add(new Badge(controller, EncounterChoiceAdvisor.Short(option, LiveBuildPanel.ItemName, choice.HideNumbers), choice.Pick == i));
         }
         Advise(
             hero.ToString(),

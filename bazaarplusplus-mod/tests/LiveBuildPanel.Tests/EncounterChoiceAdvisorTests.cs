@@ -186,13 +186,44 @@ public sealed class EncounterChoiceAdvisorTests
     }
 
     [Fact]
-    public void NoOwnedCardsShowsNoWholeHeroNumberByDefault()
+    public void NoOwnedCardsShowsNoWholeHeroNumberWhenOrderIsOff()
     {
-        var choice = Advise(10, Array.Empty<Guid>(), 0, 50, 61);
+        var choice = EncounterChoiceAdvisor.Advise(Pool(), NoCards(50, 61), ShopRules.Current!.With("hero_wide_order", 0));
         Assert.Null(choice.Basis);
         Assert.Null(choice.Pick);
         Assert.Null(choice.Options[0].Chance);
     }
+
+    [Fact]
+    public void NoOwnedCardsPicksByWholeHeroOrderWithoutNumbers()
+    {
+        var choice = EncounterChoiceAdvisor.Advise(Pool(), NoCards(50, 61), ShopRules.Current!);
+        Assert.Equal("HeroOrder", choice.Basis);
+        Assert.True(choice.HideNumbers);
+        var lines = EncounterChoiceAdvisor.Describe(choice, id => id.ToString());
+        Assert.DoesNotContain("%", string.Join("\n", lines));
+        Assert.Contains("whole-hero basis", lines[0]);
+        if (choice.Pick is { } p)
+        {
+            Assert.Equal("S38", choice.Rule);
+            Assert.Contains("most likely to show a fitting card", lines[0]);
+            var shops = choice.Options.Where(o => o.Kind == EncounterOptionKind.Shop && o.Chance > 0).OrderByDescending(o => o.Chance).ToArray();
+            Assert.Same(shops[0], choice.Options[p]);
+            Assert.True(shops.Length == 1 || shops[0].Chance - shops[1].Chance >= 0.05);
+        }
+        else
+            Assert.Equal("S39", choice.Rule);
+    }
+
+    private static EncounterChoiceAdvisor.Input NoCards(int a, int b) =>
+        new(Builds, Array.Empty<Guid>(), "Vanessa", 1, Array.Empty<Guid>(), 10, new double[] { 1, 0, 0, 0 },
+            new[] { new EncounterChoiceAdvisor.Candidate(G(a), "a"), new EncounterChoiceAdvisor.Candidate(G(b), "b") })
+        {
+            Income = 0,
+            Rows = Rows,
+            TomorrowTiers = new double[] { 1, 0, 0, 0 },
+            OwnedTiers = Array.Empty<int>(),
+        };
 
     [Fact]
     public void NoOwnedCardsUsesTheWholeHeroAndSaysSoWhenShown()

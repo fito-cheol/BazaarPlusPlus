@@ -86,6 +86,9 @@ public sealed record EncounterChoice(IReadOnlyList<EncounterOption> Options, Enc
     /// <summary>The floor was compared with the first-screen chance (a gold-giving place was there), not with rerolls.</summary>
     public bool FloorFirstScreen { get; init; }
 
+    /// <summary>Whole-hero basis in order only: the numbers did not pass calibration, their order did.</summary>
+    public bool HideNumbers { get; init; }
+
     internal double FloorValue(EncounterOption option) => FloorFirstScreen ? option.Chance ?? 0 : option.RerollChance ?? option.Chance ?? 0;
 }
 
@@ -153,8 +156,12 @@ public static class EncounterChoiceAdvisor
                 : TenWinFitAdvisor.Rank(input.Builds, Array.Empty<Guid>(), offered.Where(id => !input.Owned.Contains(id))).Fits.Where(f => f.Percent >= minimum).Select(f => f.TemplateId).ToHashSet();
             // hero_wide_shown 0: the whole-hero chances under-predict on the recorded shops (bins out of
             // their 95% range), so no number is shown on that basis until it is fixed.
-            if (input.Builds.Count == 0 || Threshold(table, "hero_wide_shown", 0) <= 0)
+            if (input.Builds.Count == 0)
                 basis = null;
+            // hero_wide_order 1: on the distinct showings the actual share rises with the predicted one
+            // (13%, 35%, 52%, 89% over four bins), so the order is used and the numbers stay hidden.
+            else if (Threshold(table, "hero_wide_shown", 0) <= 0)
+                basis = Threshold(table, "hero_wide_order", 0) > 0 ? "HeroOrder" : null;
         }
         else
         {
@@ -261,6 +268,23 @@ public static class EncounterChoiceAdvisor
 
         var items = options.Select((o, i) => (o, i)).Where(x => x.o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && x.o.Chance != null).OrderByDescending(x => x.o.Chance).ToArray();
         var close = Threshold(table, "encounter_close", 0.05);
+        if (basis == "HeroOrder")
+        {
+            // Shops against shops by order (gap at least encounter_close). Free picks were not in the
+            // calibration: a free one only when 0.25 above the best shop, a shop when 0.05 above the best free.
+            var shops = items.Where(x => x.o.Kind == EncounterOptionKind.Shop && x.o.Chance > 0).ToArray();
+            var frees = items.Where(x => x.o.Kind == EncounterOptionKind.FreeItems && x.o.Chance > 0).ToArray();
+            int? orderPick = null;
+            if (frees.Length > 0 && (shops.Length == 0 || frees[0].o.Chance >= shops[0].o.Chance + Threshold(table, "hero_order_free_margin", 0.25)))
+                orderPick = frees[0].i;
+            else if (shops.Length > 0
+                && (shops.Length == 1 || shops[0].o.Chance - shops[1].o.Chance >= close)
+                && (frees.Length == 0 || shops[0].o.Chance >= frees[0].o.Chance + Threshold(table, "hero_order_shop_margin", 0.05)))
+                orderPick = shops[0].i;
+            return orderPick is { } op
+                ? new EncounterChoice(options, EncounterChoiceKind.PickItem, "S38", op, kinds, threshold, basis, null) { HideNumbers = true }
+                : new EncounterChoice(options, EncounterChoiceKind.NoBasis, "S39", null, kinds, threshold, basis, null) { HideNumbers = true };
+        }
         // A best item below this (with rerolls when there are, else the first screen) is not suggested.
         var itemMinimum = Threshold(table, "encounter_item_minimum", 0.20);
         var best = items.FirstOrDefault();
@@ -302,9 +326,23 @@ public static class EncounterChoiceAdvisor
     private static string LowText(EncounterOption best, double value, Func<Guid, string> nameOf) =>
         F(T("every fitting-card chance is low (best: {0} {1})", "맞는 카드가 나올 확률이 모두 낮음(가장 높은 곳 {0} {1})"), nameOf(best.Template), Percent(value));
 
-    /// <summary>What is known about one candidate, short (the badge above it and the second line).</summary>
-    public static string Short(EncounterOption option, Func<Guid, string>? nameOf = null)
+    private static IReadOnlyList<string> OrderLines(EncounterChoice choice, Func<Guid, string> nameOf)
     {
+        var basis = " · " + T("whole-hero basis", "영웅 전체 기준");
+        var first = choice.Pick is { } p
+            ? F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[p].Template)) + " · " + T("most likely to show a fitting card", "맞는 카드가 나올 가능성이 가장 큼") + basis
+            : T("Cannot judge", "판단 불가") + " · " + T("the candidates are too close to order", "후보끼리 차이가 작아 순서를 정할 수 없음") + basis;
+        var parts = choice.Options.Select((o, i) => (o, i)).Where(x => x.i != choice.Pick).Select(x => nameOf(x.o.Template) + ": " + Short(x.o, nameOf, true)).ToArray();
+        return parts.Length == 0 ? new[] { first } : new[] { first, string.Join(" · ", parts) };
+    }
+
+    /// <summary>What is known about one candidate, short (the badge above it and the second line).</summary>
+    public static string Short(EncounterOption option, Func<Guid, string>? nameOf = null, bool hideNumbers = false)
+    {
+        if (hideNumbers && option.Kind is EncounterOptionKind.Shop)
+            return T("shop", "상점");
+        if (hideNumbers && option.Kind is EncounterOptionKind.FreeItems && option.FixedCard == null)
+            return T("free", "무료");
         var facts = new List<string>();
         switch (option.Kind)
         {
@@ -359,6 +397,8 @@ public static class EncounterChoiceAdvisor
     /// </summary>
     public static IReadOnlyList<string> Describe(EncounterChoice choice, Func<Guid, string> nameOf, Func<Guid, string?>? describe = null)
     {
+        if (choice.HideNumbers)
+            return OrderLines(choice, nameOf);
         var hero = choice.Basis == "Hero" ? " · " + T("whole-hero basis", "영웅 전체 기준") : string.Empty;
         var nextText = choice.NextAverage is { } next ? ", " + F(T("next shops average {0}", "다음 상점 평균 {0}"), Percent(next)) : string.Empty;
         string first;
