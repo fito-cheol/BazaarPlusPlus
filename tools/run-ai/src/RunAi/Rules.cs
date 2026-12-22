@@ -328,7 +328,11 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         // 가진 카드의 만남 고르기 발동(상인 방문 등). PvP는 만남 카드가 없어 태그 조건이 맞지 않는다.
         FireOwned(s, EncounterSelected, rng, encounter: o.Template != "pvp" && data.HasCard(o.Template) ? data.Card(o.Template) : default);
         s.Hour++;
-        s.Xp += 1;
+        // 경험치: PvP만 1을 받고, 그 밖의 만남은 카드의 ExperienceAwardUponSelection(이벤트·상인 1)이나 RewardCombatXp(몬스터 승리 3·4)만 받는다.
+        // 근거: 기록에서 하루 경험치가 이벤트 4 + 몬스터 3 + PvP 1 = 8(XpPerLevel)로 매일 한 레벨씩 오른다(b59051c3 1~3일).
+        // 예전에는 모든 만남에 1을 더 줘 하루 13으로 레벨이 기록보다 빨랐다(7일 시작 기록 Lv7.3, 가상 Lv11.1).
+        if (o.Template == "pvp")
+            s.Xp += 1;
         if (o.Template == "pvp")
         {
             var opponent = opponents.ForDay(s.Day, rng);
@@ -400,6 +404,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 AfterSelection(s, rng);
                 return;
             case "PedestalEncounter":
+                s.Xp += Int(def, "ExperienceAwardUponSelection");
                 var upgradable = s.Items.Where(i => i.Tier < data.TierRange(i.Template).High).ToList();
                 if (upgradable.Count > 0)
                     s.Pending.Add(new PendingPick("받침대", upgradable.Select(i =>
