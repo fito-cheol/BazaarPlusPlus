@@ -70,7 +70,11 @@ public static class Runner
             var before = rated ? Rate(s) : "";
             if (keepLog)
                 log.Add($"D{s.Day}H{s.Hour} {s.Phase} 금{s.Gold} Lv{s.Level} {Describe(s, action)} — {why}");
+            var dayBefore = s.Day;
             rules.Apply(s, action, counting, game, keepLog ? log : null);
+            // 진행 표시(결과 줄은 판이 끝나야 생긴다): 날이 바뀔 때 표준 오류에 한 줄. 결정에는 쓰지 않는다.
+            if (keepLog && s.Day != dayBefore)
+                Console.Error.WriteLine($"{DateTime.Now:HH:mm:ss} 시드 {seed} {hero} {s.Day}일 시작 {s.Victories}승 {s.Defeats}패 걸음 {steps + 1}");
             if (rated)
                 log.Add($"    보드 승률 {before} → {Rate(s)}");
             steps++;
