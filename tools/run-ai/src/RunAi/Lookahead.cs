@@ -15,7 +15,24 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     public int Seeds { get; init; } = Knob("RUNAI_SEEDS", 2);
     public int Rollouts { get; init; } = Knob("RUNAI_ROLLOUTS", 2);
     public double FitWeight { get; init; } = Knob("RUNAI_FIT_PCT", 3) / 100.0;
-    public double GoldWeight { get; init; } = Knob("RUNAI_GOLD_PERMILLE", 3) / 1000.0;
+    /// <summary>남은 골드 1의 가치. 0.003은 기본값을 고정할 때(937958d7) 정한 처음 값이고 기록에서 맞춘 값이 아니다. 0.006과 차이가 없었다(RESULTS). 소수도 받는다(1.5).</summary>
+    public double GoldWeight { get; init; } = (double.TryParse(Environment.GetEnvironmentVariable("RUNAI_GOLD_PERMILLE"), System.Globalization.NumberStyles.Float,
+        System.Globalization.CultureInfo.InvariantCulture, out var g) ? g : 3) / 1000.0;
+
+    /// <summary>전투 하나가 뒤집힐 때 판 가치가 바뀌는 크기(상대 4 × 시드 2, 패배 0.3 → 0.7/8). c1·c2·c3의 「오차」 기준.</summary>
+    public const double Flip = 0.0875;
+
+    /// <summary>c1(RUNAI_FREE_TAKE=1): 공짜(전리품·무료 보상·무료 상점) 카드는 판 가치가 Flip보다 크게 나빠지지 않으면 받는다. 여럿이면 판 가치가 가장 높은 것.</summary>
+    public bool FreeTake { get; init; } = Knob("RUNAI_FREE_TAKE", 0) == 1;
+
+    /// <summary>c2(RUNAI_ENC_REFINE=1): 만남 1위와 차이가 Flip보다 작은 후보만 상대·시드·미리보기를 늘려 다시 잰다.</summary>
+    public bool EncRefine { get; init; } = Knob("RUNAI_ENC_REFINE", 0) == 1;
+    public int EncOpponents { get; init; } = Knob("RUNAI_ENC_OPPONENTS", 16);
+    public int EncSeeds { get; init; } = Knob("RUNAI_ENC_SEEDS", 4);
+    public int EncRollouts { get; init; } = Knob("RUNAI_ENC_ROLLOUTS", 4);
+
+    /// <summary>c3(RUNAI_ENC_ORDER=1): 만남 1위와 차이가 Flip 안이면 ① 살 수 있을 만한 상점 ② 무료 카드 ③ 골드·수입 ④ 나머지 순. 사용자 원칙에서 온 순서이고 기록에서 맞춘 것이 아니다.</summary>
+    public bool EncOrder { get; init; } = Knob("RUNAI_ENC_ORDER", 0) == 1;
 
     /// <summary>
     /// 골드 가치가 줄어드는 마지막 날(RUNAI_GOLD_UNTIL, 0이면 끔). 켜면 골드 1의 가치 = GoldWeight × (마지막 날 − 오늘) / (마지막 날 − 1)이고
@@ -642,7 +659,8 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             && NextShopGain(s, bv, rng) is { } next && bestValue - bv < next)
             return (exit, $"[저축] 이 상점 최선 이득 {bestValue - bv:F3} < 새 상점 기대 이득 {next:F3}, 돈을 모음{note}");
         // 무료 보상은 판 가치가 크게 떨어지지 않으면 받는다(골드·나중 가치). 떨어지면 건너뛴다.
-        if (best != null && (bestValue > bv + 0.0005 || exit == null || (s.Phase == Phase.Pick && bestValue > bv - 0.01)))
+        if (best != null && (bestValue > bv + 0.0005 || exit == null || (s.Phase == Phase.Pick && bestValue > bv - 0.01)
+            || (FreeTake && (s.Phase == Phase.Pick || s.Free) && bestValue > bv - Flip)))
         {
             var offer = s.Offers[best.Index];
             return (best, $"{offer.Name}: 판 가치 {bv:F3}→{bestValue:F3}{note}{Recheck(s, bestAfter!, bv, opponents, seeds)}");
@@ -700,6 +718,53 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         return $" ⟨잡음 처음 {a1 - bv:+0.0000;-0.0000} 다시 {a2 - b2:+0.0000;-0.0000}⟩";
     }
 
+    /// <summary>
+    /// 만남 하나를 rollouts번 미리 진행해 판 가치 평균을 잰다. 이어지는 상점·보상은 가벼운 평가(상대 2·시드 1)로 고르고,
+    /// 끝난 판은 opponents × seeds로 잰다. 함께 미리보기 평균의 받은 카드 수·골드 변화·수입 변화, 상점이면 본 카드의 가장 싼 가격(없으면 -1).
+    /// </summary>
+    private (double Mean, double Spread, string? Why, (int Cards, int Gold, int Income, int MinPrice) Info) ScoreEncounter(
+        RunState s, GameAction a, Random rng, int rollouts, int opponents, int seeds)
+    {
+        double total = 0;
+        double lo = double.PositiveInfinity, hi = double.NegativeInfinity;
+        int cards = 0, gold = 0, income = 0, minPrice = -1;
+        for (var r = 0; r < rollouts; r++)
+        {
+            var clone = s.Clone();
+            var game = new Random(rng.Next());
+            var model = new ModelFighter(fighter);
+            rules.Apply(clone, a, model, game);
+            if (clone.Phase == Phase.Shop && !clone.Free)
+            {
+                var prices = clone.Offers.Where(o => o.Kind is "Item" or "Skill" && o.Price > 0).Select(o => o.Price).ToList();
+                if (prices.Count > 0)
+                    minPrice = minPrice < 0 ? prices.Min() : Math.Min(minPrice, prices.Min());
+            }
+            // 이어지는 상점·보상을 같은 방식(가벼운 평가)으로 끝까지 고른다.
+            for (var step = 0; step < 12 && clone.Phase is Phase.Shop or Phase.Pick; step++)
+            {
+                var next = rules.Legal(clone).Where(x => x.Kind is "Buy" or "Pick" or "Exit" or "Reroll").ToList();
+                if (next.Count == 0)
+                    break;
+                var (choice, _) = ChooseTake(clone, next, game, 2, 1);
+                if (choice == Undecided)
+                    break;
+                rules.Apply(clone, choice, model, game);
+            }
+            if (clone.Undecided != null)
+                return (0, 0, clone.Undecided, default);
+            var (v, vwhy) = Evaluate(clone, opponents, seeds);
+            if (v is not { } value)
+                return (0, 0, vwhy, default);
+            total += value;
+            (lo, hi) = (Math.Min(lo, value), Math.Max(hi, value));
+            cards += clone.Items.Count + clone.Skills.Count - s.Items.Count - s.Skills.Count;
+            gold += clone.Gold - s.Gold;
+            income += clone.Income - s.Income;
+        }
+        return (total / rollouts, hi - lo, null, (Math.Sign(cards), Math.Sign(gold), Math.Sign(income), minPrice));
+    }
+
     private (GameAction, string) ChooseEncounter(RunState s, IReadOnlyList<GameAction> legal, Random rng)
     {
         var encounters = legal.Where(a => a.Kind == "Encounter").ToList();
@@ -709,52 +774,71 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         var bestValue = double.NegativeInfinity;
         var notes = new List<string>();
         var scored = new List<(GameAction A, double Mean, double Spread)>();
+        var info = new Dictionary<GameAction, (int Cards, int Gold, int Income, int MinPrice)>();
         foreach (var a in encounters)
         {
-            double total = 0;
-            double lo = double.PositiveInfinity, hi = double.NegativeInfinity;
-            string? why = null;
-            for (var r = 0; r < Rollouts && why == null; r++)
-            {
-                var clone = s.Clone();
-                var game = new Random(rng.Next());
-                var model = new ModelFighter(fighter);
-                rules.Apply(clone, a, model, game);
-                // 이어지는 상점·보상을 같은 방식(가벼운 평가)으로 끝까지 고른다.
-                for (var step = 0; step < 12 && clone.Phase is Phase.Shop or Phase.Pick; step++)
-                {
-                    var next = rules.Legal(clone).Where(x => x.Kind is "Buy" or "Pick" or "Exit" or "Reroll").ToList();
-                    if (next.Count == 0)
-                        break;
-                    var (choice, _) = ChooseTake(clone, next, game, 2, 1);
-                    if (choice == Undecided)
-                        break;
-                    rules.Apply(clone, choice, model, game);
-                }
-                if (clone.Undecided != null)
-                {
-                    why = clone.Undecided;
-                    break;
-                }
-                var (v, vwhy) = Evaluate(clone, 2, 1);
-                if (v is not { } value)
-                    why = vwhy;
-                else
-                {
-                    total += value;
-                    (lo, hi) = (Math.Min(lo, value), Math.Max(hi, value));
-                }
-            }
+            var (mean, spread, why, inf) = ScoreEncounter(s, a, rng, Rollouts, 2, 1);
             if (why != null)
             {
                 notes.Add($"{s.Offers[a.Index].Name} 판단 불가({why})");
                 continue;
             }
-            var mean = total / Rollouts;
             notes.Add($"{s.Offers[a.Index].Name} {mean:F3}");
-            scored.Add((a, mean, hi - lo));
+            scored.Add((a, mean, spread));
+            info[a] = inf;
             if (mean > bestValue)
                 (best, bestValue) = (a, mean);
+        }
+        // c2: 1위와 Flip 안의 후보만 넓게 다시 잰다. 다시 잰 값으로 1위를 정한다.
+        if (EncRefine && best != null && scored.Count(x => bestValue - x.Mean < Flip) > 1)
+        {
+            var close = scored.Where(x => bestValue - x.Mean < Flip).ToList();
+            var again = new List<string>();
+            GameAction? best2 = null;
+            var bestValue2 = double.NegativeInfinity;
+            var scored2 = new List<(GameAction A, double Mean, double Spread)>();
+            foreach (var x in close)
+            {
+                var (mean, spread, why, inf) = ScoreEncounter(s, x.A, rng, EncRollouts, EncOpponents, EncSeeds);
+                if (why != null)
+                {
+                    again.Add($"{s.Offers[x.A.Index].Name} 판단 불가({why})");
+                    continue;
+                }
+                again.Add($"{s.Offers[x.A.Index].Name} {mean:F3}");
+                scored2.Add((x.A, mean, spread));
+                info[x.A] = inf;
+                if (mean > bestValue2)
+                    (best2, bestValue2) = (x.A, mean);
+            }
+            if (best2 != null)
+            {
+                notes.Add($"[다시 잼 상대 {EncOpponents}·시드 {EncSeeds}·미리보기 {EncRollouts}] {string.Join(", ", again)}");
+                (best, bestValue, scored) = (best2, bestValue2, scored2);
+            }
+        }
+        // c3: 1위와 Flip 안이면 사용자 원칙의 순서로 고른다.
+        if (EncOrder && best != null)
+        {
+            var close = scored.Where(x => bestValue - x.Mean < Flip).ToList();
+            if (close.Count > 1)
+            {
+                var room = Rules.FreeSpan(s, "Hand", 1, null) >= 0 || Rules.FreeSpan(s, "Stash", 1, null) >= 0;
+                int Rank(GameAction a)
+                {
+                    var i = info[a];
+                    if (rules.IsShop(s.Offers[a.Index].Template))
+                        return room && i.MinPrice >= 0 && s.Gold >= i.MinPrice ? 1 : 4;
+                    if (i.Cards > 0 && i.Gold >= 0)
+                        return 2;
+                    if (i.Gold > 0 || i.Income > 0)
+                        return 3;
+                    return 4;
+                }
+                var pick = close.OrderBy(x => Rank(x.A)).ThenByDescending(x => x.Mean).First();
+                if (pick.A != best)
+                    return (pick.A, $"[비슷할 때 순서] {s.Offers[pick.A.Index].Name}(순서 {Rank(pick.A)}): 1위와 차이 {bestValue - pick.Mean:F4} < {Flip} / 앞보기 {string.Join(", ", notes)}");
+            }
         }
         if (best == null)
             return (Undecided, $"모든 만남이 판단 불가: {string.Join(", ", notes)}");
