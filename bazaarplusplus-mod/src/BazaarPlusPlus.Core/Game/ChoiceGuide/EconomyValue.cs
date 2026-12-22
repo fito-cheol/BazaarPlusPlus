@@ -27,12 +27,61 @@ public sealed record EconomyGain(EconomyEarn Earn, int Amount)
     public bool SellItems { get; init; }
 }
 
+public enum EconomyEffectKind
+{
+    /// <summary>The card's own sell price +Amount at day start.</summary>
+    SellPriceAtDay,
+
+    /// <summary>The card's own sell price +Amount at hour start.</summary>
+    SellPriceAtHour,
+
+    /// <summary>Count copies of Item (each worth Amount) at day start.</summary>
+    ItemsAtDay,
+
+    /// <summary>The card's own sell price +Amount whenever an Item is sold.</summary>
+    SellBonusWhenSold,
+
+    /// <summary>Items given on sale, level-up or similar: left out, so the gain is a lower bound.</summary>
+    Ignored,
+
+    /// <summary>Gold or income, random values, other items at day/hour start: no number.</summary>
+    Unknown,
+}
+
+/// <summary>One money-related ability of a card at a tier, as read from the card definition.</summary>
+public sealed record EconomyEffect(EconomyEffectKind Kind, int Amount = 0, int Count = 0, Guid Item = default);
+
 /// <summary>
 /// Break-even of an economy card from card data only: (buy - sell) / gain. Cards whose gain is not
 /// one fixed source get no number. Hour-based gains are given as a count of hour starts.
 /// </summary>
 public static class EconomyValue
 {
+    /// <summary>The single fixed daily gain of a card's effects, or null when there is none.</summary>
+    public static EconomyGain? GainOf(IEnumerable<EconomyEffect> effects)
+    {
+        var list = effects.Where(e => e.Kind != EconomyEffectKind.Ignored).ToArray();
+        if (list.Any(e => e.Kind == EconomyEffectKind.Unknown || (e.Kind != EconomyEffectKind.ItemsAtDay && e.Amount <= 0)))
+            return null;
+        var main = list.Where(e => e.Kind != EconomyEffectKind.SellBonusWhenSold).ToArray();
+        var bonus = list.Where(e => e.Kind == EconomyEffectKind.SellBonusWhenSold).ToArray();
+        if (main.Length != 1 || bonus.Length > 1)
+            return null;
+        var gain = main[0] switch
+        {
+            { Kind: EconomyEffectKind.SellPriceAtDay } e => new EconomyGain(EconomyEarn.SellPerDay, e.Amount),
+            { Kind: EconomyEffectKind.SellPriceAtHour } e => new EconomyGain(EconomyEarn.SellPerHour, e.Amount),
+            { Kind: EconomyEffectKind.ItemsAtDay, Count: > 0, Amount: > 0 } e => new EconomyGain(EconomyEarn.WalletPerDay, e.Count * e.Amount) { Items = e.Count },
+            _ => null,
+        };
+        if (gain == null || bonus.Length == 0)
+            return gain;
+        // The sale bonus counts only for the items this card gives each day, sold the same day.
+        return main[0].Kind == EconomyEffectKind.ItemsAtDay && bonus[0].Item == main[0].Item
+            ? gain with { Amount = gain.Amount + main[0].Count * bonus[0].Amount, SellItems = true }
+            : null;
+    }
+
     public static double? Breakeven(int buy, int sell, EconomyGain? gain) =>
         gain is { Amount: > 0 } g ? (double)(buy - sell) / g.Amount : null;
 

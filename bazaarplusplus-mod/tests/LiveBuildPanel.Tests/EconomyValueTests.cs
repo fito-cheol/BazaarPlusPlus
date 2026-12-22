@@ -5,35 +5,52 @@ namespace LiveBuildPanel.Tests;
 
 public sealed class EconomyValueTests
 {
-    // Money Tree rows use the management correction (Spare Change sold the same day adds +2/4/6/8
-    // to the tree's sell price per change): 3/6/9/12 a day, break-even 1/1/1.33/2.
-    // Answer key: the 15 rows of tools/strategy-knowledge/economy-cards.jsonl (8a0827dc) that have
-    // breakeven_days. Gains were read from card data by the same rule as ShopCardTraits (0 mismatches).
+    // Answer key: the 15 break-even rows of tools/strategy-knowledge/economy-cards.jsonl (f8f4d3df,
+    // Money Tree corrected to 1/1/1.33/2) plus Masterpiece 3 rows (hour starts). Effects are each
+    // card's real abilities from GameData.db, extracted by the same rule as ShopCardTraits.Gain,
+    // including the abilities that must not block a number (Chimeric Egg's item on sale, Money
+    // Tree's change on level-up, both Ignored).
     public static readonly object[][] Table =
     {
-        new object[] { "e-0028 Cash Register Bronze", 4, 2, EconomyEarn.WalletPerDay, 3, 0.67 },
-        new object[] { "e-0029 Cash Register Silver", 8, 4, EconomyEarn.WalletPerDay, 6, 0.67 },
-        new object[] { "e-0030 Cash Register Gold", 16, 8, EconomyEarn.WalletPerDay, 9, 0.89 },
-        new object[] { "e-0031 Cash Register Diamond", 32, 16, EconomyEarn.WalletPerDay, 12, 1.33 },
-        new object[] { "e-0032 Caviar Silver", 4, 2, EconomyEarn.SellPerDay, 1, 2.0 },
-        new object[] { "e-0033 Caviar Gold", 8, 4, EconomyEarn.SellPerDay, 2, 2.0 },
-        new object[] { "e-0034 Caviar Diamond", 16, 8, EconomyEarn.SellPerDay, 3, 2.67 },
-        new object[] { "e-0035 Chimeric Egg Bronze", 2, 1, EconomyEarn.SellPerDay, 4, 0.25 },
-        new object[] { "e-0036 Chimeric Egg Silver", 4, 2, EconomyEarn.SellPerDay, 4, 0.5 },
-        new object[] { "e-0037 Chimeric Egg Gold", 8, 4, EconomyEarn.SellPerDay, 4, 1.0 },
-        new object[] { "e-0038 Chimeric Egg Diamond", 16, 8, EconomyEarn.SellPerDay, 4, 2.0 },
-        new object[] { "e-0108 Money Tree Bronze", 6, 3, EconomyEarn.WalletPerDay, 3, 1.0 },
-        new object[] { "e-0109 Money Tree Silver", 12, 6, EconomyEarn.WalletPerDay, 6, 1.0 },
-        new object[] { "e-0110 Money Tree Gold", 24, 12, EconomyEarn.WalletPerDay, 9, 1.33 },
-        new object[] { "e-0111 Money Tree Diamond", 48, 24, EconomyEarn.WalletPerDay, 12, 2.0 },
+        new object[] { "e-0028 Cash Register Bronze", 4, 2, 0.67, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.ItemsAtDay, 1, 3, new Guid("f212afe2-08d1-40e3-978b-762d345bc7e5")) } },
+        new object[] { "e-0029 Cash Register Silver", 8, 4, 0.67, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.ItemsAtDay, 2, 3, new Guid("f212afe2-08d1-40e3-978b-762d345bc7e5")) } },
+        new object[] { "e-0030 Cash Register Gold", 16, 8, 0.89, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.ItemsAtDay, 3, 3, new Guid("f212afe2-08d1-40e3-978b-762d345bc7e5")) } },
+        new object[] { "e-0031 Cash Register Diamond", 32, 16, 1.33, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.ItemsAtDay, 4, 3, new Guid("f212afe2-08d1-40e3-978b-762d345bc7e5")) } },
+        new object[] { "e-0032 Caviar Silver", 4, 2, 2.0, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.SellPriceAtDay, 1) } },
+        new object[] { "e-0033 Caviar Gold", 8, 4, 2.0, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.SellPriceAtDay, 2) } },
+        new object[] { "e-0034 Caviar Diamond", 16, 8, 2.67, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.SellPriceAtDay, 3) } },
+        new object[] { "e-0035 Chimeric Egg Bronze", 2, 1, 0.25, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.SellPriceAtDay, 4), new EconomyEffect(EconomyEffectKind.Ignored) } },
+        new object[] { "e-0036 Chimeric Egg Silver", 4, 2, 0.5, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.SellPriceAtDay, 4), new EconomyEffect(EconomyEffectKind.Ignored) } },
+        new object[] { "e-0037 Chimeric Egg Gold", 8, 4, 1.0, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.SellPriceAtDay, 4), new EconomyEffect(EconomyEffectKind.Ignored) } },
+        new object[] { "e-0038 Chimeric Egg Diamond", 16, 8, 2.0, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.SellPriceAtDay, 4), new EconomyEffect(EconomyEffectKind.Ignored) } },
+        new object[] { "e-0097 Masterpiece Silver", 8, 4, 2.0, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.SellPriceAtHour, 2) } },
+        new object[] { "e-0098 Masterpiece Gold", 16, 8, 2.67, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.SellPriceAtHour, 3) } },
+        new object[] { "e-0099 Masterpiece Diamond", 32, 16, 4.0, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.SellPriceAtHour, 4) } },
+        new object[] { "e-0108 Money Tree Bronze", 6, 3, 1.0, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.Ignored), new EconomyEffect(EconomyEffectKind.ItemsAtDay, 1, 1, new Guid("f212afe2-08d1-40e3-978b-762d345bc7e5")), new EconomyEffect(EconomyEffectKind.SellBonusWhenSold, 2, Item: new Guid("f212afe2-08d1-40e3-978b-762d345bc7e5")) } },
+        new object[] { "e-0109 Money Tree Silver", 12, 6, 1.0, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.Ignored), new EconomyEffect(EconomyEffectKind.ItemsAtDay, 2, 1, new Guid("f212afe2-08d1-40e3-978b-762d345bc7e5")), new EconomyEffect(EconomyEffectKind.SellBonusWhenSold, 4, Item: new Guid("f212afe2-08d1-40e3-978b-762d345bc7e5")) } },
+        new object[] { "e-0110 Money Tree Gold", 24, 12, 1.33, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.Ignored), new EconomyEffect(EconomyEffectKind.ItemsAtDay, 3, 1, new Guid("f212afe2-08d1-40e3-978b-762d345bc7e5")), new EconomyEffect(EconomyEffectKind.SellBonusWhenSold, 6, Item: new Guid("f212afe2-08d1-40e3-978b-762d345bc7e5")) } },
+        new object[] { "e-0111 Money Tree Diamond", 48, 24, 2.0, new EconomyEffect[] { new EconomyEffect(EconomyEffectKind.Ignored), new EconomyEffect(EconomyEffectKind.ItemsAtDay, 4, 1, new Guid("f212afe2-08d1-40e3-978b-762d345bc7e5")), new EconomyEffect(EconomyEffectKind.SellBonusWhenSold, 8, Item: new Guid("f212afe2-08d1-40e3-978b-762d345bc7e5")) } },
     };
 
     [Theory]
     [MemberData(nameof(Table))]
-    public void BreakevenMatchesTheTable(string row, int buy, int sell, EconomyEarn earn, int gain, double days)
+    public void GainFromRealEffectsMatchesTheTable(string row, int buy, int sell, double expected, EconomyEffect[] effects)
     {
-        Assert.False(string.IsNullOrEmpty(row));
-        Assert.Equal(days, EconomyValue.Breakeven(buy, sell, new EconomyGain(earn, gain))!.Value, 2);
+        var gain = EconomyValue.GainOf(effects);
+        Assert.True(gain != null, row);
+        Assert.Equal(expected, EconomyValue.Breakeven(buy, sell, gain)!.Value, 2);
+        Assert.Equal(row.Contains("Money Tree"), gain!.SellItems);
+        Assert.Equal(row.Contains("Masterpiece"), gain.Earn == EconomyEarn.SellPerHour);
+    }
+
+    [Fact]
+    public void MoneyAndOtherDailyItemsGiveNoNumber()
+    {
+        Assert.Null(EconomyValue.GainOf(new[] { new EconomyEffect(EconomyEffectKind.SellPriceAtDay, 2), new EconomyEffect(EconomyEffectKind.Unknown) }));
+        Assert.Null(EconomyValue.GainOf(new[] { new EconomyEffect(EconomyEffectKind.Ignored) }));
+        // A sale bonus for some other item than the card's daily item does not count.
+        var bonus = new EconomyEffect(EconomyEffectKind.SellBonusWhenSold, 2, Item: Guid.NewGuid());
+        Assert.Null(EconomyValue.GainOf(new[] { new EconomyEffect(EconomyEffectKind.ItemsAtDay, 1, 1, Guid.NewGuid()), bonus }));
     }
 
     [Fact]
