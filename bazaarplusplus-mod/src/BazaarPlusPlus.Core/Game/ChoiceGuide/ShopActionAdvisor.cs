@@ -218,4 +218,46 @@ public static class ShopActionAdvisor
                 _ => null,
             }
             : null;
+
+    /// <summary>Minimum share of the closest builds for the tier-timing line (set from replay).</summary>
+    public const int TierOutlookMinimumPercent = 50;
+
+    private static readonly string[] TierNames = { "Bronze", "Silver", "Gold", "Diamond" };
+
+    // Share of shop item and skill slots at the card's starting tier or above, from the game's
+    // per-day tier table (index 0 Bronze .. 3 Diamond). Not the chance that this card appears.
+    public static double? TierShare(int startTier, IReadOnlyList<double>? weights) =>
+        weights is { Count: 4 } && startTier is >= 0 and <= 3 ? weights.Skip(startTier).Sum() : null;
+
+    /// <summary>
+    /// "Often used X starts at Gold · today (day 6) Gold+ 5% · day 7 20% · day 8 40% · regular shop".
+    /// Null when the sample is not the closest builds, the card is below the minimum share,
+    /// today's table is missing, or the tier is already certain.
+    /// </summary>
+    public static string? TierOutlook(
+        TenWinFitResult fits,
+        TenWinFit? mostUsedMissing,
+        string cardName,
+        int startTier,
+        int today,
+        Func<int, IReadOnlyList<double>?> weightsOfDay,
+        int days = 3
+    )
+    {
+        if (fits.Basis != TenWinFitBasis.Nearest || mostUsedMissing is not { } card || card.Percent < TierOutlookMinimumPercent)
+            return null;
+        if (TierShare(startTier, weightsOfDay(today)) is not { } now || now >= 1)
+            return null;
+        var tier = T(TierNames[startTier], new[] { "브론즈", "실버", "골드", "다이아" }[startTier]);
+        var parts = new List<string>
+        {
+            F(T("often used {0} starts at {1}", "자주 쓰는 카드 {0}는 {1}부터"), cardName, tier),
+            F(T("today (day {0}) {1}+ {2}%", "오늘({0}일) {1} 이상 {2}%"), N(today), tier, N((int)Math.Round(now * 100))),
+        };
+        for (var day = today + 1; day < today + days; day++)
+            if (TierShare(startTier, weightsOfDay(day)) is { } later)
+                parts.Add(F(T("day {0} {1}%", "{0}일 {1}%"), N(day), N((int)Math.Round(later * 100))));
+        parts.Add(T("regular shop tier table", "일반 상점 기준"));
+        return string.Join(" · ", parts);
+    }
 }

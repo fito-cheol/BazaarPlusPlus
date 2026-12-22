@@ -159,4 +159,39 @@ public sealed class ShopActionAdvisorTests
         Assert.Equal(ShopActionKind.Unknown, Run(null, 2, new ShopOffer(Good, 6)).Kind);
         Assert.Equal(ShopActionKind.Unknown, Run(10, null, new ShopOffer(Good, 6)).Kind);
     }
+
+    private static readonly Dictionary<int, IReadOnlyList<double>> Tiers = new()
+    {
+        [6] = new[] { 0, 0.95, 0.05, 0 },
+        [7] = new[] { 0, 0.8, 0.2, 0 },
+        [8] = new[] { 0, 0.6, 0.4, 0 },
+    };
+
+    private static IReadOnlyList<double>? TierOf(int day) => Tiers.TryGetValue(day, out var w) ? w : null;
+
+    [Fact]
+    public void TierShareAddsTheStartingTierAndAbove()
+    {
+        Assert.Equal(0.1, ShopActionAdvisor.TierShare(2, new[] { 0, 0.9, 0.05, 0.05 })!.Value, 6);
+        Assert.Equal(1.0, ShopActionAdvisor.TierShare(0, new[] { 0.5, 0.5, 0, 0 })!.Value, 6);
+    }
+
+    [Fact]
+    public void TierOutlookShowsTodayAndNextDaysForNearestSample()
+    {
+        var fits = TenWinFitAdvisor.Rank(Builds, Owned, new[] { Good });
+        var text = ShopActionAdvisor.TierOutlook(fits, fits.Fits[0], "Good", 2, 6, TierOf);
+        Assert.Equal("often used Good starts at Gold · today (day 6) Gold+ 5% · day 7 20% · day 8 40% · regular shop tier table", text);
+    }
+
+    [Fact]
+    public void TierOutlookHiddenWithoutDataOrSimilarBuilds()
+    {
+        var fits = TenWinFitAdvisor.Rank(Builds, Owned, new[] { Good });
+        Assert.Null(ShopActionAdvisor.TierOutlook(fits, fits.Fits[0], "Good", 2, 3, TierOf));
+        Assert.Null(ShopActionAdvisor.TierOutlook(fits, fits.Fits[0], "Good", 1, 6, _ => new[] { 0, 1.0, 0, 0 }));
+        var hero = TenWinFitAdvisor.Rank(Builds, new[] { A }, new[] { Good });
+        Assert.Equal(TenWinFitBasis.Hero, hero.Basis);
+        Assert.Null(ShopActionAdvisor.TierOutlook(hero, hero.Fits[0], "Good", 2, 6, TierOf));
+    }
 }

@@ -5,7 +5,9 @@ using BazaarGameShared.Domain.Core.Types;
 using BazaarPlusPlus.Core.Cards.LiveCards;
 using BazaarPlusPlus.Game.ChoiceGuide;
 using BazaarPlusPlus.Game.LiveBuildPanel.Recommendations;
+using BazaarPlusPlus.GameInterop.DayTiers;
 using BazaarPlusPlus.GameInterop.LiveCards;
+using BazaarPlusPlus.GameInterop.StaticCards;
 using BazaarPlusPlus.Infrastructure;
 using BazaarPlusPlus.Infrastructure.Logging;
 using BazaarPlusPlus.Infrastructure.UiTokens;
@@ -152,14 +154,18 @@ internal sealed class ShopFitBadges : MonoBehaviour
             (_targetSlot, _slotLogged) = ((placement.Slot, placement.Size), false);
         else if (chosen != null)
             Diagnose("no_placement", walk.Hero?.ToString(), key);
-        _action = string.Join(
-            "\n",
-            ShopActionAdvisor.Describe(
+        // Line 1: the action. Line 2 (optional): tier timing of the most used missing card.
+        // Line 3: stock, gold and the badge legend.
+        var lines = ShopActionAdvisor
+            .Describe(
                 action,
                 LiveBuildPanel.ItemName,
                 placement != null ? TenWinPlacementAdvisor.SlotLabel(placement.Slot, placement.Size) : null
             )
-        );
+            .ToList();
+        if (TierOutlook(library, owned, result) is { } outlook)
+            lines.Insert(1, outlook);
+        _action = string.Join("\n", lines);
         foreach (var card in walk.Shop)
         {
             if (card.InstanceId == null || !percent.TryGetValue(card.TemplateId, out var value))
@@ -213,6 +219,33 @@ internal sealed class ShopFitBadges : MonoBehaviour
             }
         }
         return new TomorrowItems(count, countUnknown, hourly, slots, sizeUnknown);
+    }
+
+    // Tier timing for the card the closest builds use most and the player lacks. Shares come from
+    // the running game's per-day tier table; nothing is shown when it cannot be read.
+    private static string? TierOutlook(IReadOnlyList<TenWinBuild> library, IReadOnlyCollection<Guid> owned, TenWinFitResult result)
+    {
+        if (result.Basis != TenWinFitBasis.Nearest)
+            return null;
+        var missing = library.SelectMany(build => build.TemplateIdSet).Where(id => !owned.Contains(id)).Distinct().ToArray();
+        var fits = TenWinFitAdvisor.Rank(library.Select(build => build.TemplateIdSet).ToArray(), owned, missing);
+        var top = fits.Fits.FirstOrDefault();
+        if (top == null || top.MatchCount == 0)
+            return null;
+        var manager = BppStaticDataAccess.TryGetReadyManagerObject();
+        var start = Array.IndexOf(
+            new[] { "Bronze", "Silver", "Gold", "Diamond" },
+            BppStaticDataAccess.GetCardTemplate(manager, top.TemplateId)?.StartingTier.ToString()
+        );
+        var source = new GameDataDayTierSource();
+        var context = source.Capture();
+        if (start < 0 || context.Status != GameDataDayTierStatus.Available || context.Manager == null || context.Day is not { } today)
+            return null;
+        IReadOnlyList<double>? Weights(int day) =>
+            source.ReadWeights(context.Manager, context.GameModeId, day, out var w) == GameDataDayTierStatus.Available
+                ? new double[] { w.Bronze, w.Silver, w.Gold, w.Diamond }
+                : null;
+        return ShopActionAdvisor.TierOutlook(fits, top, LiveBuildPanel.ItemName(top.TemplateId), start, today, Weights);
     }
 
     private static int SizeOf(BazaarPlusPlus.Core.Cards.CardSize? size) =>
