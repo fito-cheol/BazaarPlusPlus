@@ -67,6 +67,11 @@ public sealed class LiveBuildPanelSnapshot
     /// <summary>Shop items ranked by how often ten-win builds like the current board hold them.</summary>
     public string ShopFitText { get; set; } = string.Empty;
 
+    /// <summary>Ten-win layout for the top shop card; shown in the final-build row when set.</summary>
+    public BppItemBoard? PlacementBoard { get; set; }
+
+    public string PlacementTitle { get; set; } = string.Empty;
+
     public bool HasActiveRun => Hero != null;
 
     /// <summary>True while the panel shows the static archetype guide instead of live rows.</summary>
@@ -93,7 +98,18 @@ public sealed class LiveBuildPanelSnapshot
 
     private LiveItemBoardRowVm[] LiveRows =>
         [
-            new LiveItemBoardRowVm(FinalBuild, LiveBuildPanelText.FinalBuildRow(), string.Empty),
+            PlacementBoard is { } placement
+                ? new LiveItemBoardRowVm(
+                    new BppItemBoard(
+                        FinalBuild.Id,
+                        placement.Type,
+                        placement.Cards,
+                        "placement:" + placement.Signature
+                    ),
+                    PlacementTitle,
+                    string.Empty
+                )
+                : new LiveItemBoardRowVm(FinalBuild, LiveBuildPanelText.FinalBuildRow(), string.Empty),
             new LiveItemBoardRowVm(
                 Shop,
                 LiveBuildPanelText.ShopRow(),

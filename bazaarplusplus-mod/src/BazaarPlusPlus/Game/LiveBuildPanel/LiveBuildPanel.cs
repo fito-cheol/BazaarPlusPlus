@@ -510,6 +510,20 @@ internal sealed class LiveBuildPanel : MonoBehaviour
                 snapshot.Shop.Cards.Select(card => card.TemplateId)
             );
             snapshot.ShopFitText = TenWinFitAdvisor.Describe(result, ItemName);
+            if (result.Fits.Count > 0 && result.Fits[0].MatchCount > 0)
+            {
+                var placement = TenWinPlacementAdvisor.Recommend(
+                    library,
+                    snapshot.Board.Cards.Concat(snapshot.Stash.Cards).Select(card => card.TemplateId),
+                    result.Fits[0].TemplateId,
+                    BoardSlots(snapshot.Board)
+                );
+                if (placement != null && _recommendations != null)
+                {
+                    snapshot.PlacementBoard = _recommendations.ProjectLibraryBoard(placement.Build);
+                    snapshot.PlacementTitle = TenWinPlacementAdvisor.Describe(placement, ItemName);
+                }
+            }
         }
         catch (Exception error)
         {
@@ -522,6 +536,16 @@ internal sealed class LiveBuildPanel : MonoBehaviour
             );
         }
         return snapshot;
+    }
+
+    // Template → current 0-based board slot, from the live board's socket positions.
+    private static Dictionary<Guid, int> BoardSlots(Core.Cards.ItemBoards.BppItemBoard board)
+    {
+        var slots = new Dictionary<Guid, int>();
+        foreach (var card in board.Cards)
+            if (card.SourceSocketId is { } slot && !slots.ContainsKey(card.TemplateId))
+                slots[card.TemplateId] = slot;
+        return slots;
     }
 
     private static string ItemName(Guid templateId)

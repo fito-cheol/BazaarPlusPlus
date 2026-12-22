@@ -1,6 +1,7 @@
 #nullable enable
 
 using BazaarGameShared.Domain.Core;
+using BazaarGameShared.Domain.Core.Types;
 using BazaarPlusPlus.Game.ChoiceGuide;
 using BazaarPlusPlus.Game.LiveBuildPanel.Recommendations;
 using BazaarPlusPlus.GameInterop.LiveCards;
@@ -19,6 +20,8 @@ internal sealed class ShopFitBadges : MonoBehaviour
     private const float ReadInterval = 0.25f;
 
     private readonly List<Badge> _badges = new();
+    private (int Slot, int Size)? _targetSlot;
+    private bool _slotLogged;
     private BuildRecommendationRepository? _recommendations;
     private string? _key;
     private float _nextRead;
@@ -75,6 +78,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
 
         var library = _recommendations?.HeroLibrary(walk.Hero?.ToString());
         _badges.Clear();
+        _targetSlot = null;
         if (library == null || library.Count == 0)
         {
             Diagnose(library == null ? "corpus_loading" : "hero_library_empty", walk.Hero?.ToString());
@@ -94,6 +98,19 @@ internal sealed class ShopFitBadges : MonoBehaviour
         }
         var percent = result.Fits.ToDictionary(fit => fit.TemplateId, fit => fit.Percent);
         var top = result.Fits[0];
+        var placement =
+            top.MatchCount > 0
+                ? TenWinPlacementAdvisor.Recommend(
+                    library,
+                    owned,
+                    top.TemplateId,
+                    BoardSlots(walk.Board)
+                )
+                : null;
+        if (placement != null)
+            (_targetSlot, _slotLogged) = ((placement.Slot, placement.Size), false);
+        else
+            Diagnose("no_placement", walk.Hero?.ToString(), key);
         foreach (var card in walk.Shop)
         {
             if (card.InstanceId == null || !percent.TryGetValue(card.TemplateId, out var value))
@@ -105,11 +122,14 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 Diagnose("controller_missing", walk.Hero?.ToString(), key);
                 continue;
             }
+            var isTop = card.TemplateId == top.TemplateId && top.MatchCount > 0;
             _badges.Add(
                 new Badge(
                     controller,
-                    $"{value}%",
-                    card.TemplateId == top.TemplateId && top.MatchCount > 0
+                    isTop && placement != null
+                        ? TenWinPlacementAdvisor.BadgeText(value, placement)
+                        : $"{value}%",
+                    isTop
                 )
             );
         }
@@ -149,6 +169,72 @@ internal sealed class ShopFitBadges : MonoBehaviour
             GUI.Label(plate, badge.Text, _style);
         }
         Diagnose(shown > 0 ? "shown" : "offscreen");
+
+        if (_targetSlot is { } target)
+        {
+            if (TrySlotRect(camera, target.Slot, target.Size, out var slot))
+                Frame(slot, Mathf.Max(3f, Screen.height / 300f));
+            else if (!_slotLogged)
+            {
+                // Logged once per placement: the per-frame badge state would otherwise alternate.
+                _slotLogged = true;
+                BppLog.InfoEvent(
+                    new BppLogEvent(
+                        BppLogFeatureScope.LiveBuildPanel,
+                        "live_build_panel.shop_fit_badges.slot_unavailable"
+                    ),
+                    ("slot", target.Slot + 1),
+                    ("size", target.Size)
+                );
+            }
+        }
+    }
+
+    private static Dictionary<Guid, int> BoardSlots(
+        IReadOnlyList<Core.Cards.LiveCards.LiveCardRead> board
+    )
+    {
+        var slots = new Dictionary<Guid, int>();
+        foreach (var card in board)
+            if (card.Socket is { } socket && !slots.ContainsKey(card.TemplateId))
+                slots[card.TemplateId] = socket;
+        return slots;
+    }
+
+    // Screen rect over the player's board sockets slot..slot+size-1, from each socket's hit box.
+    private static bool TrySlotRect(Camera camera, int slot, int size, out Rect rect)
+    {
+        rect = default;
+        var board = Singleton<BoardManager>.Instance;
+        if (board == null)
+            return false;
+        Rect? union = null;
+        for (var i = slot; i < slot + size; i++)
+        {
+            var socket = board.GetItemSocketController((EContainerSocketId)i, ECombatantId.Player);
+            if (socket == null || !socket.gameObject.activeInHierarchy)
+                return false;
+            var collider =
+                socket.GetComponent<Collider>() ?? socket.GetComponentInChildren<Collider>(true);
+            if (collider == null || !ScreenRect(camera, collider.bounds, out var part))
+                return false;
+            union = union is { } u
+                ? Rect.MinMaxRect(
+                    Mathf.Min(u.xMin, part.xMin),
+                    Mathf.Min(u.yMin, part.yMin),
+                    Mathf.Max(u.xMax, part.xMax),
+                    Mathf.Max(u.yMax, part.yMax)
+                )
+                : part;
+        }
+        if (union is not { } found)
+            return false;
+        rect = found;
+        // A slot is at most two card widths; a bigger rect is a wrong bounds (the whole board).
+        return rect.width > 1f
+            && rect.height > 1f
+            && rect.width < Screen.width * 0.15f * size
+            && rect.height < Screen.height * 0.4f;
     }
 
     private static Component? FindController(string instanceId)
@@ -199,6 +285,33 @@ internal sealed class ShopFitBadges : MonoBehaviour
         GUI.color = color;
         GUI.DrawTexture(rect, Texture2D.whiteTexture);
         GUI.color = previous;
+    }
+
+    private static bool ScreenRect(Camera camera, Bounds box, out Rect rect)
+    {
+        rect = default;
+        var min = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
+        var max = new Vector2(float.NegativeInfinity, float.NegativeInfinity);
+        for (var i = 0; i < 8; i++)
+        {
+            var corner =
+                box.center
+                + Vector3.Scale(
+                    box.extents,
+                    new Vector3(
+                        (i & 1) == 0 ? -1f : 1f,
+                        (i & 2) == 0 ? -1f : 1f,
+                        (i & 4) == 0 ? -1f : 1f
+                    )
+                );
+            var point = camera.WorldToScreenPoint(corner);
+            if (point.z <= 0f)
+                return false;
+            min = Vector2.Min(min, point);
+            max = Vector2.Max(max, point);
+        }
+        rect = Rect.MinMaxRect(min.x, Screen.height - max.y, max.x, Screen.height - min.y);
+        return true;
     }
 
     private sealed class Badge(Component controller, string text, bool top)
