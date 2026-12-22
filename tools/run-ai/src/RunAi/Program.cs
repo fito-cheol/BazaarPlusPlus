@@ -103,6 +103,25 @@ switch (args.FirstOrDefault())
         var dummy = Path.GetFullPath(Path.Combine(local, "..", "..", "combat-sim", "dummy-targets.json"));
         return Review.Run(rules, fighter, agent, Path.Combine(local, "decisions"), Path.Combine(local, "review", DateTime.Now.ToString("yyyyMMdd-HHmm")), dummy);
     }
+    case "pools":
+    {
+        // 연습용 실제 전투 상대와 앞보기 상대가 날마다 몇 명인지(어느 판의 몇 일 보드인지).
+        var (_, _, all) = Load(test: false);
+        foreach (var (name, pool) in new[]
+                 {
+                     ("연습 전투", all.Where(o => !OpponentPool.TestRuns.Contains(o.SourceRun) && !OpponentPool.LookaheadRuns.Contains(o.SourceRun))),
+                     ("앞보기", all.Where(o => OpponentPool.LookaheadRuns.Contains(o.SourceRun))),
+                 })
+        {
+            Console.WriteLine($"## {name} 상대 {pool.All.Count}명");
+            Console.WriteLine("| 날짜 | 상대 수 | 출처(판 앞 8자리·영웅) |");
+            Console.WriteLine("|---|---|---|");
+            foreach (var g in pool.All.GroupBy(o => o.Day).OrderBy(g => g.Key))
+                Console.WriteLine($"| {g.Key} | {g.Count()} | {string.Join(", ", g.Select(o => $"{o.SourceRun[..Math.Min(8, o.SourceRun.Length)]} {o.Hero}"))} |");
+            Console.WriteLine();
+        }
+        return 0;
+    }
     case "shopdist":
     {
         var (rules, _, _) = Load(test: false);

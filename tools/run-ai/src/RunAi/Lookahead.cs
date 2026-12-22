@@ -52,23 +52,31 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     /// 팔고 사기 후보: 돈은 되지만 칸이 없어 못 사는 아이템마다, 가치가 낮은 순(등급×크기)으로 6장까지 하나씩 팔아 보고
     /// 그 뒤 살 수 있으면 사서 판 가치를 잰다. 가장 좋은 조합의 「판매」를 돌려준다(다음 결정에서 산다).
     /// </summary>
-    private (GameAction Sell, double Value, string Text)? RoomCandidate(RunState s, IReadOnlyList<GameAction> legal, Random rng, int opponents, int seeds)
+    private (GameAction Sell, double Value, string Text, List<string> Others, string Template)? RoomCandidate(RunState s, IReadOnlyList<GameAction> legal, Random rng, int opponents, int seeds)
     {
-        if (!MakeRoom || (Spend & 2) != 0 || s.Phase == Phase.Choice)
+        // 사용자 규칙 k-0064의 「팔아서 사지 않기」는 골드가 모자라 파는 경우다. 칸을 비우려는 판매는 막지 않는다(Spend&2여도 허용).
+        if (!MakeRoom || s.Phase == Phase.Choice)
             return null;
-        (GameAction, double, string)? best = null;
+        (GameAction, double, string, List<string>, string)? best = null;
         for (var i = 0; i < s.Offers.Count; i++)
         {
             var o = s.Offers[i];
             var price = s.Free || s.Phase == Phase.Pick ? 0 : o.Price;
             if (o.Kind != "Item" || rules.CanTake(s, o) || s.Gold < price)
                 continue;
-            var cheap = legal.Where(a => a.Kind == "Sell").OrderBy(a => (s.Items[a.Index].Tier + 1) * s.Items[a.Index].Size).Take(6).ToList();
-            // 한 장, 그다음 두 장(큰 아이템은 한 장으로 자리가 안 날 수 있음).
-            var combos = cheap.Select(x => new[] { x })
-                .Concat(cheap.SelectMany((x, i) => cheap.Skip(i + 1).Select(y => new[] { x, y })));
+            // 한 장 또는 두 장을 팔아 이 아이템이 들어갈 자리가 생기는 조합만 고른다(자리 확인은 싸다).
+            // 그중 잃는 가치(등급×크기 합)가 작은 순으로 8개만 판 가치를 잰다(계산량 제한).
+            var sells = Enumerable.Range(0, s.Items.Count).Select(k => new GameAction("Sell", k)).ToList();
+            var combos = sells.Select(x => new[] { x })
+                .Concat(sells.SelectMany((x, j) => sells.Skip(j + 1).Select(y => new[] { x, y })))
+                .Select(combo => (combo, loss: combo.Sum(x => (s.Items[x.Index].Tier + 1) * s.Items[x.Index].Size)))
+                .OrderBy(x => x.loss).ThenBy(x => x.combo.Length)
+                .Select(x => x.combo);
+            var tried = 0;
             foreach (var combo in combos)
             {
+                if (tried >= 8)
+                    break;
                 var c = s.Clone();
                 var ids = combo.Select(x => s.Items[x.Index].Id).ToList();
                 var sold = string.Join("·", combo.Select(x => s.Items[x.Index].Name));
@@ -78,18 +86,37 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
                 var idx = c.Offers.FindIndex(x => x == o);
                 if (idx < 0 || !rules.CanTake(c, c.Offers[idx]))
                     continue;
+                tried++;
                 rules.Apply(c, new GameAction(c.Phase == Phase.Shop ? "Buy" : "Pick", idx), NoFight.Instance, new Random(rng.Next()));
-                if (Evaluate(c, opponents, seeds).Value is not { } v)
+                var ev = Evaluate(c, opponents, seeds);
+                if (Environment.GetEnvironmentVariable("RUNAI_ROOM_DEBUG") == "1")
+                    Console.Error.WriteLine($"  [칸 시도] D{s.Day}H{s.Hour} {s.Phase} 금{s.Gold} {sold} → {o.Name}: {ev.Value?.ToString("F3") ?? ev.Reason}");
+                if (ev.Value is not { } v)
                     continue;
                 v += FitWeight * stats.Fit(s.Hero, s.Items.Select(x => x.Template).ToList(), o.Template);
                 if (best == null || v > best.Value.Item2)
-                    best = (sell, v, $"{sold}을 팔아 칸을 만들고 {o.Name}을 살 예정");
+                    best = (sell, v, $"{sold}을 팔아 칸을 만들고 {o.Name}을 살 예정", ids.Skip(1).ToList(), o.Template);
             }
         }
         return best;
     }
 
-    private static bool IsEconomy(Card c) => c.HiddenTags.Any(t => t is "Value" or "EconomyReference");
+    /// <summary>
+    /// 경제 카드: 경제 표(data/economy-cards.tsv, 「계산 불가」가 아닌 카드 25장)에 있는 카드만.
+    /// 예전에는 숨은 태그 Value·EconomyReference로 80장을 잡아 돈을 벌지 않는 카드(닫힘 표지판·부메랑·단안경 등)까지 들어갔다.
+    /// </summary>
+    private static bool IsEconomy(Card c) => EconomyCards.Value.Contains(c.Template);
+
+    private static readonly Lazy<HashSet<string>> EconomyCards = new(() =>
+    {
+        var dir = AppContext.BaseDirectory;
+        while (dir != null && !File.Exists(Path.Combine(dir, "data", "economy-cards.tsv")))
+            dir = Path.GetDirectoryName(dir);
+        if (dir == null)
+            throw new FileNotFoundException("data/economy-cards.tsv를 찾지 못했습니다.");
+        return File.ReadLines(Path.Combine(dir, "data", "economy-cards.tsv"))
+            .Where(l => l.Length > 0 && l[0] != '#').Select(l => l.Split('\t')[0]).ToHashSet();
+    });
 
     /// <summary>개발용 조정 손잡이. 시험용 측정은 기본값(코드에 적힌 값)으로만 한다.</summary>
     private static int Knob(string name, int fallback) =>
@@ -99,6 +126,8 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
 
     private readonly Dictionary<string, (double? Score, string? Reason)> _cache = [];
     private int _rerolls;
+    /// <summary>칸 만들기 계획: 같은 상점에서 남은 판매 카드 id와 그다음 살 아이템.</summary>
+    private (string Key, Queue<string> Sells, string Template)? _room;
     private string _shopKey = "";
     private string _arrangedKey = "";
 
@@ -117,6 +146,22 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         {
             _shopKey = key;
             _rerolls = 0;
+            _room = null;
+        }
+        // 칸 만들기 계획을 이어서 한다: 남은 카드를 팔고, 다 팔았으면 그 아이템을 산다.
+        if (_room is { } roomPlan && roomPlan.Key == key && s.Phase is Phase.Shop or Phase.Pick)
+        {
+            if (roomPlan.Sells.Count > 0)
+            {
+                var id = roomPlan.Sells.Dequeue();
+                var sell = legal.FirstOrDefault(a => a.Kind == "Sell" && s.Items[a.Index].Id == id);
+                if (sell != null)
+                    return (sell, $"[칸 만들기] 계획대로 {s.Items[sell.Index].Name}도 팜");
+            }
+            _room = null;
+            var take = legal.FirstOrDefault(a => a.Kind is "Buy" or "Pick" && s.Offers[a.Index].Template == roomPlan.Template);
+            if (take != null)
+                return (take, $"[칸 만들기] 만든 칸에 {s.Offers[take.Index].Name}을 삼");
         }
         // 배치: 하루 한 번, 그날 전투(PvP) 만남을 고르기 직전에 손·보관함 배치를 찾는다.
         if (Arrange && s.Phase == Phase.Choice && s.Offers.Any(o => o.Template == "pvp") && _arrangedKey != key)
@@ -251,14 +296,20 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             if (value > bestValue)
                 (best, bestValue) = (a, value);
         }
-        if (baseValue is { } bv0 && RoomCandidate(s, legal, rng, opponents, seeds) is { } room
+        var roomPick = baseValue is { } ? RoomCandidate(s, legal, rng, opponents, seeds) : null;
+        if (Environment.GetEnvironmentVariable("RUNAI_ROOM_DEBUG") == "1" && roomPick != null)
+            Console.Error.WriteLine($"  [칸 판정] D{s.Day}H{s.Hour} 지금 {baseValue:F3}, 바로 사기 최선 {bestValue:F3}, 칸 만들기 {roomPick.Value.Value:F3}");
+        if (baseValue is { } bv0 && roomPick is { } room
             && room.Value > Math.Max(bestValue, bv0) + 0.0005)
+        {
+            _room = ($"{s.Day}/{s.Hour}/{s.Encounter}", new Queue<string>(room.Others), room.Template);
             return (room.Sell, $"[칸 만들기] {room.Text}: 판 가치 {bv0:F3}→{room.Value:F3}");
+        }
         var exit = legal.FirstOrDefault(a => a.Kind == "Exit");
         var note = blocked.Count > 0 ? $" / {string.Join(", ", blocked)}" : "";
         // 고를 것이 하나뿐이면 판단할 필요가 없다.
         if (takes.Count == 0 && exit != null)
-            return (exit, "살 수 있는 것이 없음: " + string.Join(", ", s.Offers.Select(o =>
+            return (exit, (roomPick != null ? $"칸을 만들어 사도 판 가치가 오르지 않음({roomPick.Value.Value:F3}): " : "살 수 있는 것이 없음: ") + string.Join(", ", s.Offers.Select(o =>
                 $"{o.Name} {o.Price}금({(s.Gold < (s.Free || s.Phase == Phase.Pick ? 0 : o.Price) ? "돈 부족" : o.Kind == "Item" ? "칸 없음" : "?")})")));
         if (baseValue is not { } bv)
         {
