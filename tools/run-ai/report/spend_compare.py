@@ -74,8 +74,8 @@ def main():
         hs = [s for s in seeds if data[base][s]["Hero"] == h]
         for n in [base, *others]:
             print(f"| {h} | {n} | {summary([data[n][s] for s in hs])} |")
-    print("\n| 영웅 | 비교 − 기준 | 짝 판 | 평균 승수 차이 (95% 구간) | 판단 불가를 비교 쪽에 가장 불리~유리하게 넣은 차이 |")
-    print("|---|---|---|---|---|")
+    print("\n| 영웅 | 비교 − 기준 | 짝 판 | 짝에서 빠진 시드(비교 / 기준 판단 불가) | 평균 승수 차이 (95% 구간) | 판단 불가를 비교 쪽에 가장 불리~유리하게 넣은 차이 | 결론 |")
+    print("|---|---|---|---|---|---|---|")
     for h in heroes:
         hs = [s for s in seeds if data[base][s]["Hero"] == h]
         for n in others:
@@ -92,7 +92,14 @@ def main():
 
             worst = sum(low(data[n][s]) - high(data[base][s]) for s in hs) / len(hs)
             best = sum(high(data[n][s]) - low(data[base][s]) for s in hs) / len(hs)
-            print(f"| {h} | {n} − {base} | {len(both)} | {mean:+.2f} ({lo:+.2f}~{hi:+.2f}) | {worst:+.2f} ~ {best:+.2f} |")
+            miss_n = sum(not decided(data[n][s]) for s in hs)
+            miss_b = sum(not decided(data[base][s]) for s in hs)
+            # 짝 비교의 결론(구간이 0을 넘으면 낫다, 0 아래면 못하다, 걸치면 차이 확인 안 됨)이
+            # 판단 불가 판을 최소(그때까지 승수)~최대(10승)로 넣은 범위에서도 같은 쪽인지 본다. 아니면 「판단 불가」.
+            verdict = "낫다" if lo > 0 else "못하다" if hi < 0 else "차이 확인 안 됨"
+            if verdict == "낫다" and worst <= 0 or verdict == "못하다" and best >= 0:
+                verdict = "판단 불가(판단 불가 판을 넣으면 뒤집힘)"
+            print(f"| {h} | {n} − {base} | {len(both)} | {miss_n} / {miss_b} | {mean:+.2f} ({lo:+.2f}~{hi:+.2f}) | {worst:+.2f} ~ {best:+.2f} | {verdict} |")
 
 
 if __name__ == "__main__":

@@ -76,6 +76,38 @@ public sealed class EngineFighter(GameData data) : IFighter
         return r with { TierSingle = false };
     }
 
+    /// <summary>실제 전투를 막은 카드(그 카드 하나를 빼면 같은 이유로 막히지 않는 카드)와 이유별 횟수.</summary>
+    public static readonly ConcurrentDictionary<string, int> BlockingCards = new();
+
+    /// <summary>
+    /// 막힌 실제 전투에서 카드를 하나씩 빼고 같은 시드로 다시 돌려, 빼면 같은 이유로 막히지 않는 카드를 찾는다(변신 조합 갈림이면 빼면 변신이 없어지는 카드).
+    /// 판이 이미 끝난 뒤에만 돌아 판의 결정에는 영향이 없다. 이름 뒤 (나)/(상대)로 어느 쪽 카드인지 적는다.
+    /// </summary>
+    private List<string> Culprits(RunState s, Opponent o, int seed, string? reason)
+    {
+        var found = new List<string>();
+        var split = reason == "변신 가정에 따라 승패가 갈림";
+        try
+        {
+            var full = Build(s, o);
+            foreach (var card in full.Cards.ToList())
+            {
+                var battle = Build(s, o);
+                battle.Cards.RemoveAll(c => c.Id == card.Id && c.IsPlayer == card.IsPlayer);
+                // 변신 조합 갈림은 거의 모든 카드가 승패에 닿으므로, 빼면 변신이 일어나지 않는 카드(변신을 일으키는 쪽)만 센다.
+                var blocked = split
+                    ? Engine.Simulate(battle, data.Cards, seed, TransformAssumption.All[0]).Transformed
+                    : Sim(battle, seed) is { Outcome: Outcome.Unsupported } r && r.Reason == reason;
+                if (!blocked)
+                    found.Add($"{(string.IsNullOrEmpty(card.Name) ? card.Template : card.Name)}({(card.IsPlayer ? "나" : "상대")})");
+            }
+        }
+        catch
+        {
+        }
+        return found;
+    }
+
     /// <summary>변신 등급을 가정 하나(A)로만 판정한 계산 수(앞보기 평가와 실제 전투를 합침).</summary>
     public static readonly ConcurrentDictionary<string, int> SingleTierFights = new();
 
@@ -110,11 +142,17 @@ public sealed class EngineFighter(GameData data) : IFighter
     public FightOutcome Fight(RunState s, Opponent o, Random rng)
     {
         Interlocked.Increment(ref _fights);
-        var result = Once(s, o, rng.Next());
+        var seed = rng.Next();
+        var result = Once(s, o, seed);
         if (result.Won == null)
         {
             Interlocked.Increment(ref _unsupported);
             FightReasons.AddOrUpdate(result.Reason ?? "?", 1, (_, n) => n + 1);
+            var culprits = Culprits(s, o, seed, result.Reason);
+            foreach (var c in culprits)
+                BlockingCards.AddOrUpdate($"{c} — {result.Reason}", 1, (_, n) => n + 1);
+            if (culprits.Count > 0)
+                return result with { Reason = $"{result.Reason} [막은 카드: {string.Join(", ", culprits)}]" };
         }
         return result;
     }
