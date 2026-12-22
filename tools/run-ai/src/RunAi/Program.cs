@@ -83,6 +83,12 @@ switch (args.FirstOrDefault())
                 Console.WriteLine($"{agentName} {args[2]} 시드 {seed} {hero}: {r.Victories}승 {r.Defeats}패 {r.Day}일 걸음 {r.Steps} 끝남={r.Finished} 불법={r.Illegal} {(r.Undecided == null ? "판정됨" : "판단 불가: " + r.Undecided)} ({sw.Elapsed.TotalSeconds:F0}초)");
             }
         });
+        if (Environment.GetEnvironmentVariable("RUNAI_SHOPLOG") == "1")
+        {
+            var logDir = Path.Combine(local, "shoplog");
+            Directory.CreateDirectory(logDir);
+            File.WriteAllLines(Path.Combine(logDir, Path.GetFileName(path)), LookaheadAgent.ShopRecords);
+        }
         // 앞보기 평가 전투와 실제 전투를 합친 계산 불가 이유.
         PrintUnknown();
         return 0;

@@ -22,6 +22,13 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     /// </summary>
     public int GoldUntil { get; init; } = Knob("RUNAI_GOLD_UNTIL", 0);
 
+    /// <summary>골드 가치 표를 쓸지(RUNAI_GOLD_TABLE=1). 켜면 판 가치의 골드 부분 = V(날, 다음 시간, 골드)(data/gold-value.tsv).</summary>
+    public bool UseGoldTable { get; init; } = Knob("RUNAI_GOLD_TABLE", 0) == 1;
+
+    /// <summary>판 가치에 넣는 골드 가치. 표를 쓰면 이 시간이 지난 뒤 남은 상점에서 그 골드로 얻을 기대 이득, 아니면 골드 × 가중치.</summary>
+    private double GoldValue(RunState s, int gold) =>
+        UseGoldTable ? GoldTable.Value(s.Day, s.Hour + 1, gold) : gold * GoldWeightAt(s.Day);
+
     private double GoldWeightAt(int day) =>
         GoldUntil <= 1 ? GoldWeight : GoldWeight * Math.Clamp((GoldUntil - day) / (double)(GoldUntil - 1), 0, 1);
     public bool SellBlocked { get; init; } = Knob("RUNAI_SELL_BLOCKED", 0) == 1;
@@ -248,7 +255,7 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         if (detail.Score is not { } score)
             return (null, detail.Reason);
         var stashValue = s.Items.Where(i => i.Section == "Stash").Sum(i => (i.Tier + 1) * i.Size) * 0.002;
-        return (score + s.Gold * GoldWeightAt(s.Day) + s.Level * 0.01 + stashValue + s.Pending.Count * 0.02
+        return (score + GoldValue(s, s.Gold) + s.Level * 0.01 + stashValue + s.Pending.Count * 0.02
             + TiedWeight * Tied(s) + GrowthWeight * Growth(s) + RuleBonus(s), null);
     }
 
@@ -282,9 +289,45 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         return (p.Gold + Tied(p) - start - s.Income * Horizon) / (double)Horizon;
     }
 
+    /// <summary>
+    /// 골드 가치 표를 만들 상점 기록(RUNAI_SHOPLOG=1). 돈 내는 상점에서 결정할 때마다 한 줄:
+    /// 날·시간·골드·수입·새로고침 비용, 그리고 아이템·스킬마다 가격과 「골드를 빼고 잰 판 가치 이득」(돈이 모자란 카드도 골드를 채워 잰다).
+    /// 표를 만드는 판은 골드 가치 0(RUNAI_GOLD_PERMILLE=0)으로 돌려 이득에 골드가 섞이지 않게 한다.
+    /// </summary>
+    public static readonly System.Collections.Concurrent.ConcurrentQueue<string> ShopRecords = new();
+
+    private void RecordShop(RunState s, double bv, int opponents, int seeds)
+    {
+        var offers = new List<object>();
+        for (var i = 0; i < s.Offers.Count; i++)
+        {
+            var o = s.Offers[i];
+            if (o.Kind is not ("Item" or "Skill") || o.Price <= 0)
+                continue;
+            var c = s.Clone();
+            c.Gold = Math.Max(c.Gold, o.Price);
+            double? gain = null;
+            if (rules.CanTake(c, c.Offers[i]))
+            {
+                rules.Apply(c, new GameAction("Buy", i), NoFight.Instance, new Random(1));
+                c.Gold = s.Gold;
+                if (Evaluate(c, opponents, seeds).Value is { } v)
+                    gain = v - bv;
+            }
+            offers.Add(new { price = o.Price, gain, room = gain != null });
+        }
+        ShopRecords.Enqueue(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            hero = s.Hero, day = s.Day, hour = s.Hour, gold = s.Gold, income = s.Income,
+            reroll = s.RerollQuery != null ? s.RerollCost : (int?)null, offers,
+        }));
+    }
+
     private (GameAction, string) ChooseTake(RunState s, IReadOnlyList<GameAction> legal, Random rng, int opponents, int seeds)
     {
         var (baseValue, baseWhy) = Evaluate(s, opponents, seeds);
+        if (Environment.GetEnvironmentVariable("RUNAI_SHOPLOG") == "1" && opponents == Opponents && seeds == Seeds && s.Phase == Phase.Shop && !s.Free && baseValue is { } bvLog)
+            RecordShop(s, bvLog, opponents, seeds);
         var owned = s.Items.Select(i => i.Template).ToList();
         GameAction? best = null;
         RunState? bestAfter = null;
@@ -374,12 +417,13 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             return null;
         if (NextShopGain(s, bv, rng, 3) is not { } next)
             return null;
-        var gain = next - s.RerollCost * GoldWeightAt(s.Day);
+        var costValue = GoldValue(s, s.Gold) - GoldValue(s, s.Gold - s.RerollCost);
+        var gain = next - costValue;
         if (gain <= Math.Max(0, currentGain) + 0.0005)
             return null;
         _rerolls++;
         var cap = _rerolls == RerollCap ? " [새로고침 상한 도달]" : "";
-        return (reroll, $"[새로고침] 새 상점 기대 이득 {next:F3} − 비용 {s.RerollCost}금 가치 {s.RerollCost * GoldWeightAt(s.Day):F3} = {gain:F3} > 지금 최선 {Math.Max(0, currentGain):F3} (골드 {s.Gold}, {_rerolls}번째){cap}");
+        return (reroll, $"[새로고침] 새 상점 기대 이득 {next:F3} − 비용 {s.RerollCost}금 가치 {costValue:F3} = {gain:F3} > 지금 최선 {Math.Max(0, currentGain):F3} (골드 {s.Gold}, {_rerolls}번째){cap}");
     }
 
     /// <summary>잡음 확인(RUNAI_NOISE=1): 고른 행동의 이득을 다른 시드 묶음으로 다시 잰다. 처음 잰 이득과 함께 이유 끝에 붙인다.</summary>
