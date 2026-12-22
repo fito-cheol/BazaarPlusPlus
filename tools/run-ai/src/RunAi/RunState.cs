@@ -17,7 +17,18 @@ public sealed class Card
     /// <summary>카드 효과로 오른(내린) 판매가. 표준 판매가표 값에 더한다.</summary>
     public int ValueBonus { get; set; }
 
-    public Card Clone() => (Card)MemberwiseClone();
+    /// <summary>카드 효과로 영구히 바뀐 능력치(등급 기본값에 더함, 2026-12-23). 판매가는 ValueBonus가 맡는다.</summary>
+    public Dictionary<string, int> AttrBonus { get; set; } = [];
+
+    /// <summary>붙은 인챈트 이름(없으면 null).</summary>
+    public string? Enchant { get; set; }
+
+    public Card Clone()
+    {
+        var c = (Card)MemberwiseClone();
+        c.AttrBonus = new(AttrBonus);
+        return c;
+    }
 }
 
 public enum Phase { Choice, Shop, Pick, Done }

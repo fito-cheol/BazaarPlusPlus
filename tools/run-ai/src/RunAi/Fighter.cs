@@ -23,7 +23,7 @@ public sealed class EngineFighter(GameData data) : IFighter
             OpponentAttrsAreBase = o.AttrsAreBase,
         };
         foreach (var c in s.Items.Where(i => i.Section == "Hand"))
-            battle.Cards.Add(Opponent.MakeCard(data, c.Id, c.Template, c.Tier, true, "Hand", c.Socket));
+            battle.Cards.Add(WithBonus(Opponent.MakeCard(data, c.Id, c.Template, c.Tier, true, "Hand", c.Socket), c));
         foreach (var c in s.SocketEffects)
             battle.Cards.Add(Opponent.MakeCard(data, c.Id, c.Template, c.Tier, true, "Hand", c.Socket));
         foreach (var c in s.Skills)
@@ -39,6 +39,16 @@ public sealed class EngineFighter(GameData data) : IFighter
             battle.Cards.Add(copy);
         }
         return battle;
+    }
+
+    /// <summary>가상 판 카드의 영구 능력치 증가·인챈트를 엔진 카드에 싣는다(2026-12-23). 기본값에 더하고, 오라는 엔진이 더한다.</summary>
+    private static CardData WithBonus(CardData card, Card c)
+    {
+        foreach (var (k, v) in c.AttrBonus)
+            card.Attrs[k] = card.Attrs.GetValueOrDefault(k) + v;
+        if (c.Enchant != null)
+            card.Enchant = c.Enchant;
+        return card;
     }
 
     /// <summary>

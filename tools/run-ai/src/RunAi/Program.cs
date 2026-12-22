@@ -220,7 +220,7 @@ IAgent MakeAgent(string name, Rules rules, EngineFighter fighter) => name switch
 
 void PrintUnknown()
 {
-    foreach (var (k, v) in Spawner.Unknown.OrderByDescending(x => x.Value).Take(15))
+    foreach (var (k, v) in Spawner.Unknown.OrderByDescending(x => x.Value).Take(40))
         Console.WriteLine($"  해석 못 함 {v,5} {k}");
     foreach (var (k, v) in EngineFighter.FightReasons.OrderByDescending(x => x.Value).Take(20))
         Console.WriteLine($"  실제 전투 계산 불가 {v,5} {k}");

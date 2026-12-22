@@ -102,13 +102,13 @@ public sealed partial class Rules
         {
             if (GameData.Str(p, "$type") != "TPrerequisitePlayer")
             {
-                s.EffectsEstimated++;
+                Estimated(s, "조건 " + GameData.Str(p, "$type"));
                 continue;
             }
             var subject = p.GetProperty("Subject");
             if (!subject.TryGetProperty("Conditions", out var c) || GameData.Str(c, "$type") != "TPlayerConditionalAttribute")
             {
-                s.EffectsEstimated++;
+                Estimated(s, "조건 플레이어 " + GameData.Str(c, "$type"));
                 continue;
             }
             var have = GameData.Str(c, "Attribute") switch
@@ -120,7 +120,7 @@ public sealed partial class Rules
             };
             if (have == int.MinValue)
             {
-                s.EffectsEstimated++;
+                Estimated(s, "조건 플레이어 속성 " + GameData.Str(c, "Attribute"));
                 continue;
             }
             var want = CardValue(s, card, c.GetProperty("ComparisonValue"));
@@ -143,15 +143,22 @@ public sealed partial class Rules
             {
                 var targets = Targets(s, card, action.GetProperty("Target"));
                 var amount = CardValue(s, card, action.GetProperty("Value"));
-                if (GameData.Str(action, "AttributeType") != "SellPrice" || targets == null || amount == null
+                var attr = GameData.Str(action, "AttributeType");
+                if (attr == "BuyPrice" || targets == null || amount == null
                     || GameData.Str(action, "Operation") is not ("Add" or "Subtract"))
                 {
-                    s.EffectsEstimated++;
+                    Estimated(s, $"카드 속성 {GameData.Str(action, "AttributeType")} 대상 {GameData.Str(action.GetProperty("Target"), "$type")}{(targets == null ? "(못 품)" : "")} 값 {GameData.Str(action.GetProperty("Value"), "$type")}{(amount == null ? "(못 품)" : "")} {GameData.Str(action, "Operation")}");
                     return;
                 }
                 var delta = GameData.Str(action, "Operation") == "Subtract" ? -amount.Value : amount.Value;
                 foreach (var t in targets)
-                    t.ValueBonus = Math.Max(-BaseSellPrice(t), t.ValueBonus + delta);
+                {
+                    if (attr == "SellPrice")
+                        t.ValueBonus = Math.Max(-BaseSellPrice(t), t.ValueBonus + delta);
+                    else
+                        // 능력치 영구 증가(2026-12-23): 등급 기본값에 더해 전투 엔진에 넘긴다(Fighter.Build).
+                        t.AttrBonus[attr] = t.AttrBonus.GetValueOrDefault(attr) + delta;
+                }
                 return;
             }
             case "TActionGameSpawnCards":
@@ -161,7 +168,7 @@ public sealed partial class Rules
                     ? CardValue(s, card, lim) : null;
                 if (ctx.TryGetProperty("Limit", out lim) && lim.ValueKind == JsonValueKind.Object && GameData.Str(lim, "$type") != "TFixedValue" && limit == null)
                 {
-                    s.EffectsEstimated++;
+                    Estimated(s, "카드 주기 개수 " + GameData.Str(lim, "$type"));
                     return;
                 }
                 var picks = SingleIdCopies(ctx, limit, card) ?? new Spawner(data).Run(ctx, s, rng, limit);
@@ -183,7 +190,7 @@ public sealed partial class Rules
                 var amount = CardValue(s, card, action.GetProperty("Value"));
                 if (amount is not { } v || GameData.Str(action, "Operation") is not ("Add" or "Subtract"))
                 {
-                    s.EffectsEstimated++;
+                    Estimated(s, $"플레이어 속성 {GameData.Str(action, "AttributeType")} 값 {GameData.Str(action.GetProperty("Value"), "$type")} {GameData.Str(action, "Operation")}");
                     return;
                 }
                 if (GameData.Str(action, "Operation") == "Subtract")
@@ -195,7 +202,7 @@ public sealed partial class Rules
                     case "Experience": s.Xp += v; break;
                     case "Prestige": s.Prestige = Math.Min(StartPrestige, s.Prestige + v); break;
                     case "HealthMax": s.HealthMax += v; break;
-                    default: s.EffectsEstimated++; break;
+                    default: Estimated(s, "플레이어 속성 " + GameData.Str(action, "AttributeType")); break;
                 }
                 return;
             }
@@ -204,7 +211,7 @@ public sealed partial class Rules
                 var targets = Targets(s, card, action.GetProperty("Target"));
                 if (targets == null)
                 {
-                    s.EffectsEstimated++;
+                    Estimated(s, "등급 올리기 대상 " + GameData.Str(action.GetProperty("Target"), "$type"));
                     return;
                 }
                 foreach (var t in targets.Where(t => t.Tier < data.TierRange(t.Template).High))
@@ -212,10 +219,16 @@ public sealed partial class Rules
                 return;
             }
             default:
-                s.EffectsEstimated++;
-                Spawner.Count("card action " + GameData.Str(action, "$type"));
+                Estimated(s, "행동 " + GameData.Str(action, "$type"));
                 return;
         }
+    }
+
+    /// <summary>못 푼 효과를 세고 이유를 남긴다(2026-12-23: 이유별 횟수를 play 출력의 「못 푼 부분」 표에 냄).</summary>
+    private static void Estimated(RunState s, string why)
+    {
+        s.EffectsEstimated++;
+        Spawner.Count("카드 효과 " + why);
     }
 
     /// <summary>IdList 한 장짜리 묶음 + 개수 참조(예: 돼지저금통 → 판매가만큼 잔돈)는 그 카드를 개수만큼 준다.</summary>
@@ -257,6 +270,35 @@ public sealed partial class Rules
                 if (target.TryGetProperty("IncludeOrigin", out var inc) && inc.ValueKind == JsonValueKind.True)
                     result.Add(card);
                 return result;
+            case "TTargetCardSection":
+            case "TTargetCardXMost":
+            {
+                // 2026-12-23: 손·보관함 구역 전체, 또는 손의 맨 왼쪽·오른쪽 카드. 조건은 태그·숨은 태그(Any)만 푼다.
+                var section = GameData.Str(target, "TargetSection");
+                var inHand = section is "SelfHand" or "SelfHandAndStash" or "AbsolutePlayerHand" or "AbsolutePlayerHandAndStash";
+                var inStash = section is "SelfStash" or "SelfHandAndStash" or "AbsolutePlayerHandAndStash";
+                if (!inHand && !inStash)
+                    return null;
+                var exclude = target.TryGetProperty("ExcludeSelf", out var ex) && ex.ValueKind == JsonValueKind.True;
+                var pool = s.Items.Where(i => (inHand && i.Section == "Hand" || inStash && i.Section == "Stash") && !(exclude && i == card)).ToList();
+                if (target.TryGetProperty("Conditions", out var cond) && cond.ValueKind == JsonValueKind.Object)
+                {
+                    var ctype = GameData.Str(cond, "$type");
+                    if (ctype is not ("TCardConditionalTag" or "TCardConditionalHiddenTag") || GameData.Str(cond, "Operator") is not ("Any" or ""))
+                        return null;
+                    var want = GameData.Strs(cond, "Tags");
+                    pool = pool.Where(i => (ctype == "TCardConditionalTag" ? i.Tags : i.HiddenTags).Any(want.Contains)).ToList();
+                }
+                if (GameData.Str(target, "$type") == "TTargetCardSection")
+                    return pool;
+                var hand = pool.Where(i => i.Section == "Hand").OrderBy(i => i.Socket).ToList();
+                return GameData.Str(target, "TargetMode") switch
+                {
+                    "LeftMostCard" => hand.Take(1).ToList(),
+                    "RightMostCard" => hand.TakeLast(1).ToList(),
+                    _ => null,
+                };
+            }
             default:
                 return null;
         }

@@ -36,6 +36,8 @@ public class GameDataTests
         throw new DirectoryNotFoundException();
     }
 
+    internal static GameData Shared => Data.Value;
+
     internal static Rules MakeRules() => new(Data.Value, new OpponentPool([new Opponent { Label = "빈 보드", Day = 1, Attributes = new() { ["Health"] = 1, ["HealthMax"] = 1 } }]));
 
     internal sealed class Always(bool win) : IFighter
