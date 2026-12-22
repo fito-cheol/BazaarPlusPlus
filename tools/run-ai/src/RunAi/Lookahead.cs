@@ -45,6 +45,50 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     /// </summary>
     public int Spend { get; init; } = Knob("RUNAI_SPEND", 0);
 
+    /// <summary>칸이 없어 못 사는 아이템이 있으면 「하나 팔고 사기」도 후보로 본다(기본 켬, RUNAI_MAKE_ROOM=0이면 끔).</summary>
+    public bool MakeRoom { get; init; } = Knob("RUNAI_MAKE_ROOM", 1) == 1;
+
+    /// <summary>
+    /// 팔고 사기 후보: 돈은 되지만 칸이 없어 못 사는 아이템마다, 가치가 낮은 순(등급×크기)으로 6장까지 하나씩 팔아 보고
+    /// 그 뒤 살 수 있으면 사서 판 가치를 잰다. 가장 좋은 조합의 「판매」를 돌려준다(다음 결정에서 산다).
+    /// </summary>
+    private (GameAction Sell, double Value, string Text)? RoomCandidate(RunState s, IReadOnlyList<GameAction> legal, Random rng, int opponents, int seeds)
+    {
+        if (!MakeRoom || (Spend & 2) != 0 || s.Phase == Phase.Choice)
+            return null;
+        (GameAction, double, string)? best = null;
+        for (var i = 0; i < s.Offers.Count; i++)
+        {
+            var o = s.Offers[i];
+            var price = s.Free || s.Phase == Phase.Pick ? 0 : o.Price;
+            if (o.Kind != "Item" || rules.CanTake(s, o) || s.Gold < price)
+                continue;
+            var cheap = legal.Where(a => a.Kind == "Sell").OrderBy(a => (s.Items[a.Index].Tier + 1) * s.Items[a.Index].Size).Take(6).ToList();
+            // 한 장, 그다음 두 장(큰 아이템은 한 장으로 자리가 안 날 수 있음).
+            var combos = cheap.Select(x => new[] { x })
+                .Concat(cheap.SelectMany((x, i) => cheap.Skip(i + 1).Select(y => new[] { x, y })));
+            foreach (var combo in combos)
+            {
+                var c = s.Clone();
+                var ids = combo.Select(x => s.Items[x.Index].Id).ToList();
+                var sold = string.Join("·", combo.Select(x => s.Items[x.Index].Name));
+                foreach (var id in ids)
+                    rules.Apply(c, new GameAction("Sell", c.Items.FindIndex(x => x.Id == id)), NoFight.Instance, new Random(1));
+                var sell = combo[0];
+                var idx = c.Offers.FindIndex(x => x == o);
+                if (idx < 0 || !rules.CanTake(c, c.Offers[idx]))
+                    continue;
+                rules.Apply(c, new GameAction(c.Phase == Phase.Shop ? "Buy" : "Pick", idx), NoFight.Instance, new Random(rng.Next()));
+                if (Evaluate(c, opponents, seeds).Value is not { } v)
+                    continue;
+                v += FitWeight * stats.Fit(s.Hero, s.Items.Select(x => x.Template).ToList(), o.Template);
+                if (best == null || v > best.Value.Item2)
+                    best = (sell, v, $"{sold}을 팔아 칸을 만들고 {o.Name}을 살 예정");
+            }
+        }
+        return best;
+    }
+
     private static bool IsEconomy(Card c) => c.HiddenTags.Any(t => t is "Value" or "EconomyReference");
 
     /// <summary>개발용 조정 손잡이. 시험용 측정은 기본값(코드에 적힌 값)으로만 한다.</summary>
@@ -207,11 +251,15 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             if (value > bestValue)
                 (best, bestValue) = (a, value);
         }
+        if (baseValue is { } bv0 && RoomCandidate(s, legal, rng, opponents, seeds) is { } room
+            && room.Value > Math.Max(bestValue, bv0) + 0.0005)
+            return (room.Sell, $"[칸 만들기] {room.Text}: 판 가치 {bv0:F3}→{room.Value:F3}");
         var exit = legal.FirstOrDefault(a => a.Kind == "Exit");
         var note = blocked.Count > 0 ? $" / {string.Join(", ", blocked)}" : "";
         // 고를 것이 하나뿐이면 판단할 필요가 없다.
         if (takes.Count == 0 && exit != null)
-            return (exit, "살 수 있는 것이 없음");
+            return (exit, "살 수 있는 것이 없음: " + string.Join(", ", s.Offers.Select(o =>
+                $"{o.Name} {o.Price}금({(s.Gold < (s.Free || s.Phase == Phase.Pick ? 0 : o.Price) ? "돈 부족" : o.Kind == "Item" ? "칸 없음" : "?")})")));
         if (baseValue is not { } bv)
         {
             // 지금 보드를 잴 수 없으면 「안 사고 나가기」와 비교할 수 없다. 잴 수 있는 후보가 있을 때만 그중 최선을 고른다.
