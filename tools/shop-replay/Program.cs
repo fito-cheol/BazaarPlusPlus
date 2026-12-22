@@ -65,6 +65,10 @@ if (shopsMode)
 var lib = JObject.Parse(File.ReadAllText(args[2])).Properties()
     .ToDictionary(p => p.Name, p => (IReadOnlyList<IReadOnlyCollection<Guid>>)p.Value.Select(b => (IReadOnlyCollection<Guid>)b.Values<string>().Select(s => Guid.Parse(s!)).ToHashSet()).ToArray());
 int n = 0, differ = 0, failed = 0, save = 0;
+// The expected averages (cases.json "nx") were made with the rules before the new score (175c19ce):
+// 10% for any card count, median fallback 2, no hero mix. Recompute with those numbers so a
+// difference means the calculation changed, not the thresholds. The save count uses the table.
+var oldRules = ShopRules.Current!.WithBands((0, 99, 10)).With("shop_minimum_median_shared", 2).With("hero_mix_weight", 0);
 var times = new List<double>();
 var saveByHero = new SortedDictionary<string, int>();
 foreach (var c in JArray.Parse(File.ReadAllText(args[1])).OfType<JObject>())
@@ -96,14 +100,24 @@ foreach (var c in JArray.Parse(File.ReadAllText(args[1])).OfType<JObject>())
     }
     if (c["nx"] is JToken nx)
     {
+        NextShopOdds.Result? old = null;
+        try
+        {
+            old = NextShopOdds.Run(pool, rows, input, oldRules);
+        }
+        catch (Exception error)
+        {
+            failed++;
+            Console.WriteLine($"error (old rules) {libHero} day {day}: {error.GetType().Name}: {error.Message}");
+        }
         double? expected = nx.Type == JTokenType.Null ? null : (double)nx[0]!;
-        var same = expected is { } a && result?.Average is { } b ? Math.Abs(a - b) < 1e-6 : expected == null && result == null;
+        var same = expected is { } a && old?.Average is { } b ? Math.Abs(a - b) < 1e-6 : expected == null && old == null;
         if (!same && ++differ <= 5)
-            Console.WriteLine($"differs {libHero} day {day}: expected {expected:F4} got {result?.Average:F4}");
+            Console.WriteLine($"differs {libHero} day {day}: expected {expected:F4} got {old?.Average:F4} (old rules)");
     }
 }
 times.Sort();
-Console.WriteLine($"cases {n}, errors {failed}, differ from expected {differ}, within {ShopActionAdvisor.SaveShops} shops >= {ShopActionAdvisor.SaveChance} (save gold if nothing fits here): {save}");
+Console.WriteLine($"cases {n}, errors {failed}, differ from expected with the old rules {differ}, within {ShopActionAdvisor.SaveShops} shops >= {ShopActionAdvisor.SaveChance} (save gold if nothing fits here): {save}");
 Console.WriteLine("  by hero: " + string.Join(", ", saveByHero.Select(p => $"{p.Key} {p.Value}")));
 if (n > 0)
     Console.WriteLine($"time per case: median {times[n / 2]:F1} ms, 95% {times[(int)(n * 0.95)]:F1} ms, max {times[^1]:F1} ms");

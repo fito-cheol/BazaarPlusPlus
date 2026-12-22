@@ -33,6 +33,15 @@ static class Shops
         var pairs = new SortedDictionary<(string, string), int>();
         var lostBuys = new List<string>();
         var saveList = new List<string>();
+        // Test input for tools/run-review: AdviceLog-shaped lines from the replayed shops.
+        var adviceAt = Array.IndexOf(args, "--advice-out");
+        var adviceOut = adviceAt >= 0 ? args[adviceAt + 1] : null;
+        if (adviceOut != null)
+        {
+            Directory.CreateDirectory(adviceOut);
+            foreach (var old in Directory.GetFiles(adviceOut, "*.jsonl"))
+                File.Delete(old);
+        }
         var saves = settings.ToDictionary(s => s.Name, _ => 0);
         foreach (var record in Records(args, name))
         {
@@ -69,6 +78,8 @@ static class Shops
                     }
                     times[setting.Name].Add(clock.Elapsed.TotalMilliseconds);
                     results[setting.Name] = action;
+                    if (setting.Name == "table" && adviceOut != null)
+                        WriteAdvice(adviceOut, record, action, clock.Elapsed.TotalMilliseconds, offers, builds40, owned, setting.Rules);
                     if (setting.Name == "table" && action.Kind == ShopActionKind.SaveGold)
                         saveList.Add($"| {file} | {day} | {(int?)record["hour"]} | {action.Rule} | {action.NextShops:P0} | {action.SaveChanceValue:P0} |");
                     var label = action.Kind + "/" + action.Rule;
@@ -158,6 +169,50 @@ static class Shops
         return 0;
     }
 
+    // One AdviceLog line (ShopFitBadges.Advise fields) for a replayed shop. Marked test_input:
+    // made from a decision record, not written by the game. t = seq seconds.
+    static void WriteAdvice(string folder, JObject record, ShopAction action, double ms, ShopOffer[] offers, IReadOnlyList<IReadOnlyCollection<Guid>> builds, Guid[] owned, ShopRules? rules)
+    {
+        var fits = ShopActionAdvisor.Fits(builds, owned, offers.Select(o => o.TemplateId).ToArray(), rules);
+        var percent = fits.Fits.ToDictionary(f => f.TemplateId, f => f.Percent);
+        var line = new JObject
+        {
+            ["t"] = ((long?)record["seq"] ?? 0) * 1000,
+            ["run_id"] = record["run"],
+            ["test_input"] = true,
+            ["kind"] = action.Kind.ToString(),
+            ["rule"] = action.Rule,
+            ["percent_basis"] = fits.Basis.ToString(),
+            ["card"] = action.Card?.TemplateId.ToString(),
+            ["card_percent"] = action.Card?.Percent,
+            ["hero_percent"] = action.HeroPercent,
+            ["threshold_percent"] = action.Threshold,
+            ["owned_kinds"] = action.OwnedKinds,
+            ["similar"] = action.Similar,
+            ["samples"] = action.SampleCount,
+            ["next_shops"] = action.NextShops is { } avg
+                ? new JObject { ["average"] = avg, ["save_shops"] = ShopActionAdvisor.SaveShops, ["within_save_shops"] = ShopActionAdvisor.WithinShops(avg, ShopActionAdvisor.SaveShops) }
+                : null,
+            ["shop"] = new JArray(record["shop"]!.Select(x => new JObject
+            {
+                ["instance"] = x["id"],
+                ["template"] = x["template"],
+                ["tier"] = x["tier"],
+                ["price"] = x["price"],
+                ["percent"] = Guid.TryParse((string?)x["template"], out var id) && percent.TryGetValue(id, out var p) ? p : null,
+            })),
+            ["owned"] = new JArray(owned.Select(id => id.ToString())),
+            ["hero"] = record["hero"],
+            ["day"] = record["day"],
+            ["hour"] = record["hour"],
+            ["encounter"] = record["encounter"],
+            ["gold"] = record["gold"],
+            ["income"] = record["income"],
+            ["read_ms"] = Math.Round(ms, 2),
+        };
+        File.AppendAllText(Path.Combine(folder, (string)record["run"]! + ".jsonl"), line.ToString(Newtonsoft.Json.Formatting.None) + "\n");
+    }
+
     // Wilson score interval, lower end (95%).
     static double Wilson(double hits, double n)
     {
@@ -225,6 +280,7 @@ static class Shops
                     ["hero"] = hero,
                     ["day"] = a["day"],
                     ["hour"] = a["hour"],
+                    ["seq"] = r["seq"],
                     ["gold"] = a["player"]?["Gold"],
                     ["income"] = a["player"]?["Income"],
                     ["level"] = level,
