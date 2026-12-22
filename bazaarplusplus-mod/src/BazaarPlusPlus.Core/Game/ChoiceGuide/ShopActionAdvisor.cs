@@ -226,8 +226,17 @@ public static class ShopActionAdvisor
 
     // Share of shop item and skill slots at the card's starting tier or above, from the game's
     // per-day tier table (index 0 Bronze .. 3 Diamond). Not the chance that this card appears.
-    public static double? TierShare(int startTier, IReadOnlyList<double>? weights) =>
-        weights is { Count: 4 } && startTier is >= 0 and <= 3 ? weights.Skip(startTier).Sum() : null;
+    // Divided by the day's total, so float rounding cannot leave a sure tier just under 100%.
+    // A day whose four values do not add up to about 1 is not shown: how the game draws then is unknown.
+    public static double? TierShare(int startTier, IReadOnlyList<double>? weights)
+    {
+        if (weights is not { Count: 4 } || startTier is < 0 or > 3)
+            return null;
+        var total = weights.Sum();
+        if (total < 0.99 || total > 1.01)
+            return null;
+        return weights.Skip(startTier).Sum() / total;
+    }
 
     /// <summary>
     /// "Often used X starts at Gold · today (day 6) Gold+ 5% · day 7 20% · day 8 40% · regular shop".
@@ -246,7 +255,7 @@ public static class ShopActionAdvisor
     {
         if (fits.Basis != TenWinFitBasis.Nearest || mostUsedMissing is not { } card || card.Percent < TierOutlookMinimumPercent)
             return null;
-        if (TierShare(startTier, weightsOfDay(today)) is not { } now || now >= 1)
+        if (TierShare(startTier, weightsOfDay(today)) is not { } now || now >= 0.995)
             return null;
         var tier = T(TierNames[startTier], new[] { "브론즈", "실버", "골드", "다이아" }[startTier]);
         var parts = new List<string>

@@ -194,4 +194,28 @@ public sealed class ShopActionAdvisorTests
         Assert.Equal(TenWinFitBasis.Hero, hero.Basis);
         Assert.Null(ShopActionAdvisor.TierOutlook(hero, hero.Fits[0], "Good", 2, 6, TierOf));
     }
+
+    private static double[] Float(params float[] values) => values.Select(v => (double)v).ToArray();
+
+    [Fact]
+    public void FloatRoundingDoesNotShowASureTier()
+    {
+        var day6 = Float(0f, 0.95f, 0.05f, 0f);
+        var fits = TenWinFitAdvisor.Rank(Builds, Owned, new[] { Good });
+        Assert.Null(ShopActionAdvisor.TierOutlook(fits, fits.Fits[0], "Good", 1, 6, _ => day6));
+    }
+
+    [Fact]
+    public void DaysWhoseTableDoesNotAddUpAreLeftOut()
+    {
+        var day11 = Float(0f, 0.4f, 0.55f, 0.05f);
+        var day12 = Float(0f, 0.2f, 0.55f, 0.05f); // adds up to 0.8
+        IReadOnlyList<double>? Table(int day) => day == 11 ? day11 : day == 12 ? day12 : null;
+        var fits = TenWinFitAdvisor.Rank(Builds, Owned, new[] { Good });
+
+        Assert.Null(ShopActionAdvisor.TierShare(2, day12));
+        Assert.Null(ShopActionAdvisor.TierOutlook(fits, fits.Fits[0], "Good", 2, 12, Table));
+        var text = ShopActionAdvisor.TierOutlook(fits, fits.Fits[0], "Good", 2, 11, Table);
+        Assert.Equal("often used Good starts at Gold · today (day 11) Gold+ 60% · regular shop tier table", text);
+    }
 }
