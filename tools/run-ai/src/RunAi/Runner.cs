@@ -47,13 +47,14 @@ public static class Runner
                 s.EndUndecided("선택: " + why);
                 break;
             }
-            if (!legal.Contains(action))
+            var arrangeOk = action.Kind == "Arrange" && action.Plan != null && Placement.Apply(s.Clone(), action.Plan);
+            if (!arrangeOk && !legal.Contains(action))
             {
                 illegal++;
                 action = legal[0];
                 why = "불법 선택을 첫 합법 행동으로 바꿈";
             }
-            if (action.Kind is "Sell" or "Stash" or "Unstash" or "Reroll")
+            if (action.Kind is "Sell" or "Stash" or "Unstash" or "Reroll" or "Arrange")
                 side++;
             if (keepLog)
                 log.Add($"D{s.Day}H{s.Hour} {s.Phase} 금{s.Gold} Lv{s.Level} {Describe(s, action)} — {why}");
@@ -70,6 +71,7 @@ public static class Runner
         "Encounter" or "Buy" or "Pick" when a.Index < s.Offers.Count =>
             $"{a.Kind} {s.Offers[a.Index].Name}{(s.Offers[a.Index].Kind is "Item" or "Skill" ? $"[{GameData.Tiers[s.Offers[a.Index].Tier][0]}]" : "")}{(a.Kind == "Buy" && !s.Free ? $" {s.Offers[a.Index].Price}금" : "")}",
         "Sell" or "Stash" or "Unstash" when a.Index < s.Items.Count => $"{a.Kind} {s.Items[a.Index].Name}",
+        "Arrange" => "Arrange",
         _ => a.ToString(),
     };
 

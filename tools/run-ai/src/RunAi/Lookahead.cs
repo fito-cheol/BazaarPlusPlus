@@ -17,6 +17,23 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     public double GoldWeight { get; init; } = Knob("RUNAI_GOLD_PERMILLE", 3) / 1000.0;
     public bool SellBlocked { get; init; } = Knob("RUNAI_SELL_BLOCKED", 0) == 1;
 
+    /// <summary>며칠 앞까지 판 밖 카드 효과(시간·날짜 시작)와 수입을 미리 돌려 볼지. 0이면 보지 않는다.</summary>
+    public int Horizon { get; init; } = Knob("RUNAI_HORIZON", 0);
+
+    /// <summary>카드에 묶인 판매가 1골드의 가치(지갑 골드와 따로 센다, 팔아야 쓸 수 있음).</summary>
+    public double TiedWeight { get; init; } = Knob("RUNAI_TIED_PERMILLE", 0) / 1000.0;
+
+    /// <summary>며칠 앞에 늘어날 돈(골드 + 묶인 판매가) 1골드의 가치.</summary>
+    public double GrowthWeight { get; init; } = Knob("RUNAI_GROWTH_PERMILLE", 2) / 1000.0;
+
+    /// <summary>
+    /// 개발용 공략 규칙 켜기: RUNAI_RULE=k-0015 처럼 tools/strategy-knowledge/ko.jsonl의 규칙 id를 주면,
+    /// 그 규칙의 영웅·날짜 범위 안에서 규칙 카드를 가진 장마다 RUNAI_RULE_PCT/100 만큼 값을 더한다.
+    /// 공략 글은 정답이 아니므로 연습용 시드에서 켜고 끈 결과로만 남길지 정한다.
+    /// </summary>
+    public StrategyRule? Rule { get; init; } = StrategyRule.FromEnv();
+    public double RuleWeight { get; init; } = Knob("RUNAI_RULE_PCT", 5) / 100.0;
+
     /// <summary>개발용 조정 손잡이. 시험용 측정은 기본값(코드에 적힌 값)으로만 한다.</summary>
     private static int Knob(string name, int fallback) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : fallback;
@@ -26,6 +43,10 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     private readonly Dictionary<string, (double? Score, string? Reason)> _cache = [];
     private int _rerolls;
     private string _shopKey = "";
+    private string _arrangedKey = "";
+
+    /// <summary>PvP 전에 배치를 찾을지(기본 켬, RUNAI_ARRANGE=0이면 끔).</summary>
+    public bool Arrange { get; init; } = Knob("RUNAI_ARRANGE", 1) == 1;
 
     /// <summary>판단할 수 없을 때 돌려주는 행동. Runner가 그 판을 판단 불가로 끝낸다.</summary>
     public static readonly GameAction Undecided = new("Undecided");
@@ -39,6 +60,15 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         {
             _shopKey = key;
             _rerolls = 0;
+        }
+        // 배치: 하루 한 번, 그날 전투(PvP) 만남을 고르기 직전에 손·보관함 배치를 찾는다.
+        if (Arrange && s.Phase == Phase.Choice && s.Offers.Any(o => o.Template == "pvp") && _arrangedKey != key)
+        {
+            _arrangedKey = key;
+            var plan = Placement.Improve(s, c => Evaluate(c, Opponents, Seeds).Value);
+            if (plan != null)
+                return (new GameAction("Arrange", -1, plan.Plan),
+                    $"배치 바꿈 {plan.Before:F3}→{plan.After:F3}: " + string.Join(" / ", plan.Moves));
         }
         // 정리: 손에 빈 칸이 있으면 보관함 아이템을 꺼낸다.
         if (legal.FirstOrDefault(a => a.Kind == "Unstash") is { } unstash)
@@ -72,7 +102,35 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         if (detail.Score is not { } score)
             return (null, detail.Reason);
         var stashValue = s.Items.Where(i => i.Section == "Stash").Sum(i => (i.Tier + 1) * i.Size) * 0.002;
-        return (score + s.Gold * GoldWeight + s.Level * 0.01 + stashValue + s.Pending.Count * 0.02, null);
+        return (score + s.Gold * GoldWeight + s.Level * 0.01 + stashValue + s.Pending.Count * 0.02
+            + TiedWeight * Tied(s) + GrowthWeight * Growth(s) + RuleBonus(s), null);
+    }
+
+    private int Tied(RunState s) => s.Items.Sum(rules.SellPrice);
+
+    private double RuleBonus(RunState s) =>
+        Rule is { } r && r.Applies(s) ? RuleWeight * s.Items.Count(i => r.Cards.Contains(i.Template)) : 0;
+
+    /// <summary>
+    /// 며칠 앞 경제: 전투 없이 Horizon일 동안 시간 시작 5번·날짜 시작 1번과 수입을 돌려, 늘어난 골드 + 묶인 판매가를 센다.
+    /// 날짜 시작에 받는 카드는 빈칸이 없으면 못 받는다(가정). 상인 방문 발동은 넣지 않는다(방문 수를 모름).
+    /// </summary>
+    public double Growth(RunState s)
+    {
+        if (Horizon <= 0)
+            return 0;
+        var p = s.Clone();
+        var rng = new Random(s.Day * 977 + s.Hour);
+        var start = p.Gold + Tied(p);
+        for (var d = 0; d < Horizon; d++)
+        {
+            for (var h = 0; h < 5; h++)
+                rules.FireOwned(p, Rules.HourStarted, rng);
+            p.Gold += p.Income;
+            rules.FireOwned(p, Rules.DayStarted, rng);
+        }
+        // 수입은 모든 후보에 같게 붙으므로 빼고, 카드가 만든 차이만 본다.
+        return (p.Gold + Tied(p) - start - s.Income * Horizon) / (double)Horizon;
     }
 
     private (GameAction, string) ChooseTake(RunState s, IReadOnlyList<GameAction> legal, Random rng, int opponents, int seeds)

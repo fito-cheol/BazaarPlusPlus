@@ -24,7 +24,8 @@ public enum Phase { Choice, Shop, Pick, Done }
 /// <summary>고를 수 있는 것 하나. Kind: Encounter, Item, Skill, Step.</summary>
 public sealed record Offer(string Kind, string Template, string Name, int Tier, int Price);
 
-public sealed record GameAction(string Kind, int Index = -1)
+/// <summary>Plan은 Arrange(배치 바꾸기)에만 쓴다: 「id:구역:칸;…」.</summary>
+public sealed record GameAction(string Kind, int Index = -1, string? Plan = null)
 {
     public override string ToString() => Index >= 0 ? $"{Kind}({Index})" : Kind;
 }

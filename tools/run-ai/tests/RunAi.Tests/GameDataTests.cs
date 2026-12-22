@@ -112,6 +112,20 @@ public class GameDataTests
     }
 
     [Fact]
+    public void An_arrangement_plan_rejects_overlapping_sockets()
+    {
+        var rules = MakeRules();
+        var s = rules.NewRun("Jules", new Random(1));
+        s.Items.Add(new Card { Id = "a", Template = "x", Size = 2, Section = "Hand", Socket = 3 });
+        s.Items.Add(new Card { Id = "b", Template = "y", Size = 1, Section = "Stash", Socket = 0 });
+        Assert.False(Placement.Apply(s.Clone(), "a:Hand:3;b:Hand:4"));
+        Assert.False(Placement.Apply(s.Clone(), "a:Hand:6;b:Stash:0"));
+        var c = s.Clone();
+        Assert.True(Placement.Apply(c, "a:Hand:4;b:Hand:3"));
+        Assert.Equal(("Hand", 3), (c.Items[1].Section, c.Items[1].Socket));
+    }
+
+    [Fact]
     public void Masterpiece_gains_sell_value_each_hour_even_in_the_stash()
     {
         var rules = MakeRules();

@@ -43,7 +43,10 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         "몬스터에게 지면 보상 없음(명성 손실 0은 game_modes 근거)",
         "카드에 없는 등급이 나오면 가장 가까운 등급",
         "상점 새로고침은 횟수 제한 없이 같은 값(기록 105건 중 91건 일치)",
-        "판매가는 표준 판매가표만 씀(실제는 카드 효과로 값이 오르는 아이템이 있어 기록과 52%만 일치)",
+        "판매가는 카드 정의의 등급별 판매가(없으면 표준표) + 카드 효과로 오른 값(기록과 69% 일치)",
+        "판 밖 카드 효과 중 판매가 올리기·카드 주기·플레이어 속성·등급 올리기만 실행, 대상이 자신·왼쪽·오른쪽이 아닌 것은 못 푼 효과로 셈",
+        "날짜·시간 시작에 받는 카드가 손·보관함 어디에도 들어가지 않으면 받지 못함(기록 근거 없음)",
+        "배치 바꾸기(손↔보관함, 손 안 순서)는 언제든 공짜",
         "아이템 효과로 열리는 추가 칸·가격 할인·인챈트는 반영하지 않음",
     ];
 
@@ -173,6 +176,10 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 break;
             case "Stash":
                 Move(s, s.Items[a.Index], "Stash");
+                break;
+            case "Arrange":
+                if (a.Plan == null || !Placement.Apply(s, a.Plan))
+                    throw new InvalidOperationException("배치 계획이 맞지 않음");
                 break;
             case "Unstash":
                 Move(s, s.Items[a.Index], "Hand");
