@@ -104,6 +104,8 @@ static class Encounters
                 var chances = choice.Options.Where(o => o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && o.Chance != null).Select(o => o.Chance!.Value).OrderByDescending(c => c).ToArray();
                 if (chances.Length > 1)
                     gaps.Add(chances[0] - chances[1]);
+                // Every screen's line on stderr, for checking a given screen.
+                Console.Error.WriteLine($"{Path.GetFileNameWithoutExtension(file)} d{day} h{(int?)a["hour"]} [{choice.Rule}] " + string.Join(" / ", EncounterChoiceAdvisor.Describe(choice, name, describe)));
                 if (choice.Pick is { } p)
                 {
                     pickedKind[choice.Options[p].Kind.ToString()] = pickedKind.GetValueOrDefault(choice.Options[p].Kind.ToString()) + 1;

@@ -33,6 +33,10 @@ static class Shops
         // Recommend alone (what runs on the main thread in game; the next shops run off it). stderr only.
         var mainMs = new List<double>();
         double? mainMsFirst = null;
+        // Hero-wide basis check (cards >= hero_wide_minimum % of all the hero's ten-win builds), every
+        // shop and days 1-2 apart; and the shops of the similar-build 20-30% bin. stderr only.
+        var heroBins = new double[2, 10, 3];
+        var bin2030 = new List<string>();
         var shops = 0;
         var pairs = new SortedDictionary<(string, string), int>();
         var lostBuys = new List<string>();
@@ -108,6 +112,21 @@ static class Shops
                         saves[setting.Name]++;
                     if (day != null && tiers.TryGetValue(day.Value, out var dayTiers) && pool.Resolve(encounter, state) is { Kind: MerchantPoolKind.Shop } resolved)
                     {
+                        if (setting.Name == "table")
+                        {
+                            var all = resolved.Groups.SelectMany(g => g.Cards).Select(c => c.TemplateId).Distinct().Where(id => !owned.Contains(id)).ToArray();
+                            var heroWanted = BazaarPlusPlus.Game.ChoiceGuide.TenWinFitAdvisor.Rank(builds40, Array.Empty<Guid>(), all).Fits.Where(f => f.Percent >= 5).Select(f => f.TemplateId).ToHashSet();
+                            if (MerchantOdds.AtLeastOne(resolved.Groups, dayTiers, (id, _) => heroWanted.Contains(id), shop.Count) is { } heroPredicted)
+                            {
+                                var hb = Math.Min(9, (int)(heroPredicted * 10));
+                                foreach (var row in day <= 2 ? new[] { 0, 1 } : new[] { 0 })
+                                {
+                                    heroBins[row, hb, 0]++;
+                                    heroBins[row, hb, 1] += offers.Any(o => heroWanted.Contains(o.TemplateId)) ? 1 : 0;
+                                    heroBins[row, hb, 2] += heroPredicted;
+                                }
+                            }
+                        }
                         var offered = resolved.Groups.SelectMany(g => g.Cards).Select(c => c.TemplateId).Distinct().ToArray();
                         var wanted = ShopActionAdvisor.Wanted(builds40, owned, offered, setting.Rules);
                         if (ShopActionAdvisor.Fits(builds40, owned, offered, setting.Rules).Basis == BazaarPlusPlus.Game.ChoiceGuide.TenWinFitBasis.Nearest
@@ -118,6 +137,8 @@ static class Shops
                             b[bin, 0]++;
                             b[bin, 1] += offers.Any(o => wanted.Contains(o.TemplateId)) ? 1 : 0;
                             b[bin, 2] += predicted;
+                            if (setting.Name == "table" && bin == 2)
+                                bin2030.Add($"{file} d{day} h{(int?)record["hour"]} merchant {name(encounter)} shop {string.Join(",", offers.Select(o => name(o.TemplateId)))} wanted shown {offers.Count(o => wanted.Contains(o.TemplateId))} predicted {predicted:P0}");
                         }
                     }
                 }
@@ -157,6 +178,25 @@ static class Shops
                 mainMs.Sort();
                 Console.Error.WriteLine($"main-thread Recommend ms: median {mainMs[mainMs.Count / 2]:F1}, 95% {mainMs[(int)(mainMs.Count * 0.95)]:F1}, max {mainMs[^1]:F1}, first {mainMsFirst:F1}");
                 mainMs.Clear();
+            }
+            if (setting.Name == "table")
+            {
+                for (var row = 0; row < 2; row++)
+                {
+                    Console.Error.WriteLine(row == 0 ? "hero-wide basis, every shop:" : "hero-wide basis, days 1-2:");
+                    for (var i = 0; i < 10; i++)
+                        if (heroBins[row, i, 0] > 0)
+                        {
+                            var n = heroBins[row, i, 0];
+                            var k = heroBins[row, i, 1];
+                            var mean = heroBins[row, i, 2] / n;
+                            var (lo, hi) = (Wilson(k, n), 1 - Wilson(n - k, n));
+                            Console.Error.WriteLine($"   {i * 10}-{i * 10 + 10}%: shops {n}, predicted {mean:P0}, actual {k / n:P0} (95% {lo:P0}-{hi:P0}){(n >= 20 ? (mean >= lo && mean <= hi ? " in" : " OUT") : "")}");
+                        }
+                }
+                Console.Error.WriteLine("similar-build 20-30% shops:");
+                foreach (var line in bin2030)
+                    Console.Error.WriteLine("   " + line);
             }
             var b = bins[setting.Name];
             for (var i = 0; i < 10; i++)

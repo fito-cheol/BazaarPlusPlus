@@ -82,6 +82,11 @@ public sealed record EncounterChoice(IReadOnlyList<EncounterOption> Options, Enc
 {
     /// <summary>encounter_item_minimum: a best item chance below it is not suggested.</summary>
     public double ItemMinimum { get; init; } = 0.20;
+
+    /// <summary>The floor was compared with the first-screen chance (a gold-giving place was there), not with rerolls.</summary>
+    public bool FloorFirstScreen { get; init; }
+
+    internal double FloorValue(EncounterOption option) => FloorFirstScreen ? option.Chance ?? 0 : option.RerollChance ?? option.Chance ?? 0;
 }
 
 /// <summary>
@@ -146,7 +151,9 @@ public static class EncounterChoiceAdvisor
             wanted = input.Builds.Count == 0
                 ? new HashSet<Guid>()
                 : TenWinFitAdvisor.Rank(input.Builds, Array.Empty<Guid>(), offered.Where(id => !input.Owned.Contains(id))).Fits.Where(f => f.Percent >= minimum).Select(f => f.TemplateId).ToHashSet();
-            if (input.Builds.Count == 0)
+            // hero_wide_shown 0: the whole-hero chances under-predict on the recorded shops (bins out of
+            // their 95% range), so no number is shown on that basis until it is fixed.
+            if (input.Builds.Count == 0 || Threshold(table, "hero_wide_shown", 0) <= 0)
                 basis = null;
         }
         else
@@ -259,7 +266,9 @@ public static class EncounterChoiceAdvisor
         var best = items.FirstOrDefault();
         var runner = items.Length > 1 ? items[1] : default;
         var economyBest = options.Select((o, i) => (o, i)).Where(x => x.o.Kind == EncounterOptionKind.Economy && !x.o.IncomeLoss).OrderByDescending(x => (x.o.Gold ?? 0) + 3 * (x.o.Income ?? 0)).ThenBy(x => x.i).ToArray();
-        var low = items.Length > 0 && (best.o.RerollChance ?? best.o.Chance) < itemMinimum;
+        // With a place that gives gold, rerolls (which spend gold) are left out: the first screen is compared.
+        var firstScreen = economyBest.Length > 0;
+        var low = items.Length > 0 && (firstScreen ? best.o.Chance : best.o.RerollChance ?? best.o.Chance) < itemMinimum;
         var known = new EncounterChoiceFacts(
             Monsters: options.Count > 0 && options.All(o => o.Kind == EncounterOptionKind.Monster),
             Better: items.Length > 0 && !low && best.o.Chance > 0 && next is { } n1 && best.o.Chance >= n1,
@@ -269,14 +278,14 @@ public static class EncounterChoiceAdvisor
         );
         var rule = table?.PickEncounter(known);
         if (rule == null)
-            return new EncounterChoice(options, EncounterChoiceKind.Unknown, "table-error", null, kinds, threshold, basis, next) { ItemMinimum = itemMinimum };
+            return new EncounterChoice(options, EncounterChoiceKind.Unknown, "table-error", null, kinds, threshold, basis, next) { ItemMinimum = itemMinimum, FloorFirstScreen = firstScreen };
         int? pick = rule.Kind switch
         {
             EncounterChoiceKind.PickItem => best.i,
             EncounterChoiceKind.PickEconomy => economyBest[0].i,
             _ => null,
         };
-        return new EncounterChoice(options, rule.Kind, rule.Id, pick, kinds, threshold, basis, next, rule.Kind == EncounterChoiceKind.Close ? runner.i : null) { ItemMinimum = itemMinimum };
+        return new EncounterChoice(options, rule.Kind, rule.Id, pick, kinds, threshold, basis, next, rule.Kind == EncounterChoiceKind.Close ? runner.i : null) { ItemMinimum = itemMinimum, FloorFirstScreen = firstScreen };
     }
 
     private static string T(string en, string ko) => L.Resolve(new LocalizedTextSet(en, en, null, en, en, ko, en));
@@ -289,8 +298,9 @@ public static class EncounterChoiceAdvisor
 
     private static string Trim(string text, int max = 40) => text.Length <= max ? text : text.Substring(0, max - 1) + "…";
 
-    private static string LowText(EncounterOption best, Func<Guid, string> nameOf) =>
-        F(T("every fitting-card chance is low (best: {0} {1})", "맞는 카드가 나올 확률이 모두 낮음(가장 높은 곳 {0} {1})"), nameOf(best.Template), Percent((best.RerollChance ?? best.Chance)!.Value));
+    // The value written is the one compared with the floor (first screen when a gold-giving place is there).
+    private static string LowText(EncounterOption best, double value, Func<Guid, string> nameOf) =>
+        F(T("every fitting-card chance is low (best: {0} {1})", "맞는 카드가 나올 확률이 모두 낮음(가장 높은 곳 {0} {1})"), nameOf(best.Template), Percent(value));
 
     /// <summary>What is known about one candidate, short (the badge above it and the second line).</summary>
     public static string Short(EncounterOption option, Func<Guid, string>? nameOf = null)
@@ -362,7 +372,7 @@ public static class EncounterChoiceAdvisor
                 first = F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[e].Template)) + " · " + Short(choice.Options[e])
                     + (top == null ? string.Empty
                         : top.Chance <= 0 ? " · " + T("no fitting card the gold can buy", "살 수 있는 맞는 카드 없음")
-                        : (top.RerollChance ?? top.Chance) < choice.ItemMinimum ? " · " + LowText(top, nameOf)
+                        : choice.FloorValue(top) < choice.ItemMinimum ? " · " + LowText(top, choice.FloorValue(top), nameOf)
                         : " · " + F(T("best item chance {0} below the next shops", "아이템 최고 {0}가 다음 상점보다 낮음"), Percent(top.Chance!.Value)) + nextText)
                     + hero;
                 break;
@@ -374,9 +384,9 @@ public static class EncounterChoiceAdvisor
                 first = T("Cannot judge · monsters only (rewards shown)", "판단 불가 · 몬스터만 있음(보상만 표시)");
                 break;
             case EncounterChoiceKind.NoBasis:
-                var bestItem = choice.Options.Where(o => o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && o.Chance > 0).OrderByDescending(o => o.RerollChance ?? o.Chance).FirstOrDefault();
-                first = bestItem != null && (bestItem.RerollChance ?? bestItem.Chance) < choice.ItemMinimum
-                    ? T("Cannot judge", "판단 불가") + " · " + LowText(bestItem, nameOf) + hero
+                var bestItem = choice.Options.Where(o => o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && o.Chance > 0).OrderByDescending(choice.FloorValue).FirstOrDefault();
+                first = bestItem != null && choice.FloorValue(bestItem) < choice.ItemMinimum
+                    ? T("Cannot judge", "판단 불가") + " · " + LowText(bestItem, choice.FloorValue(bestItem), nameOf) + hero
                     : T("Cannot judge · no basis to compare these candidates", "판단 불가 · 이 후보들을 비교할 근거 없음") + nextText + hero;
                 break;
             default:

@@ -45,8 +45,21 @@ public sealed class EncounterChoiceAdvisorTests
 
     // Merchants G(50), G(51) of the hero's items (only G(1) is the hero's); a free pick of one of
     // G(1), G(2); a skill pick; a monster; an event paying 5 gold; an event that borrows.
-    private static MerchantPool Pool() =>
-        new(
+    private static MerchantPool Pool(bool fillers = false)
+    {
+        var cards = PoolCards();
+        if (fillers)
+        {
+            // Ten more hero items nobody's build holds, and a one-card merchant with two cheap rerolls:
+            // the first screen is low, the rerolls lift it over the floor.
+            for (var i = 0; i < 10; i++)
+                cards[G(300 + i)] = Item("Vanessa");
+            cards[G(52)] = JObject.Parse(Merchant.Replace("\"Value\": 3.0", "\"Value\": 1.0").Replace("\"TotalAllowedRerolls\": 1, \"StartingCost\": 2", "\"TotalAllowedRerolls\": 3, \"StartingCost\": 1"));
+        }
+        return new MerchantPool(cards);
+    }
+
+    private static Dictionary<Guid, JObject> PoolCards() =>
             new Dictionary<Guid, JObject>
             {
                 [G(1)] = Item("Vanessa"),
@@ -84,8 +97,7 @@ public sealed class EncounterChoiceAdvisorTests
                 [G(90)] = Event(91, 92),
                 [G(91)] = Step("Gold", "Add", 9),
                 [G(92)] = Step("Income", "Subtract", 1),
-            }
-        );
+            };
 
     // Every build holds the two owned cards and G(1): G(1) is wanted (2 kinds owned: 50% threshold).
     private static readonly IReadOnlyList<IReadOnlyCollection<Guid>> Builds = Enumerable.Range(0, 50)
@@ -174,9 +186,29 @@ public sealed class EncounterChoiceAdvisorTests
     }
 
     [Fact]
-    public void NoOwnedCardsUsesTheWholeHeroAndSaysSo()
+    public void NoOwnedCardsShowsNoWholeHeroNumberByDefault()
     {
         var choice = Advise(10, Array.Empty<Guid>(), 0, 50, 61);
+        Assert.Null(choice.Basis);
+        Assert.Null(choice.Pick);
+        Assert.Null(choice.Options[0].Chance);
+    }
+
+    [Fact]
+    public void NoOwnedCardsUsesTheWholeHeroAndSaysSoWhenShown()
+    {
+        var choice = EncounterChoiceAdvisor.Advise(
+            Pool(),
+            new EncounterChoiceAdvisor.Input(Builds, Array.Empty<Guid>(), "Vanessa", 1, Array.Empty<Guid>(), 10, new double[] { 1, 0, 0, 0 },
+                new[] { new EncounterChoiceAdvisor.Candidate(G(50), "a"), new EncounterChoiceAdvisor.Candidate(G(61), "b") })
+            {
+                Income = 0,
+                Rows = Rows,
+                TomorrowTiers = new double[] { 1, 0, 0, 0 },
+                OwnedTiers = Array.Empty<int>(),
+            },
+            ShopRules.Current!.With("hero_wide_shown", 1)
+        );
         Assert.Equal("Hero", choice.Basis);
         Assert.Equal(EncounterChoiceKind.PickItem, choice.Kind);
         var lines = EncounterChoiceAdvisor.Describe(choice, id => id.ToString());
@@ -213,6 +245,37 @@ public sealed class EncounterChoiceAdvisorTests
         Assert.Equal(EncounterChoiceKind.NoBasis, choice.Kind);
         Assert.Null(choice.Pick);
         Assert.Contains("every fitting-card chance is low (best: " + G(60) + " 50%)", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
+    }
+
+    private static EncounterChoice AdviseFillers(params int[] candidates) =>
+        EncounterChoiceAdvisor.Advise(
+            Pool(fillers: true),
+            new EncounterChoiceAdvisor.Input(Builds, TwoKinds, "Vanessa", 1, Array.Empty<Guid>(), 10, new double[] { 1, 0, 0, 0 },
+                candidates.Select(c => new EncounterChoiceAdvisor.Candidate(G(c), "i" + c)).ToArray())
+            {
+                Income = 0,
+                Rows = new[] { new DayHourRow(G(900), 1, new[] { G(52) }), new DayHourRow(G(900), 2, new[] { G(52) }) },
+                TomorrowTiers = new double[] { 1, 0, 0, 0 },
+                OwnedTiers = Array.Empty<int>(),
+            }
+        );
+
+    [Fact]
+    public void WithAGoldPlaceTheFloorUsesTheFirstScreenAndSaysThatValue()
+    {
+        // Case 7 of the replay (Jay Jay 14% / 26% with rerolls against Finn's Big Bite gold +10).
+        var alone = AdviseFillers(52, 70);
+        var shop = alone.Options[0];
+        Assert.True(shop.Chance < 0.20 && shop.RerollChance >= 0.20, $"{shop.Chance} {shop.RerollChance}");
+        Assert.False(alone.FloorFirstScreen);
+        Assert.NotEqual(EncounterChoiceKind.PickEconomy, alone.Kind);
+
+        var withGold = AdviseFillers(52, 80);
+        Assert.True(withGold.FloorFirstScreen);
+        Assert.Equal(EncounterChoiceKind.PickEconomy, withGold.Kind);
+        Assert.Equal(1, withGold.Pick);
+        var first = (int)Math.Round(shop.Chance!.Value * 100);
+        Assert.Contains($"(best: {G(52)} {first}%)", EncounterChoiceAdvisor.Describe(withGold, id => id.ToString())[0]);
     }
 
     [Fact]
