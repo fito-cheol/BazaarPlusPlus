@@ -1,5 +1,5 @@
 // Held-out test for the "merge an owned card" suggestion, with the mod's own ranking.
-// dotnet run -c Release -- merge-mask <builds.json> [first seed] [last seed]
+// dotnet run -c Release -- merge-mask <builds.json> [first seed] [last seed] [group|near|self]
 //
 // For each hero: hold one ten-win build out; the player "owns" some of its cards plus decoys (hero
 // cards not in that build, hero-wide share within ±2 points of a build card); 35-75% of the owned
@@ -7,6 +7,10 @@
 // the other owned cards (ShopActionAdvisor.Fits, i.e. TenWinFitAdvisor.Rank), and apply the buy rule
 // used for new cards (BuyThreshold by the other owned kinds, at least the hero-wide share).
 // Passing card = suggested merge. Reports how many passing cards stay in the held-out build.
+// Default "group": the held-out build's whole linked group (builds joined at Jaccard >= 0.6, as in
+// the new-card test weights_eval.py) is left out, so near copies of it cannot lift the score.
+// "near": only builds >= 0.6 like it; "self": the build alone. Cards of one build are counted
+// separately, so the 95% range may be narrower than the truth.
 using System.Globalization;
 using BazaarPlusPlus.Game.ChoiceGuide;
 using Newtonsoft.Json.Linq;
@@ -35,6 +39,9 @@ static class MergeMask
                     c[real ? 2 : 3]++;
             }
         }
+        var mode = args.Length > 4 ? args[4] : "group";
+        long removed = 0, trials = 0;
+        var gid = library.ToDictionary(p => p.Key, p => Groups(p.Value));
         for (var seed = first; seed <= last; seed++)
         {
             var rnd = new Random(seed);
@@ -46,7 +53,8 @@ static class MergeMask
                 {
                     var j = rnd.Next(all.Length);
                     var target = all[j];
-                    var others = all.Where((_, i) => i != j).ToArray();
+                    var others = Exclude(all, j, mode, gid[hero]);
+                    removed += all.Length - 1 - others.Length; trials++;
                     var total = rnd.Next(4, 13);
                     var realCount = Math.Clamp((int)Math.Round(total * (0.35 + 0.40 * rnd.NextDouble())), 1, target.Count);
                     var real = target.OrderBy(_ => rnd.Next()).Take(realCount).ToList();
@@ -77,6 +85,7 @@ static class MergeMask
                 }
             }
         }
+        Console.WriteLine($"mode {mode}, near builds removed per trial {(double)removed / trials:F1}");
         Console.WriteLine($"seeds {first}-{last}, 8 heroes x 40 held-out builds per seed, owned 4-12 cards with 35-75% from the build");
         Console.WriteLine("| 다른 가진 카드 종류 | 평가 카드(남는/섞인) | 무작위 적중(남는 비율) | 기준 넘은 카드 | 그중 남는 카드 | 95% 범위 | 섞인 카드 중 기준 넘음 | 통과 |");
         Console.WriteLine("|---|---|---|---|---|---|---|---|");
@@ -93,6 +102,25 @@ static class MergeMask
             );
         }
         return 0;
+    }
+
+    static double Jac(IReadOnlyCollection<Guid> a, IReadOnlyCollection<Guid> b)
+    {
+        var n = a.Count(b.Contains);
+        return (double)n / (a.Count + b.Count - n);
+    }
+    static IReadOnlyCollection<Guid>[] Exclude(IReadOnlyCollection<Guid>[] all, int j, string mode, int[] g) =>
+        mode == "self" ? all.Where((_, i) => i != j).ToArray()
+        : mode == "near" ? all.Where((b, i) => i != j && Jac(b, all[j]) < 0.6).ToArray()
+        : all.Where((_, i) => g[i] != g[j]).ToArray();
+    static int[] Groups(IReadOnlyCollection<Guid>[] all)
+    {
+        var p = Enumerable.Range(0, all.Length).ToArray();
+        int Find(int i) { while (p[i] != i) i = p[i] = p[p[i]]; return i; }
+        for (var a = 0; a < all.Length; a++)
+            for (var b = a + 1; b < all.Length; b++)
+                if (Jac(all[a], all[b]) >= 0.6) p[Find(a)] = Find(b);
+        return Enumerable.Range(0, all.Length).Select(Find).ToArray();
     }
 
     static (double, double) Wilson(int hits, int n)
