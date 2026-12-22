@@ -41,9 +41,23 @@ public sealed class EngineFighter(GameData data) : IFighter
     /// 조합끼리 승패가 갈리거나 하나라도 막히면 그 전투는 계산 불가로 본다(시드 단위, 엔진의 WinRange보다 엄격함).
     /// 갈리지 않으면 기본 조합 결과를 쓴다.
     /// </summary>
-    private SimulationResult Sim(BattleData battle, int seed)
+    private SimulationResult Sim(BattleData battle, int seed) => Sim(battle, seed, out _);
+
+    /// <summary>Sim과 같고, 기본 조합 계산이 끝났을 때 상대 체력 비율(0~1)도 낸다(계산 불가면 NaN).</summary>
+    private SimulationResult Sim(BattleData battle, int seed, out double foeHealth)
     {
-        var r = Engine.Simulate(battle, data.Cards, seed);
+        foeHealth = double.NaN;
+        SimulationResult r;
+        try
+        {
+            var engine = new Engine(battle, data.Cards, seed);
+            r = engine.Run();
+            foeHealth = Math.Clamp(engine.Opponent.V[Attr.Health] / Math.Max(1.0, engine.Opponent.V[Attr.HealthMax]), 0, 1);
+        }
+        catch (UnsupportedEffectException e)
+        {
+            r = new SimulationResult(Outcome.Unsupported, 0, e.Message);
+        }
         if (!r.Transformed || r.Outcome == Outcome.Unsupported)
             return r;
         var wins = r.Outcome == Outcome.PlayerWins;
@@ -157,6 +171,9 @@ public sealed class EngineFighter(GameData data) : IFighter
         return result;
     }
 
+    /// <summary>진 전투 점수에 더하는 「상대에게 입힌 체력 비율」의 무게(RUNAI_MARGIN, 천분율, 기본 0). 0.7 미만만 받는다.</summary>
+    public static readonly double MarginWeight = Math.Min(0.69, (int.TryParse(Environment.GetEnvironmentVariable("RUNAI_MARGIN"), out var m) ? m : 0) / 1000.0);
+
     /// <summary>
     /// 앞보기용 점수: 이기면 1, 지면 버틴 시간 비율의 0.3배(30초 = 0.3). 모두 지는 보드끼리도 비교되게 한다.
     /// 상대·시드 중 하나라도 계산 불가면 점수를 만들지 않는다(Score=null, Reason=막은 효과).
@@ -169,9 +186,10 @@ public sealed class EngineFighter(GameData data) : IFighter
             for (var k = 0; k < seeds; k++)
             {
                 SimulationResult r;
+                double foe;
                 try
                 {
-                    r = Sim(Build(s, opponents[i]), baseSeed + i * 7919 + k);
+                    r = Sim(Build(s, opponents[i]), baseSeed + i * 7919 + k, out foe);
                 }
                 catch (Exception e)
                 {
@@ -180,7 +198,9 @@ public sealed class EngineFighter(GameData data) : IFighter
                 if (r.Outcome == Outcome.Unsupported)
                     return (null, r.Reason ?? "?");
                 total++;
-                sum += r.Outcome == Outcome.PlayerWins ? 1 : 0.3 * Math.Min(1.0, r.Frames / 600.0);
+                // 진 전투: 버틴 시간 × 0.3에 MarginWeight × (상대에게 입힌 체력 비율)을 더한다. 진 전투 점수는 0.3 + MarginWeight < 1로 이긴 전투(1)를 넘지 않는다.
+                sum += r.Outcome == Outcome.PlayerWins ? 1
+                    : 0.3 * Math.Min(1.0, r.Frames / 600.0) + (MarginWeight > 0 && !double.IsNaN(foe) ? MarginWeight * (1 - foe) : 0);
             }
         return total == 0 ? (null, "상대 없음") : (sum / total, null);
     }
