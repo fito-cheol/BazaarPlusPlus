@@ -130,7 +130,14 @@ internal sealed class ShopFitBadges : MonoBehaviour
         var action = ShopActionAdvisor.Recommend(
             library.Select(build => build.TemplateIdSet).ToArray(),
             owned,
-            walk.Shop.Select(card => new ShopOffer(card.TemplateId, Price(card, "BuyPrice"), SizeOf(card.Size), economy.Contains(card.TemplateId))).ToArray(),
+            walk.Shop.Select(card =>
+                    new ShopOffer(card.TemplateId, Price(card, "BuyPrice"), SizeOf(card.Size), economy.Contains(card.TemplateId))
+                    {
+                        Sell = Price(card, "SellPrice"),
+                        Gain = economy.Contains(card.TemplateId) ? ShopCardTraits.Gain(card.TemplateId, card.Tier?.ToString()) : null,
+                    }
+                )
+                .ToArray(),
             gold,
             free,
             tomorrow,
@@ -148,7 +155,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
             ("kind", action.Kind.ToString())
         );
         // The lines, the gold badge and the gold slot all point at the suggested card.
-        var chosen = action.Kind == ShopActionKind.Buy ? action.Card!.TemplateId : (Guid?)null;
+        var chosen = action.Kind is ShopActionKind.Buy or ShopActionKind.EconomyBuy ? action.Card!.TemplateId : (Guid?)null;
         var placement = chosen is { } pick ? PlacementFor(pick) : null;
         if (placement != null)
             (_targetSlot, _slotLogged) = ((placement.Slot, placement.Size), false);

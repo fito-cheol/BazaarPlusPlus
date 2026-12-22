@@ -11,6 +11,8 @@ using BazaarPlusPlus.Game.ChoiceGuide;
 using BazaarPlusPlus.GameInterop.StaticCards;
 using BazaarGameShared.Domain.Cards;
 using BazaarGameShared.Domain.Cards.Interfaces;
+using BazaarGameShared.Domain.Prerequisites.Conditionals;
+using BazaarGameShared.Domain.Targeting;
 
 namespace BazaarPlusPlus.Game.LiveBuildPanel;
 
@@ -100,23 +102,41 @@ internal static class ShopCardTraits
         )
             return null;
         var gains = new List<EconomyGain>();
+        Guid? walletItem = null;
+        (Guid Id, int Amount)? onSold = null;
+        int Amount(TActionCardModifyAttribute modify) =>
+            modify.Value switch
+            {
+                TFixedValue fixedValue => (int)fixedValue.Value,
+                TReferenceValueCardAttribute reference => (int)(card.GetAttributeBaseValueAtTier(reference.AttributeType, tier) ?? 0),
+                _ => 0,
+            };
         foreach (var ability in ((TCardBase)card).Abilities.Values)
         {
             if (ability == null)
                 continue;
             var day = Has<TTriggerOnDayStarted>(ability.Trigger);
             var hour = Has<TTriggerOnHourStarted>(ability.Trigger);
+            // Items on level-up are left out (the management rule): they are not a daily gain.
+            if (ability.Trigger is TTriggerOnPlayerAttributeChanged { AttributeType: EPlayerAttributeType.Level })
+                continue;
+            // Money Tree: this card's sell price rises when a given item (Spare Change) is sold.
+            if (
+                ability.Trigger is TTriggerOnCardSold { Subject: TTargetCardTriggerSource { Conditions: TCardConditionalId { IsNot: false, Id: var soldId } } }
+                && ability.Action is TActionCardModifyAttribute { AttributeType: ECardAttributeType.SellPrice } soldModify
+            )
+            {
+                if (onSold != null || Amount(soldModify) <= 0)
+                    return null;
+                onSold = (soldId, Amount(soldModify));
+                continue;
+            }
             foreach (var action in Flatten(ability.Action))
             {
                 switch (action)
                 {
                     case TActionCardModifyAttribute { AttributeType: ECardAttributeType.SellPrice } modify when day || hour:
-                        var amount = modify.Value switch
-                        {
-                            TFixedValue fixedValue => (int)fixedValue.Value,
-                            TReferenceValueCardAttribute reference => (int)(card.GetAttributeBaseValueAtTier(reference.AttributeType, tier) ?? 0),
-                            _ => 0,
-                        };
+                        var amount = Amount(modify);
                         if (amount <= 0)
                             return null;
                         gains.Add(new EconomyGain(day ? EconomyEarn.SellPerDay : EconomyEarn.SellPerHour, amount));
@@ -134,7 +154,8 @@ internal static class ShopCardTraits
                         var price = (int)(sell > 0 ? sell : spawned.GetAttributeBaseValueAtTier(ECardAttributeType.BuyPrice, tier) ?? 0);
                         if (price <= 0)
                             return null;
-                        gains.Add(new EconomyGain(EconomyEarn.WalletPerDay, (int)limit.Value * price));
+                        walletItem = ids[0];
+                        gains.Add(new EconomyGain(EconomyEarn.WalletPerDay, (int)limit.Value * price) { Items = (int)limit.Value });
                         break;
                     case TActionGameSpawnCards:
                     case TActionPlayerModifyAttribute { AttributeType: EPlayerAttributeType.Gold or EPlayerAttributeType.Income }:
@@ -142,7 +163,14 @@ internal static class ShopCardTraits
                 }
             }
         }
-        return gains.Count == 1 ? gains[0] : null;
+        if (gains.Count != 1)
+            return null;
+        if (onSold is not { } sold)
+            return gains[0];
+        // The bonus counts only when the items it waits for are the ones this card gives daily.
+        return sold.Id == walletItem
+            ? gains[0] with { Amount = gains[0].Amount + gains[0].Items * sold.Amount, SellItems = true }
+            : null;
     }
 
     private static IEnumerable<object> Constraints(TSpawnContextQuery query) =>

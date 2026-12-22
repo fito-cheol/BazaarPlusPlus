@@ -5,6 +5,8 @@ namespace LiveBuildPanel.Tests;
 
 public sealed class EconomyValueTests
 {
+    // Money Tree rows use the management correction (Spare Change sold the same day adds +2/4/6/8
+    // to the tree's sell price per change): 3/6/9/12 a day, break-even 1/1/1.33/2.
     // Answer key: the 15 rows of tools/strategy-knowledge/economy-cards.jsonl (8a0827dc) that have
     // breakeven_days. Gains were read from card data by the same rule as ShopCardTraits (0 mismatches).
     public static readonly object[][] Table =
@@ -20,10 +22,10 @@ public sealed class EconomyValueTests
         new object[] { "e-0036 Chimeric Egg Silver", 4, 2, EconomyEarn.SellPerDay, 4, 0.5 },
         new object[] { "e-0037 Chimeric Egg Gold", 8, 4, EconomyEarn.SellPerDay, 4, 1.0 },
         new object[] { "e-0038 Chimeric Egg Diamond", 16, 8, EconomyEarn.SellPerDay, 4, 2.0 },
-        new object[] { "e-0108 Money Tree Bronze", 6, 3, EconomyEarn.WalletPerDay, 1, 3.0 },
-        new object[] { "e-0109 Money Tree Silver", 12, 6, EconomyEarn.WalletPerDay, 2, 3.0 },
-        new object[] { "e-0110 Money Tree Gold", 24, 12, EconomyEarn.WalletPerDay, 3, 4.0 },
-        new object[] { "e-0111 Money Tree Diamond", 48, 24, EconomyEarn.WalletPerDay, 4, 6.0 },
+        new object[] { "e-0108 Money Tree Bronze", 6, 3, EconomyEarn.WalletPerDay, 3, 1.0 },
+        new object[] { "e-0109 Money Tree Silver", 12, 6, EconomyEarn.WalletPerDay, 6, 1.0 },
+        new object[] { "e-0110 Money Tree Gold", 24, 12, EconomyEarn.WalletPerDay, 9, 1.33 },
+        new object[] { "e-0111 Money Tree Diamond", 48, 24, EconomyEarn.WalletPerDay, 12, 2.0 },
     };
 
     [Theory]
@@ -50,6 +52,13 @@ public sealed class EconomyValueTests
         );
         Assert.True(EconomyValue.HeldInCard(new EconomyGain(EconomyEarn.SellPerHour, 2)));
         Assert.False(EconomyValue.HeldInCard(new EconomyGain(EconomyEarn.WalletPerDay, 3)));
+    }
+
+    [Fact]
+    public void MoneyTreeSaysTheConditionAndHowManyChangeItems()
+    {
+        var gain = new EconomyGain(EconomyEarn.WalletPerDay, 3) { Items = 1, SellItems = true };
+        Assert.Equal("buy Money Tree · selling the change daily, breaks even in 1 day(s)", EconomyValue.Describe("Money Tree", 6, 3, gain));
     }
 
     [Fact]

@@ -18,7 +18,14 @@ public enum EconomyEarn
 }
 
 /// <summary>A single, fixed gain read from the card definition at the card's tier.</summary>
-public sealed record EconomyGain(EconomyEarn Earn, int Amount);
+public sealed record EconomyGain(EconomyEarn Earn, int Amount)
+{
+    /// <summary>Items the card adds each day; each needs a free slot.</summary>
+    public int Items { get; init; }
+
+    /// <summary>The amount assumes those items are sold the same day (Money Tree).</summary>
+    public bool SellItems { get; init; }
+}
 
 /// <summary>
 /// Break-even of an economy card from card data only: (buy - sell) / gain. Cards whose gain is not
@@ -40,16 +47,22 @@ public static class EconomyValue
             return null;
         var count = Math.Max(1, (int)Math.Ceiling(even - 1e-9));
         var buyText = string.Format(CultureInfo.InvariantCulture, T("buy {0}", "{0} 사기"), name);
-        return gain.Earn == EconomyEarn.SellPerHour
-            ? buyText
+        if (gain.Earn == EconomyEarn.SellPerHour)
+            return buyText
                 + string.Format(
                     CultureInfo.InvariantCulture,
                     T(" · sell price +{0} each hour start · even after {1}", " · 시간 시작 때마다 판매가 +{0} · {1}번이면 본전"),
                     N(gain.Amount),
                     N(count)
-                )
-            : buyText
-                + string.Format(CultureInfo.InvariantCulture, T(" · breaks even in {0} day(s)", " · {0}일이면 본전"), N(count));
+                );
+        return buyText
+            + string.Format(
+                CultureInfo.InvariantCulture,
+                gain.SellItems
+                    ? T(" · selling the change daily, breaks even in {0} day(s)", " · 잔돈을 매일 팔면 {0}일이면 본전")
+                    : T(" · breaks even in {0} day(s)", " · {0}일이면 본전"),
+                N(count)
+            );
     }
 
     /// <summary>Money held in the card's sell price, not in the wallet.</summary>
