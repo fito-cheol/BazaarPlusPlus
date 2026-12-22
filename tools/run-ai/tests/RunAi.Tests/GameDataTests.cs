@@ -1,0 +1,108 @@
+using RunAi;
+using Xunit;
+
+namespace RunAi.Tests;
+
+/// <summary>
+/// 게임이 내려받은 카드 자료(local/GameData.db, `dotnet run --project src/RunAi -- prepare`로 복사)가 있어야 하는 시험.
+/// </summary>
+public class GameDataTests
+{
+    private static readonly Lazy<GameData> Data = new(() =>
+    {
+        var path = Path.Combine(Root(), "local", "GameData.db");
+        Assert.True(File.Exists(path), "먼저 prepare로 local/GameData.db를 만드세요.");
+        return new GameData(path);
+    });
+
+    private static string Root()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+            if (File.Exists(Path.Combine(dir.FullName, "split.json")) && Directory.Exists(Path.Combine(dir.FullName, "decode")))
+                return dir.FullName;
+        throw new DirectoryNotFoundException();
+    }
+
+    private static Rules MakeRules() => new(Data.Value, new OpponentPool([new Opponent { Label = "빈 보드", Day = 1, Attributes = new() { ["Health"] = 1, ["HealthMax"] = 1 } }]));
+
+    private sealed class Always(bool win) : IFighter
+    {
+        public int Count;
+        public (bool Won, bool Computed) Fight(RunState run, Opponent opponent, Random rng)
+        {
+            Count++;
+            return (win, true);
+        }
+    }
+
+    [Fact]
+    public void Standard_prices_follow_the_game_mode_table()
+    {
+        Assert.Equal(2, Data.Value.Price("Item", 1, 0, buy: true));
+        Assert.Equal(16, Data.Value.Price("Item", 2, 2, buy: true));
+        Assert.Equal(1, Data.Value.Price("Item", 1, 0, buy: false));
+        Assert.Equal(5, Data.Value.Price("Skill", 2, 0, buy: true));
+    }
+
+    [Fact]
+    public void New_run_starts_with_recorded_values_and_three_encounters()
+    {
+        var s = MakeRules().NewRun("Jules", new Random(1));
+        Assert.Equal((15, 5, 20, 300, 1), (s.Gold, s.Income, s.Prestige, s.HealthMax, s.Level));
+        Assert.Equal(Phase.Choice, s.Phase);
+        Assert.Equal(3, s.Offers.Count);
+    }
+
+    [Fact]
+    public void Losing_every_pvp_uses_fates_once_then_ends()
+    {
+        var rules = MakeRules();
+        var r = Runner.Play(rules, new RandomAgent(), new Always(false), 3, "Karnok");
+        Assert.True(r.Finished);
+        Assert.Equal(0, r.Victories);
+        // 명성 20: 1+2+3+4+5=15, 6일째 패배로 0 이하 → 운명(1) → 7일째 패배로 끝. 근거: 기록 명성 변화 -Day.
+        Assert.Equal(7, r.Defeats);
+    }
+
+    [Fact]
+    public void Winning_every_pvp_ends_at_ten_victories()
+    {
+        var r = Runner.Play(MakeRules(), new RandomAgent(), new Always(true), 5, "Jules");
+        Assert.True(r.Finished);
+        Assert.Equal(Rules.VictoriesToWin, r.Victories);
+        Assert.Equal(0, r.Illegal);
+    }
+
+    [Fact]
+    public void Random_runs_finish_without_illegal_moves()
+    {
+        var rules = MakeRules();
+        for (var seed = 1; seed <= 20; seed++)
+        {
+            var r = Runner.Play(rules, new RandomAgent(), new CoinFighter(), seed, seed % 2 == 0 ? "Jules" : "Karnok");
+            Assert.True(r.Finished, $"시드 {seed}가 {r.Steps}걸음에서 멈춤");
+            Assert.Equal(0, r.Illegal);
+        }
+    }
+
+    [Fact]
+    public void Level_up_happens_at_eight_experience()
+    {
+        var rules = MakeRules();
+        var s = rules.NewRun("Jules", new Random(2));
+        var rng = new Random(2);
+        var fighter = new Always(true);
+        // 시작 경험치 2 + 시간마다 1: 6시간이 지나면 8이 되어 레벨 2.
+        while (s.Day == 1 && s.Phase != Phase.Done)
+        {
+            var legal = rules.Legal(s).Where(a => a.Kind is "Encounter" or "Exit").ToList();
+            rules.Apply(s, legal.Count > 0 ? legal[0] : rules.Legal(s)[0], fighter, rng);
+        }
+        Assert.True(s.Level >= 2);
+    }
+
+    private sealed class CoinFighter : IFighter
+    {
+        public (bool Won, bool Computed) Fight(RunState run, Opponent opponent, Random rng) => (rng.NextDouble() < 0.5, true);
+    }
+}

@@ -119,7 +119,16 @@ public sealed class Spawner(GameData data)
         return Math.Clamp(tier, low, high);
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, List<string>> CandidateCache = new();
+
+    /// <summary>후보 목록은 묶음 정의·영웅·제외 목록에만 달려 있어 캐시한다.</summary>
     private List<string> Candidates(JsonElement group, RunState run, HashSet<string> queryBehaviors)
+    {
+        var key = $"{run.Hero}|{run.Excluded.Count}|{string.Join(",", queryBehaviors.Order())}|{group.GetRawText()}";
+        return CandidateCache.GetOrAdd(key, _ => Compute(group, run, queryBehaviors));
+    }
+
+    private List<string> Compute(JsonElement group, RunState run, HashSet<string> queryBehaviors)
     {
         var result = new List<string>();
         if (!group.TryGetProperty("Filters", out var filters) || filters.ValueKind != JsonValueKind.Array)

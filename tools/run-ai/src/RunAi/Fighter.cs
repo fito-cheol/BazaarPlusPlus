@@ -68,6 +68,43 @@ public sealed class EngineFighter(GameData data) : IFighter
         return (rng.NextDouble() < 0.5, false);
     }
 
+    /// <summary>
+    /// 앞보기용 점수: 이기면 1, 지면 버틴 시간 비율의 0.3배(30초 = 0.3). 모두 지는 보드끼리도 비교되게 한다.
+    /// 계산 불가는 0점으로 센다.
+    /// </summary>
+    public double Score(RunState s, IReadOnlyList<Opponent> opponents, int seeds, int baseSeed) =>
+        ScoreDetail(s, opponents, seeds, baseSeed).Score;
+
+    public (double Score, double Uncomputable) ScoreDetail(RunState s, IReadOnlyList<Opponent> opponents, int seeds, int baseSeed)
+    {
+        double sum = 0;
+        int total = 0, blocked = 0;
+        for (var i = 0; i < opponents.Count; i++)
+            for (var k = 0; k < seeds; k++)
+            {
+                SimulationResult r;
+                try
+                {
+                    r = Engine.Simulate(Build(s, opponents[i]), data.Cards, baseSeed + i * 7919 + k);
+                }
+                catch (Exception)
+                {
+                    total++;
+                    blocked++;
+                    continue;
+                }
+                total++;
+                // 계산 불가는 0점: 엔진이 계산할 수 없는 보드를 AI가 피하게 한다(가상 판이 동전 던지기로 흐르지 않게).
+                if (r.Outcome == Outcome.Unsupported)
+                {
+                    blocked++;
+                    continue;
+                }
+                sum += r.Outcome == Outcome.PlayerWins ? 1 : 0.3 * Math.Min(1.0, r.Frames / 600.0);
+            }
+        return total == 0 ? (0.3, 0) : (sum / total, (double)blocked / total);
+    }
+
     /// <summary>앞보기용 승률: 상대 여럿 × 시드 여럿. 계산 불가는 빼고, 모두 불가면 0.5.</summary>
     public double WinRate(RunState s, IReadOnlyList<Opponent> opponents, int seeds, int baseSeed)
     {

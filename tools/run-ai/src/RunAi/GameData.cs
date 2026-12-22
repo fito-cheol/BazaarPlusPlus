@@ -52,6 +52,8 @@ public sealed class GameData
             }
         }
         foreach (var card in Cards.EnumerateObject())
+            _index[card.Name] = card.Value;
+        foreach (var card in Cards.EnumerateObject())
         {
             var type = Str(card.Value, "Type");
             if (type == "Item")
@@ -73,8 +75,12 @@ public sealed class GameData
         return rows;
     }
 
-    public JsonElement Card(string id) => Cards.GetProperty(id.ToLowerInvariant());
-    public bool HasCard(string id) => Cards.TryGetProperty(id.ToLowerInvariant(), out _);
+    // JsonElement.GetProperty는 속성을 차례로 훑으므로(카드 3,209장) 사전으로 색인한다.
+    private readonly Dictionary<string, JsonElement> _index = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int, int)> _tierRange = new();
+
+    public JsonElement Card(string id) => _index[id];
+    public bool HasCard(string id) => _index.ContainsKey(id);
 
     public static string Str(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
@@ -87,7 +93,9 @@ public sealed class GameData
     public static int SizeOf(string size) => size switch { "Small" => 1, "Medium" => 2, "Large" => 3, _ => 2 };
 
     /// <summary>카드가 가진 가장 낮은·높은 등급.</summary>
-    public (int Low, int High) TierRange(string id)
+    public (int Low, int High) TierRange(string id) => _tierRange.GetOrAdd(id, ComputeTierRange);
+
+    private (int Low, int High) ComputeTierRange(string id)
     {
         var card = Card(id);
         var low = Array.IndexOf(Tiers, Str(card, "StartingTier"));

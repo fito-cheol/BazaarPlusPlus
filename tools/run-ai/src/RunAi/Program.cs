@@ -39,26 +39,46 @@ switch (args.FirstOrDefault())
         var test = args[2] == "test";
         var (from, to) = (int.Parse(args[3]), int.Parse(args[4]));
         var (rules, fighter, _) = Load(test);
-        var agent = MakeAgent(agentName, rules, fighter);
         var dir = Path.Combine(local, "play");
         Directory.CreateDirectory(dir);
         var path = Path.Combine(dir, $"{agentName}-{args[2]}-{from}-{to}.jsonl");
         using var w = new StreamWriter(path);
         var sw = Stopwatch.StartNew();
-        for (var seed = from; seed <= to; seed++)
+        var gate = new object();
+        // 판마다 에이전트를 새로 만들고(캐시 분리) 여러 판을 동시에 돌린다. 시드가 같으면 결과도 같다.
+        Parallel.For(from, to + 1, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 4) }, seed =>
         {
             var hero = Heroes[seed % Heroes.Length];
-            var r = Runner.Play(rules, agent, fighter, seed, hero, keepLog: seed == from);
-            w.WriteLine(JsonSerializer.Serialize(r, json));
-            w.Flush();
-            Console.WriteLine($"{agentName} {args[2]} 시드 {seed} {hero}: {r.Victories}승 {r.Defeats}패 {r.Day}일 걸음 {r.Steps} 끝남={r.Finished} 불법={r.Illegal} 계산 불가 {r.Uncomputed}/{r.Fights} ({sw.Elapsed.TotalSeconds:F0}초)");
+            var r = Runner.Play(rules, MakeAgent(agentName, rules, fighter), fighter, seed, hero, keepLog: true);
+            lock (gate)
+            {
+                w.WriteLine(JsonSerializer.Serialize(r, json));
+                w.Flush();
+                Console.WriteLine($"{agentName} {args[2]} 시드 {seed} {hero}: {r.Victories}승 {r.Defeats}패 {r.Day}일 걸음 {r.Steps} 끝남={r.Finished} 불법={r.Illegal} 계산 불가 {r.Uncomputed}/{r.Fights} ({sw.Elapsed.TotalSeconds:F0}초)");
+            }
+        });
+        return 0;
+    }
+    case "bench":
+    {
+        var sw = Stopwatch.StartNew();
+        var (rules, fighter, _) = Load(test: false);
+        Console.WriteLine($"불러오기 {sw.Elapsed.TotalSeconds:F1}초");
+        foreach (var seed in Enumerable.Range(1, 5))
+        {
+            sw.Restart();
+            var r = Runner.Play(rules, new RandomAgent(), new CoinFighter(), seed, "Jules");
+            Console.WriteLine($"무작위·동전 시드 {seed}: {r.Steps}걸음 {sw.Elapsed.TotalSeconds:F2}초");
         }
         return 0;
     }
+    case "score":
+        // score <dev|test> ai random tenwin
+        return Scoring.Run(Path.Combine(local, "play"), args[1], args.Skip(2).ToArray());
     case "replay":
         return ReplayCheck.Run(new GameData(Path.Combine(local, "GameData.db")), Path.Combine(local, "decisions"));
     default:
-        Console.Error.WriteLine("사용법: prepare | smoke [agent] [seed] [hero] | play <agent> <dev|test> <from> <to> | replay");
+        Console.Error.WriteLine("사용법: prepare | smoke [agent] [seed] [hero] | play <agent> <dev|test> <from> <to> | replay | score <dev|test> <agents...>");
         return 2;
 }
 
@@ -96,6 +116,11 @@ static string FindRoot()
         if (File.Exists(Path.Combine(dir.FullName, "split.json")) && Directory.Exists(Path.Combine(dir.FullName, "decode")))
             return dir.FullName;
     throw new DirectoryNotFoundException("tools/run-ai 폴더를 찾지 못했습니다.");
+}
+
+sealed class CoinFighter : IFighter
+{
+    public (bool Won, bool Computed) Fight(RunState run, Opponent opponent, Random rng) => (rng.NextDouble() < 0.5, true);
 }
 
 partial class Program
