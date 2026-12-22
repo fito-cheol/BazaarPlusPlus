@@ -9,6 +9,7 @@ using BazaarPlusPlus.GameInterop.LiveCards;
 using BazaarPlusPlus.Infrastructure;
 using BazaarPlusPlus.Infrastructure.Logging;
 using BazaarPlusPlus.Infrastructure.UiTokens;
+using BazaarPlusPlus.Localization;
 using TheBazaar;
 using UnityEngine;
 
@@ -112,39 +113,53 @@ internal sealed class ShopFitBadges : MonoBehaviour
         TenWinPlacement? PlacementFor(Guid candidate) =>
             TenWinPlacementAdvisor.Recommend(library, owned, candidate, slots, unlocked);
 
-        // Sell only cards outside the reference build of the badge's first new card.
-        var firstNew = result.Fits.FirstOrDefault(fit => fit.MatchCount > 0 && !owned.Contains(fit.TemplateId));
-        var keep = firstNew != null ? PlacementFor(firstNew.TemplateId)?.Build.TemplateIdSet : null;
         // Room on the board plus the stash: a bought card can wait in either.
-        int? free = unlocked is { } mask
+        var stashMask = TheBazaar.Data.Run?.Player?.Stash?.Container is { } stash
+            ? (int)(stash.UnlockedSockets & TenWinPlacementAdvisor.AllUnlocked)
+            : (int?)null;
+        int? free = unlocked is { } mask && stashMask is { } stashOpen
             ? CountBits(mask) - walk.Board.Sum(card => SizeOf(card.Size))
-                + (TheBazaar.Data.Run?.Player?.Stash?.Container is { } stash
-                    ? CountBits((int)(stash.UnlockedSockets & TenWinPlacementAdvisor.AllUnlocked))
-                        - walk.Stash.Sum(card => SizeOf(card.Size))
-                    : 0)
+                + CountBits(stashOpen) - walk.Stash.Sum(card => SizeOf(card.Size))
             : null;
+        var traits = walk.Board.Concat(walk.Stash).Select(card => ShopCardTraits.Of(card.TemplateId)).ToArray();
+        var tomorrow = new TomorrowItems(
+            traits.Sum(t => t.DaySpawn),
+            traits.Any(t => t.DaySpawnUnknown),
+            traits.Count(t => t.HourSpawn)
+        );
+        var economy = walk.Shop.Where(card => ShopCardTraits.Of(card.TemplateId).Economy).Select(card => card.TemplateId).ToHashSet();
+        var day = TheBazaar.Data.Run?.Day is { } runDay ? (int)runDay : (int?)null;
         var action = ShopActionAdvisor.Recommend(
-            result,
-            walk.Board.Concat(walk.Stash)
-                .Select(card => new ShopActionCard(card.TemplateId, Price(card, "SellPrice"), SizeOf(card.Size)))
-                .ToArray(),
-            walk.Shop.Select(card => new ShopActionCard(card.TemplateId, Price(card, "BuyPrice"), SizeOf(card.Size))).ToArray(),
+            library.Select(build => build.TemplateIdSet).ToArray(),
+            owned,
+            walk.Shop.Select(card => new ShopOffer(card.TemplateId, Price(card, "BuyPrice"), SizeOf(card.Size), economy.Contains(card.TemplateId))).ToArray(),
             gold,
             free,
-            keep
+            tomorrow,
+            ShopActionAdvisor.GoldTarget(walk.Hero?.ToString(), day)
         );
-        // The line, the gold badge and the gold slot all point at the suggested card.
-        var chosen =
-            action.Kind is ShopActionKind.Buy or ShopActionKind.SellThenBuy ? action.Card!.TemplateId : (Guid?)null;
+        BppLog.InfoEvent(
+            new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.shop_action.slots"),
+            ("board_mask", unlocked),
+            ("stash_mask", stashMask),
+            ("free", free),
+            ("tomorrow", tomorrow.Count),
+            ("kind", action.Kind.ToString())
+        );
+        // The lines, the gold badge and the gold slot all point at the suggested card.
+        var chosen = action.Kind == ShopActionKind.Buy ? action.Card!.TemplateId : (Guid?)null;
         var placement = chosen is { } pick ? PlacementFor(pick) : null;
         if (placement != null)
             (_targetSlot, _slotLogged) = ((placement.Slot, placement.Size), false);
         else if (chosen != null)
             Diagnose("no_placement", walk.Hero?.ToString(), key);
-        _action = ShopActionAdvisor.Describe(
-            action,
-            LiveBuildPanel.ItemName,
-            placement != null ? TenWinPlacementAdvisor.SlotLabel(placement.Slot, placement.Size) : null
+        _action = string.Join(
+            "\n",
+            ShopActionAdvisor.Describe(
+                action,
+                LiveBuildPanel.ItemName,
+                placement != null ? TenWinPlacementAdvisor.SlotLabel(placement.Slot, placement.Size) : null
+            )
         );
         foreach (var card in walk.Shop)
         {
@@ -161,9 +176,11 @@ internal sealed class ShopFitBadges : MonoBehaviour
             _badges.Add(
                 new Badge(
                     controller,
-                    isTop && placement != null
-                        ? TenWinPlacementAdvisor.BadgeText(value, placement)
-                        : $"{value}%",
+                    economy.Contains(card.TemplateId)
+                        ? L.Resolve(new LocalizedTextSet("economy", "经济", null, "Ökonomie", "economia", "경제", "economia"))
+                        : isTop && placement != null
+                            ? TenWinPlacementAdvisor.BadgeText(value, placement)
+                            : $"{value}%",
                     isTop
                 )
             );
@@ -204,7 +221,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
         _style.fontSize = Mathf.Max(14, Screen.height / 45);
         if (_action != null)
         {
-            // One line, top centre, clear of the shop cards.
+            // At most two lines, top centre, clear of the shop cards.
             var line = _style.CalcSize(new GUIContent(_action));
             var plate = new Rect((Screen.width - line.x) / 2f - 10f, Screen.height * 0.06f, line.x + 20f, line.y + 6f);
             Fill(plate, InGameTheme.Plate);
