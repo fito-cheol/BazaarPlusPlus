@@ -71,6 +71,47 @@ public class EngineTests
 
     private static readonly string Damage = Act("TActionPlayerDamage", Foe);
 
+    // 오라가 더해지지 않은 기본값으로 넣은 보드(가상 판 AI). 옆 카드 피해 +5 오라와 최대 체력 +100 오라.
+    private const string NeighborDamage = """{"Id":"a","ActiveIn":"HandOnly","Prerequisites":null,"Action":{"$type":"TAuraActionCardModifyAttribute","AttributeType":"DamageAmount","Operation":"Add","Value":{"$type":"TFixedValue","Value":5.0},"Target":{"$type":"TTargetCardPositional","Origin":"Self","TargetMode":"Neighbor","IncludeOrigin":false,"Conditions":null}}}""";
+    private const string MoreHealth = """{"Id":"h","ActiveIn":"HandOnly","Prerequisites":null,"Action":{"$type":"TAuraActionPlayerModifyAttribute","AttributeType":"HealthMax","Operation":"Add","Value":{"$type":"TFixedValue","Value":100.0},"Target":{"$type":"TTargetPlayerRelative","TargetMode":"Self","Conditions":null}}}""";
+
+    private static Engine AuraBoard(bool attrsAreBase, out JsonDocument json)
+    {
+        json = JsonDocument.Parse("{\"w\":" + Definition(Ability(Fired, Damage))
+            + ",\"b\":{\"Tiers\":{\"Bronze\":{\"AbilityIds\":[],\"AuraIds\":[\"a\",\"h\"],\"Attributes\":{}}},\"Abilities\":{},\"Auras\":{\"a\":" + NeighborDamage + ",\"h\":" + MoreHealth + "}}}");
+        var stats = new Dictionary<string, int> { ["Health"] = 1000, ["HealthMax"] = 1000, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 };
+        var weapon = Card("w1", "w", socket: 0, attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 10)]);
+        var buffer = Card("b1", "b", socket: 1);
+        weapon.AttrsAreBase = buffer.AttrsAreBase = attrsAreBase;
+        return new Engine(new BattleData { Cards = [weapon, buffer], Player = new(stats), Opponent = new(stats), PlayerAttrsAreBase = attrsAreBase },
+            json.RootElement, 1);
+    }
+
+    [Fact]
+    public void 기본값으로_넣은_보드는_시작_때_오라를_더한다()
+    {
+        var engine = AuraBoard(attrsAreBase: true, out var json);
+        using (json)
+        {
+            Assert.Equal(15, engine.Find("w1")!.V[Attr.Id("DamageAmount")]);
+            Assert.Equal(1100, engine.Player.V[Attr.HealthMax]);
+            Assert.Equal(1100, engine.Player.V[Attr.Health]);
+            Assert.Equal(1000, engine.Opponent.V[Attr.HealthMax]);
+        }
+    }
+
+    [Fact]
+    public void 기록_값으로_넣은_보드는_오라가_이미_들어_있다고_본다()
+    {
+        // 기본(기록 값): 10과 1000을 오라 포함 값으로 보고 그대로 둔다. 가상 판 AI 보드를 이렇게 넣으면 오라가 사라진다(고치기 전 오류).
+        var engine = AuraBoard(attrsAreBase: false, out var json);
+        using (json)
+        {
+            Assert.Equal(10, engine.Find("w1")!.V[Attr.Id("DamageAmount")]);
+            Assert.Equal(1000, engine.Player.V[Attr.HealthMax]);
+        }
+    }
+
     [Fact]
     public void 아이템은_쿨다운이_끝난_다음_프레임에_효과를_낸다()
     {

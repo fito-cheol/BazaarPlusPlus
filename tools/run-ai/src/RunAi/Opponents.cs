@@ -13,6 +13,9 @@ public sealed class Opponent
     public string SourceRun { get; set; } = "";
     public string BattleId { get; set; } = "";
     public Dictionary<string, int> Attributes { get; set; } = [];
+
+    /// <summary>Attributes(체력 등)가 오라가 더해지지 않은 기본값인지. PvP 상대는 레벨표, 몬스터는 정의 값이라 기본값이다.</summary>
+    public bool AttrsAreBase { get; set; } = true;
     public List<CardData> Cards { get; set; } = [];
 
     /// <summary>몬스터 만남 카드 → monsters 표의 보드. 근거: TCardEncounterCombat.CombatantType.MonsterTemplateId.</summary>
@@ -61,6 +64,8 @@ public sealed class Opponent
             Size = GameData.Str(def, "Size"), Tier = GameData.Tiers[tier], Tags = GameData.Strs(def, "Tags"),
             HiddenTags = GameData.Strs(def, "HiddenTags"), Heroes = GameData.Strs(def, "Heroes"),
             Attrs = data.TierAttributes(template, tier),
+            // 등급 기본값이라 오라가 더해지지 않았다. 엔진이 거꾸로 구하지 않고 시작 때 오라를 더한다.
+            AttrsAreBase = true,
         };
     }
 }
@@ -177,7 +182,11 @@ public sealed class OpponentPool
                     if (it.TryGetProperty("attributes", out var attrs) && attrs.ValueKind == JsonValueKind.Object)
                         foreach (var a in attrs.EnumerateObject())
                             if (a.Value.ValueKind == JsonValueKind.Number)
+                            {
                                 card.Attrs[a.Name] = a.Value.GetInt32();
+                                // 기록 값(오라 포함)이 들어갔으면 엔진이 기본값을 거꾸로 구한다.
+                                card.AttrsAreBase = false;
+                            }
                     card.Enchant = GameData.Str(it, "enchant") is { Length: > 0 } e ? e : null;
                     if (card.Section is "Hand" or "Skills")
                         o.Cards.Add(card);

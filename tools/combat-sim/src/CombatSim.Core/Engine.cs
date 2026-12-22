@@ -110,6 +110,8 @@ public sealed class Engine
         Opponent.Hero = battle.OpponentHero;
         LoadPlayer(Player, battle.Player);
         LoadPlayer(Opponent, battle.Opponent);
+        Player.BaseGiven = battle.PlayerAttrsAreBase;
+        Opponent.BaseGiven = battle.OpponentAttrsAreBase;
         foreach (var data in battle.Cards)
             LoadCard(data);
         foreach (var player in new[] { Player, Opponent })
@@ -275,6 +277,7 @@ public sealed class Engine
             HiddenTags = [.. data.HiddenTags],
             Heroes = [.. data.Heroes],
             Enchant = data.Enchant,
+            BaseGiven = data.AttrsAreBase,
         };
         card.Tags = card.BaseTags;
         foreach (var (name, value) in data.Attrs)
@@ -529,7 +532,7 @@ public sealed class Engine
     }
 
     /// <summary>
-    /// 기록된 시작 값은 오라가 이미 더해진 값이다. 오라를 뺀 기본값을 거꾸로 구해
+    /// 기록된 시작 값은 오라가 이미 더해진 값이다(BaseGiven이면 기본값이라 건너뛴다). 오라를 뺀 기본값을 거꾸로 구해
     /// 전투 중 오라가 바뀌어도 다시 계산할 수 있게 한다.
     /// </summary>
     private void InferBases()
@@ -541,6 +544,9 @@ public sealed class Engine
         foreach (var entity in Entities())
         {
             (entity.Mods, entity.NextMods) = (entity.NextMods, entity.Mods);
+            // 기본값으로 받은 것은 거꾸로 구하지 않는다(오라는 아래 Recompute에서 더한다).
+            if (entity.BaseGiven)
+                continue;
             foreach (var attribute in entity.Mods.Select(m => m.Attribute).Distinct().ToList())
             {
                 if (Untouched.Contains(attribute) || attribute == Attr.CooldownMax)
@@ -558,7 +564,14 @@ public sealed class Engine
             if (entity is Card card && card.V[Attr.CooldownMax] > 0)
                 card.Base[Attr.CooldownMax] = InferCooldown(card);
         }
+        var fullHealth = new[] { Player, Opponent }.Where(p => p.BaseGiven && p.Base[Attr.Health] >= p.Base[Attr.HealthMax]).ToList();
         Recompute();
+        // 기본값으로 받은 플레이어는 가득 찬 체력으로 시작한다: 최대 체력 오라가 더해지면 체력도 그만큼 채운다(가정, 게임은 전투 시작 때 체력이 가득 참).
+        foreach (var p in fullHealth.Where(p => p.V[Attr.HealthMax] > p.V[Attr.Health]))
+        {
+            p.Base[Attr.Health] = p.V[Attr.HealthMax];
+            Recompute();
+        }
         // 저장된 남은 쿨다운이 쿨다운 최대값보다 길면 최대값에서 시작한다.
         // 관찰: Kitchen Scale 저장값 Cooldown=6000, CooldownMax=3000 → 1프레임에 2950.
         foreach (var card in _all.Where(c => c.V[Attr.CooldownMax] > 0 && c.V[Attr.Cooldown] > c.V[Attr.CooldownMax]))

@@ -80,6 +80,26 @@ public static class BoardCompare
                     + $"{Avg(bs.Select(b => (double)b.Skills.Count)):F1} | {Avg(items.Select(h => (double)h.Count(c => c.Enchant != null))):F1} | "
                     + $"{Avg(bs.Select(b => (double)b.HealthMax)):F0} | {Avg(bs.Select(b => Pairs(stats, b))):P0} |");
             }
+        if (Environment.GetEnvironmentVariable("RUNAI_BOARD_MODES") == "1")
+        {
+            Console.WriteLine();
+            Console.WriteLine("| 날 | 보드 | 수 | ㉠ 기록 값 승률 | ㉡ 기본값 + 고치기 전 승률 | ㉢ 기본값 + 고친 코드 승률 | ㉠ 준 피해 | ㉡ 준 피해 | ㉢ 준 피해 | ㉠ 받은 피해 | ㉡ 받은 피해 | ㉢ 받은 피해 |");
+            Console.WriteLine("|---|---|---|---|---|---|---|---|---|---|---|---|");
+            foreach (var day in days.Append(0))
+                foreach (var src in new[] { "사용자", "AI" })
+                {
+                    var bs = boards.Where(b => (day == 0 || b.Day == day) && b.Source == src).ToList();
+                    if (bs.Count == 0)
+                        continue;
+                    var cells = new List<string>();
+                    var res = new[] { Mode.Recorded, Mode.BaseOld, Mode.BaseNew }.Select(m => src == "AI" && m == Mode.Recorded ? null
+                        : bs.SelectMany(b => Fight(data, b, fightPool, m)).Where(f => f.Win != null).ToList()).ToList();
+                    string Rate(List<(bool? Win, double Dealt, double Taken, double Seconds)>? r) => r == null || r.Count == 0 ? "—" : $"{r.Count(f => f.Win == true) / (double)r.Count:P0} ({r.Count}전)";
+                    string Mean(List<(bool? Win, double Dealt, double Taken, double Seconds)>? r, Func<(bool? Win, double Dealt, double Taken, double Seconds), double> f) => r == null || r.Count == 0 ? "—" : $"{r.Average(f):F2}";
+                    Console.WriteLine($"| {(day == 0 ? "전체" : day)} | {src} | {bs.Count} | {string.Join(" | ", res.Select(Rate))} | {string.Join(" | ", res.Select(r => Mean(r, f => f.Dealt)))} | {string.Join(" | ", res.Select(r => Mean(r, f => f.Taken)))} |");
+                }
+            Console.WriteLine("㉠: 사용자 보드의 기록 값(오라·영구 강화·인챈트 포함). ㉡: 같은 카드·등급을 등급 기본값으로, 고치기 전처럼 오라 포함 값으로 넣음. ㉢: 등급 기본값을 기본값으로 넣어 오라를 더함. 인챈트는 ㉡㉢에서 뺌.");
+        }
         Console.WriteLine("가상 전투 승률: 그날에 가까운 연습 상대 8명 × 시드 3, 엔진 한 번. 산 값: 카드 정의의 등급별 구매가(표준표 포함). 등급 0=Bronze.");
         Console.WriteLine("10승 쌍 비율: 손 카드 두 장의 쌍 중 그 영웅 10승 빌드 하나에 함께 들어 있는 쌍의 비율. AI 보드에는 인챈트·버프 속성이 없다(가상 판이 모델링하지 않음).");
         return 0;
@@ -92,6 +112,7 @@ public static class BoardCompare
     {
         Id = "p" + c.Id, Template = c.Template, Name = c.Name, Type = c.Type, IsPlayer = true, Section = c.Section, Socket = c.Socket,
         Size = c.Size, Tier = c.Tier, Enchant = c.Enchant, Tags = c.Tags, HiddenTags = c.HiddenTags, Heroes = c.Heroes, Attrs = new(c.Attrs),
+        AttrsAreBase = c.AttrsAreBase,
     };
 
     private static double Pairs(TenWinStats stats, Board b)
@@ -109,8 +130,25 @@ public static class BoardCompare
         return pairs == 0 ? double.NaN : hit / (double)pairs;
     }
 
-    private static IEnumerable<(bool? Win, double Dealt, double Taken, double Seconds)> Fight(GameData data, Board b, OpponentPool pool)
+    /// <summary>내 쪽 보드를 넣는 방식. Recorded = 기록 값(오라·강화·인챈트 포함), BaseOld = 등급 기본값을 기록 값처럼 넣음(고치기 전 AI와 같음),
+    /// BaseNew = 등급 기본값을 기본값으로 넣음(고친 AI와 같음). 상대 쪽은 세 방식 모두 같다.</summary>
+    public enum Mode { Recorded, BaseOld, BaseNew }
+
+    private static IEnumerable<(bool? Win, double Dealt, double Taken, double Seconds)> Fight(GameData data, Board b, OpponentPool pool, Mode mode = Mode.Recorded)
     {
+        List<CardData> mine;
+        if (mode == Mode.Recorded)
+            mine = b.Hand.Concat(b.Skills).Select(Player).ToList();
+        else
+        {
+            var n = 0;
+            mine = b.Hand.Concat(b.Skills).Select(c =>
+            {
+                var card = Opponent.MakeCard(data, $"q{n++}", c.Template, Tr(c.Tier), true, c.Section == "Hand" ? "Hand" : "Skill", c.Socket);
+                card.AttrsAreBase = mode == Mode.BaseNew;
+                return card;
+            }).ToList();
+        }
         foreach (var o in pool.NearDay(b.Day, 8))
             for (var seed = 0; seed < 3; seed++)
             {
@@ -119,13 +157,16 @@ public static class BoardCompare
                     Id = "board", Day = b.Day, PlayerHero = b.Hero, OpponentHero = o.Hero,
                     Player = new() { ["Health"] = b.HealthMax, ["HealthMax"] = b.HealthMax, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 },
                     Opponent = new(o.Attributes),
+                    PlayerAttrsAreBase = mode != Mode.BaseOld,
+                    OpponentAttrsAreBase = o.AttrsAreBase,
                 };
-                battle.Cards.AddRange(b.Hand.Concat(b.Skills).Select(Player));
+                battle.Cards.AddRange(mine);
                 foreach (var c in o.Cards)
                     battle.Cards.Add(new CardData
                     {
                         Id = c.Id, Template = c.Template, Name = c.Name, Type = c.Type, IsPlayer = false, Section = c.Section, Socket = c.Socket,
                         Size = c.Size, Tier = c.Tier, Enchant = c.Enchant, Tags = c.Tags, HiddenTags = c.HiddenTags, Heroes = c.Heroes, Attrs = new(c.Attrs),
+                        AttrsAreBase = c.AttrsAreBase,
                     });
                 (bool? Win, double, double, double) r;
                 try

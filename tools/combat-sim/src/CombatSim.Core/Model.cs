@@ -17,6 +17,9 @@ public abstract class Entity
     public List<Modifier> Mods = [];
     public List<Modifier> NextMods = [];
 
+    /// <summary>입력 값이 기본값이라 InferBases가 거꾸로 구하지 않는다.</summary>
+    public bool BaseGiven;
+
     public void Set(int attribute, double value)
     {
         Base[attribute] = value;

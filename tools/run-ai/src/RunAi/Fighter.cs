@@ -18,6 +18,9 @@ public sealed class EngineFighter(GameData data) : IFighter
             Id = "virtual", Day = s.Day, PlayerHero = s.Hero, OpponentHero = o.Hero,
             Player = new() { ["Health"] = s.HealthMax, ["HealthMax"] = s.HealthMax, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 },
             Opponent = new(o.Attributes),
+            // AI 보드는 레벨표 체력과 등급 기본값이라 오라가 더해지지 않은 값이다.
+            PlayerAttrsAreBase = true,
+            OpponentAttrsAreBase = o.AttrsAreBase,
         };
         foreach (var c in s.Items.Where(i => i.Section == "Hand"))
             battle.Cards.Add(Opponent.MakeCard(data, c.Id, c.Template, c.Tier, true, "Hand", c.Socket));
@@ -29,7 +32,7 @@ public sealed class EngineFighter(GameData data) : IFighter
             {
                 Id = c.Id, Template = c.Template, Name = c.Name, Type = c.Type, IsPlayer = false, Section = c.Section,
                 Socket = c.Socket, Size = c.Size, Tier = c.Tier, Enchant = c.Enchant, Tags = c.Tags, HiddenTags = c.HiddenTags,
-                Heroes = c.Heroes, Attrs = new(c.Attrs),
+                Heroes = c.Heroes, Attrs = new(c.Attrs), AttrsAreBase = c.AttrsAreBase,
             };
             battle.Cards.Add(copy);
         }

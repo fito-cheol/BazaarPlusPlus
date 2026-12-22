@@ -11,6 +11,10 @@ public sealed class BattleData
     public string PlayerHero { get; set; } = "";
     public string OpponentHero { get; set; } = "";
     public Dictionary<string, int> Player { get; set; } = [];
+
+    /// <summary>Player·Opponent 속성이 오라가 더해지지 않은 기본값인지. 기본(false)은 기록처럼 오라가 더해진 값이라 엔진이 기본값을 거꾸로 구한다.</summary>
+    public bool PlayerAttrsAreBase { get; set; }
+    public bool OpponentAttrsAreBase { get; set; }
     public Dictionary<string, int> Opponent { get; set; } = [];
     public List<CardData> Cards { get; set; } = [];
 }
@@ -31,6 +35,10 @@ public sealed class CardData
     public List<string> HiddenTags { get; set; } = [];
     public List<string> Heroes { get; set; } = [];
     public Dictionary<string, int> Attrs { get; set; } = [];
+
+    /// <summary>Attrs가 오라가 더해지지 않은 기본값(등급 기본값 등)인지. 기본(false)은 기록처럼 오라가 더해진 값이라 엔진이 기본값을 거꾸로 구한다.
+    /// true면 거꾸로 구하지 않고 그대로 기본값으로 쓰고, 오라는 시작 때 더한다(가상 판 AI 보드).</summary>
+    public bool AttrsAreBase { get; set; }
 }
 
 /// <summary>재생 기록에서 뽑은 실제 결과. 채점에만 쓰고 엔진에는 넘기지 않는다.</summary>
