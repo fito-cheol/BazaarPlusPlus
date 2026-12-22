@@ -33,6 +33,9 @@ internal sealed class ShopFitBadges : MonoBehaviour
     private GUIStyle? _style;
     private string? _lastDiagnosis;
     private string? _action;
+    // The draw kind already written to the advice log for the current line (once per line).
+    private string? _drawnLogged;
+    private string? _hero;
 
     private Func<string?>? _runId;
     private long _readStarted;
@@ -72,7 +75,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
             content["builds_window_end"] = _recommendations?.GetCorpusSummary()?.WindowEndUtc is { } windowEnd ? windowEnd.ToString("o", System.Globalization.CultureInfo.InvariantCulture) : null;
             // Main-thread time of this read up to the line (target: 5 ms per shop); not compared.
             var readMs = (System.Diagnostics.Stopwatch.GetTimestamp() - _readStarted) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            _advice.Record(run, content, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), new Newtonsoft.Json.Linq.JObject { ["read_ms"] = Math.Round(readMs, 2) });
+            _advice.Record(run, content, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), (string?)content["kind"] == "drawn" ? null : new Newtonsoft.Json.Linq.JObject { ["read_ms"] = Math.Round(readMs, 2) });
         }
         catch (Exception error)
         {
@@ -92,6 +95,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
         catch (Exception error)
         {
             _badges.Clear();
+            _action = null;
             _key = null;
             BppLog.WarnEvent(
                 new BppLogEvent(
@@ -113,6 +117,9 @@ internal sealed class ShopFitBadges : MonoBehaviour
         {
             Diagnose(walk == null ? "no_run" : "no_shop_items", walk?.Hero?.ToString());
             _badges.Clear();
+            // Leaving the shop also drops the line: it is drawn on its own now, without badges.
+            _action = null;
+            _targetSlot = null;
             _key = null;
             return;
         }
@@ -138,6 +145,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
             return;
 
         var library = _recommendations?.HeroLibrary(walk.Hero?.ToString());
+        _hero = walk.Hero?.ToString();
         _badges.Clear();
         _targetSlot = null;
         _action = null;
@@ -430,7 +438,8 @@ internal sealed class ShopFitBadges : MonoBehaviour
 
     private void OnGUI()
     {
-        if (_badges.Count == 0 || Event.current.type != EventType.Repaint)
+        var draw = OverlayDraw.Decide(_action, _badges.Count);
+        if (draw == OverlayDrawKind.None || Event.current.type != EventType.Repaint)
             return;
         var camera = Camera.main;
         if (camera == null)
@@ -470,7 +479,13 @@ internal sealed class ShopFitBadges : MonoBehaviour
             _style.normal.textColor = badge.Top ? InGameTheme.AccentBright : InGameTheme.Ink;
             GUI.Label(plate, badge.Text, _style);
         }
-        Diagnose(shown > 0 ? "shown" : "offscreen");
+        Diagnose(draw == OverlayDrawKind.LineOnly ? "line_only" : shown > 0 ? "shown" : "offscreen");
+        if (_action != null && _drawnLogged != _action)
+        {
+            // The advice log says the line really reached the screen (and with what), once per line.
+            _drawnLogged = _action;
+            Advise(_hero, new Newtonsoft.Json.Linq.JObject { ["kind"] = "drawn", ["drawn"] = OverlayDraw.Code(draw), ["badges_shown"] = shown, ["text"] = _action });
+        }
 
         if (_targetSlot is { } target)
         {
