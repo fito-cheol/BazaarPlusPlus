@@ -392,6 +392,24 @@ internal sealed class ShopFitBadges : MonoBehaviour
         _badges.Clear();
         _targetSlot = null;
         _action = null;
+        if (data is { } facts && candidates.All(c => facts.Pool.SkillConditions.IsSkill(c.Template)))
+        {
+            // Skill choice: a fact per skill ("n of my cards", "no condition", "condition unreadable"),
+            // no frame and no ranking. Only that people's skills fit their items was measured, nothing more.
+            var ownedSet = owned.ToHashSet();
+            foreach (var candidate in candidates)
+            {
+                if (facts.Pool.SkillConditions.Fact(candidate.Template, ownedSet) is not { } fact)
+                    continue;
+                if (candidate.Instance == null || FindController(candidate.Instance) is not { } controller)
+                {
+                    _key = null;
+                    continue;
+                }
+                _badges.Add(new Badge(controller, fact, false));
+            }
+            return true;
+        }
         var library = _recommendations?.HeroLibrary(walk.Hero?.ToString());
         if (library == null || data is not { } loaded || walk.Hero is not { } hero || TheBazaar.Data.Run?.Day is not { } runDay)
         {

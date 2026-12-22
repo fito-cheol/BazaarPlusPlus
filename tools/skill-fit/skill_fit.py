@@ -342,6 +342,7 @@ def main() -> int:
     ap.add_argument("--check", type=int, default=30)
     ap.add_argument("--out")
     ap.add_argument("--seed", type=int, default=23)
+    ap.add_argument("--dump", help="json file of every skill's result, for the Core cross-check")
     ap.add_argument("--battles", help="bazaarplusplus.db: opponent boards for the check")
     a = ap.parse_args()
     cards = load(a.db)
@@ -407,6 +408,9 @@ def main() -> int:
         w(f"  - 뽑은 조건: {conds}" + (f" · 못 읽음: {', '.join(notes)}" if k != 'none' and notes else ""))
         if fit is not None:
             w(f"  - 맞는 아이템 {len(fit)}개, 예: {', '.join(names)}")
+    if a.dump:
+        # For the Core cross-check (shop-replay "skills"): kind, partial, fitting item ids per skill.
+        Path(a.dump).write_text(json.dumps({i: [k, bool(n) if k == "condition" else k == "unreadable", sorted(f or [])] for i, (k, f, n) in result.items()}), encoding="utf-8")
     if a.battles:
         out.extend(battle_check(a.battles, skills, items, result))
     text_out = "\n".join(out) + "\n"

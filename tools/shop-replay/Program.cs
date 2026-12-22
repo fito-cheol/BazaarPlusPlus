@@ -16,7 +16,7 @@ using Newtonsoft.Json.Linq;
 
 if (args.Length > 1 && args[0] == "merge-mask")
     return MergeMask.Run(args);
-var shopsMode = args.Length > 0 && args[0] is "shops" or "encounters";
+var shopsMode = args.Length > 0 && args[0] is "shops" or "encounters" or "skills";
 var dbPath = shopsMode ? args[1] : args.Length > 0 ? args[0] : "";
 if (args.Length < 3)
 {
@@ -64,6 +64,29 @@ if (shopsMode)
         r => Guid.Parse(Text(r[0])),
         r => JObject.Parse(Text(r[1])) is var j ? (string?)MerchantPool.Child(MerchantPool.Child(MerchantPool.Child(j, "Localization"), "Title"), "Text") ?? (string?)MerchantPool.Child(j, "InternalName") ?? "?" : "?"
     );
+    if (args[0] == "skills")
+    {
+        // Core SkillConditions against tools/skill-fit/skill_fit.py --dump (args[2]): skillsSame kind and items.
+        var expected = JObject.Parse(File.ReadAllText(args[2]));
+        int skillsSame = 0, skillsDiffer = 0;
+        foreach (var p in expected.Properties())
+        {
+            var c = pool.SkillConditions.Of(Guid.Parse(p.Name));
+            var kind = c == null ? "missing" : c.Kind switch { SkillConditionKind.Condition => "condition", SkillConditionKind.None => "none", _ => "unreadable" };
+            var fits = c == null ? "" : string.Join(",", c.Fits.Select(g => g.ToString()).OrderBy(x => x, StringComparer.Ordinal));
+            var want = string.Join(",", p.Value[2]!.Values<string>());
+            if (kind == (string?)p.Value[0] && fits == want && (c!.Partial == (bool)p.Value[1]!))
+                skillsSame++;
+            else
+            {
+                skillsDiffer++;
+                if (skillsDiffer <= 10)
+                    Console.WriteLine($"skillsDiffer {p.Name} {names.GetValueOrDefault(Guid.Parse(p.Name))}: core {kind} partial {c?.Partial} {c?.Fits.Count} items, tool {p.Value[0]} partial {p.Value[1]} {p.Value[2]!.Count()} items");
+            }
+        }
+        Console.WriteLine($"skills same {skillsSame}, differ {skillsDiffer}");
+        return skillsDiffer == 0 ? 0 : 1;
+    }
     if (args[0] == "encounters")
     {
         var descriptions = Query("SELECT Id, Data FROM cards").ToDictionary(

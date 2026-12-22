@@ -128,8 +128,12 @@ public sealed class MerchantPool
     }
 
     /// <summary>Keeps what the pools need from one card, then lets the JSON go.</summary>
+    /// <summary>What each skill asks of the player's items (skill choice screens).</summary>
+    public SkillConditions SkillConditions { get; } = new();
+
     public void Add(Guid id, JObject card)
     {
+        SkillConditions.Add(id, card);
         _tags[id] = (Interned(Child(card, "Tags")), Interned(Child(card, "HiddenTags")));
         if (Str(Child(card, "$type")) == "TCardItem" && Str(Child(card, "SpawningEligibility")) == "Always")
         {
