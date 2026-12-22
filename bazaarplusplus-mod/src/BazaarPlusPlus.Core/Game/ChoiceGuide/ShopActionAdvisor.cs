@@ -356,12 +356,10 @@ public static class ShopActionAdvisor
         }
         if (action.Kind == ShopActionKind.Buy && action.GoldTarget is { } target && action.GoldLeft < target)
             second.Add(F(T("{0} below the guide's {1}-gold target", "공략 목표 {1}골드보다 {0} 적음"), N(target - action.GoldLeft!.Value), N(target)));
-        second.Add(
-            action.Similar
-                ? F(T("% = share of the {0} ten-win builds closest to mine using the card", "% = 내 카드와 가장 비슷한 10승 빌드 {0}개 중 쓰는 비율"), N(action.SampleCount))
-                : T("% = share of the hero's ten-win builds using the card", "% = 영웅 전체 10승 빌드가 쓰는 비율")
-        );
-        return new[] { string.Join(" · ", first), string.Join(" · ", second) };
+        // The legend explains the badges; without similar builds no badges are shown, so no legend.
+        if (action.Similar)
+            second.Add(F(T("% = share of the {0} ten-win builds closest to mine using the card", "% = 내 카드와 가장 비슷한 10승 빌드 {0}개 중 쓰는 비율"), N(action.SampleCount)));
+        return second.Count == 0 ? new[] { string.Join(" · ", first) } : new[] { string.Join(" · ", first), string.Join(" · ", second) };
     }
 
     /// <summary>

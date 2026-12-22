@@ -100,6 +100,8 @@ public sealed class ShopActionAdvisorTests
         Assert.Equal(ShopActionKind.NotSimilar, action.Kind);
         Assert.Contains("Cannot judge · no similar build", Text(action));
         Assert.Contains("whole-hero ten-win builds 20%", Text(action));
+        // No badges without similar builds, so no badge legend either.
+        Assert.DoesNotContain("% =", Text(action));
     }
 
     [Fact]
