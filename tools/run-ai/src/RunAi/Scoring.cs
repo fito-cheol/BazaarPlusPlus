@@ -28,6 +28,7 @@ public static class Scoring
         Console.WriteLine();
         Console.WriteLine("| 에이전트 | 판 | 끝까지 진행 | 불법 선택 | 평균 승수 (95% 구간) | 10승 비율 (95% 구간) | 전투 중 계산 불가 |");
         Console.WriteLine("|---|---|---|---|---|---|---|");
+        var summary = new List<object>();
         foreach (var agent in agents)
         {
             var list = seeds.Select(s => runs[agent][s]).ToList();
@@ -37,8 +38,11 @@ public static class Scoring
             var (tl, th) = Stats.Wilson(ten, list.Count);
             var fights = list.Sum(r => r.Fights);
             var unc = list.Sum(r => r.Uncomputed);
+            summary.Add(new { Agent = agent, Runs = list.Count, Mean = wins.Average(), Low = lo, High = hi });
             Console.WriteLine($"| {agent} | {list.Count} | {list.Count(r => r.Finished)}/{list.Count} | {list.Sum(r => r.Illegal)} | {wins.Average():F2} ({lo:F2}~{hi:F2}) | {(double)ten / list.Count:P1} ({tl:P0}~{th:P0}) | {unc}/{fights} = {(fights == 0 ? 0 : (double)unc / fights):P1} |");
         }
+        // 그림(report/chart.py)이 표와 같은 구간 값을 쓰도록 남긴다.
+        File.WriteAllText(Path.Combine(playDir, $"score-{split}.json"), JsonSerializer.Serialize(summary));
         Console.WriteLine();
         Console.WriteLine("| 비교(같은 시드) | 평균 승수 차이 (95% 구간) | AI가 더 많이 이긴 판 / 같은 판 / 적게 이긴 판 |");
         Console.WriteLine("|---|---|---|");

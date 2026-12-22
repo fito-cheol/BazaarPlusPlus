@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="330" viewBox="0 0 900 330" font-family="Malgun Gothic, sans-serif" font-size="14">
+<rect width="900" height="330" fill="#fff"/>
+<defs><marker id="a" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#444"/></marker></defs>
+<text x="20" y="30" font-size="17" font-weight="bold">AI가 결정 하나를 고르는 순서</text>
+<g stroke="#2b6cb0" stroke-width="2" fill="#eef4fb">
+<rect x="20" y="55" width="160" height="70" rx="8"/>
+<rect x="215" y="55" width="160" height="70" rx="8"/>
+<rect x="410" y="55" width="190" height="70" rx="8"/>
+<rect x="635" y="55" width="245" height="70" rx="8"/>
+</g>
+<g stroke="#dd8a2c" stroke-width="2" fill="#fdf3e7">
+<rect x="20" y="190" width="160" height="70" rx="8"/>
+<rect x="215" y="190" width="385" height="70" rx="8"/>
+<rect x="635" y="190" width="245" height="70" rx="8"/>
+</g>
+<g stroke="#444" stroke-width="2" marker-end="url(#a)">
+<line x1="180" y1="90" x2="213" y2="90"/><line x1="375" y1="90" x2="408" y2="90"/><line x1="600" y1="90" x2="633" y2="90"/>
+<line x1="180" y1="225" x2="213" y2="225"/><line x1="600" y1="225" x2="633" y2="225"/>
+<line x1="407" y1="190" x2="460" y2="127"/>
+</g>
+<text x="100" y="85" text-anchor="middle">① 상점·보상의</text><text x="100" y="105" text-anchor="middle">살 수 있는 카드</text>
+<text x="295" y="85" text-anchor="middle">카드마다 판을</text><text x="295" y="105" text-anchor="middle">복제해 사 봄</text>
+<text x="505" y="85" text-anchor="middle">개발용 상대 4명 × 시드 2</text><text x="505" y="105" text-anchor="middle">엔진 전투 8번</text>
+<text x="757" y="80" text-anchor="middle">가치 = 승률 + 골드·레벨·적합도</text><text x="757" y="100" text-anchor="middle">오르면 사기, 아니면</text><text x="757" y="118" text-anchor="middle">새로고침(하루 2번) 또는 나가기</text>
+<text x="100" y="220" text-anchor="middle">② 그날 만남</text><text x="100" y="240" text-anchor="middle">3개</text>
+<text x="407" y="220" text-anchor="middle">만남마다 뒤따르는 상점·보상까지</text><text x="407" y="240" text-anchor="middle">2번 미리 진행(전투는 상대 2명 × 시드 1)</text>
+<text x="757" y="220" text-anchor="middle">평균 가치가 가장 높은</text><text x="757" y="240" text-anchor="middle">만남을 고름</text>
+<text x="20" y="295" fill="#555">③ 판매: 엔진이 계산 못 하는 카드가 판의 25% 넘게 막으면 그 카드를 판다.</text>
+<text x="20" y="318" fill="#555">결정마다 고른 이유(비교한 가치 값)를 한 줄로 남긴다.</text>
+</svg>

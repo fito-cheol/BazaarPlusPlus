@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="332" viewBox="0 0 760 332" font-family="Malgun Gothic, sans-serif">
+<rect width="760" height="332" fill="#fff"/>
+<text x="20" y="32" font-size="18" font-weight="bold">가상 판 평균 승수 (시험용, 같은 시드 200판)</text>
+<text x="20" y="54" font-size="14" fill="#555">막대 = 평균, 검은 선 = 95% 구간. 10승이면 판 승리.</text>
+<text x="178" y="104" font-size="15" text-anchor="end">AI(앞을 내다봄)</text>
+<rect x="190" y="86" width="171.4" height="28" fill="#2b6cb0" opacity="0.85"/>
+<line x1="328.7" x2="397.6" y1="100" y2="100" stroke="#111" stroke-width="2"/>
+<line x1="328.7" x2="328.7" y1="92" y2="108" stroke="#111" stroke-width="2"/>
+<line x1="397.6" x2="397.6" y1="92" y2="108" stroke="#111" stroke-width="2"/>
+<text x="405.6" y="105" font-size="14">0.97 (0.79~1.18)</text>
+<text x="178" y="168" font-size="15" text-anchor="end">10승 적합도만</text>
+<rect x="190" y="150" width="217.3" height="28" fill="#dd8a2c" opacity="0.85"/>
+<line x1="358.7" x2="456.8" y1="164" y2="164" stroke="#111" stroke-width="2"/>
+<line x1="358.7" x2="358.7" y1="156" y2="172" stroke="#111" stroke-width="2"/>
+<line x1="456.8" x2="456.8" y1="156" y2="172" stroke="#111" stroke-width="2"/>
+<text x="464.8" y="169" font-size="14">1.23 (0.95~1.51)</text>
+<text x="178" y="232" font-size="15" text-anchor="end">무작위 합법 선택</text>
+<rect x="190" y="214" width="14.1" height="28" fill="#8a8f98" opacity="0.85"/>
+<line x1="194.4" x2="219.2" y1="228" y2="228" stroke="#111" stroke-width="2"/>
+<line x1="194.4" x2="194.4" y1="220" y2="236" stroke="#111" stroke-width="2"/>
+<line x1="219.2" x2="219.2" y1="220" y2="236" stroke="#111" stroke-width="2"/>
+<text x="227.2" y="233" font-size="14">0.08 (0.03~0.17)</text>
+<line x1="190" x2="720" y1="278" y2="278" stroke="#999"/>
+<line x1="190.0" x2="190.0" y1="278" y2="283" stroke="#999"/>
+<text x="190.0" y="300" font-size="13" text-anchor="middle" fill="#555">0승</text>
+<line x1="366.7" x2="366.7" y1="278" y2="283" stroke="#999"/>
+<text x="366.7" y="300" font-size="13" text-anchor="middle" fill="#555">1승</text>
+<line x1="543.3" x2="543.3" y1="278" y2="283" stroke="#999"/>
+<text x="543.3" y="300" font-size="13" text-anchor="middle" fill="#555">2승</text>
+<line x1="720.0" x2="720.0" y1="278" y2="283" stroke="#999"/>
+<text x="720.0" y="300" font-size="13" text-anchor="middle" fill="#555">3승</text>
+</svg>
