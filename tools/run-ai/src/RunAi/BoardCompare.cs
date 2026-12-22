@@ -37,7 +37,9 @@ public static class BoardCompare
             // RUNAI_BOARD_NOSOCKET=1: 칸 효과(SocketEffect)를 뺀 보드로 잰다(가상 판 AI에는 칸 효과가 없다).
             var noSocket = Environment.GetEnvironmentVariable("RUNAI_BOARD_NOSOCKET") == "1";
             var hand = o.Cards.Where(c => c.Section == "Hand" && !(noSocket && c.Type == "SocketEffect")).Select(c => Player(c)).ToList();
-            var skills = o.Cards.Where(c => c.Section != "Hand").Select(c => Player(c)).ToList();
+            // RUNAI_BOARD_DROP=<카드 이름>: 그 이름의 카드(스킬 포함)를 뺀 보드로 잰다.
+            var drop = Environment.GetEnvironmentVariable("RUNAI_BOARD_DROP");
+            var skills = o.Cards.Where(c => c.Section != "Hand" && !(drop != null && c.Name == drop)).Select(c => Player(c)).ToList();
             var level = Array.IndexOf(Rules.HealthByLevel, o.Attributes["HealthMax"]);
             boards.Add(new("사용자", o.Hero, o.Day, level, o.Attributes["HealthMax"], hand, skills, result.GetValueOrDefault(o.BattleId),
                 gold.TryGetValue(o.BattleId, out var g) && g >= 0 ? g : null));
