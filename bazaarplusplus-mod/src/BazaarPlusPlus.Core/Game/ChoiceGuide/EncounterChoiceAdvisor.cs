@@ -89,6 +89,9 @@ public sealed record EncounterChoice(IReadOnlyList<EncounterOption> Options, Enc
     /// <summary>Whole-hero basis in order only: the numbers did not pass calibration, their order did.</summary>
     public bool HideNumbers { get; init; }
 
+    /// <summary>Order mode: every item chance is below encounter_item_minimum.</summary>
+    public bool OrderLow { get; init; }
+
     internal double FloorValue(EncounterOption option) => FloorFirstScreen ? option.Chance ?? 0 : option.RerollChance ?? option.Chance ?? 0;
 }
 
@@ -270,20 +273,10 @@ public static class EncounterChoiceAdvisor
         var close = Threshold(table, "encounter_close", 0.05);
         if (basis == "HeroOrder")
         {
-            // Shops against shops by order (gap at least encounter_close). Free picks were not in the
-            // calibration: a free one only when 0.25 above the best shop, a shop when 0.05 above the best free.
-            var shops = items.Where(x => x.o.Kind == EncounterOptionKind.Shop && x.o.Chance > 0).ToArray();
-            var frees = items.Where(x => x.o.Kind == EncounterOptionKind.FreeItems && x.o.Chance > 0).ToArray();
-            int? orderPick = null;
-            if (frees.Length > 0 && (shops.Length == 0 || frees[0].o.Chance >= shops[0].o.Chance + Threshold(table, "hero_order_free_margin", 0.25)))
-                orderPick = frees[0].i;
-            else if (shops.Length > 0
-                && (shops.Length == 1 || shops[0].o.Chance - shops[1].o.Chance >= close)
-                && (frees.Length == 0 || shops[0].o.Chance >= frees[0].o.Chance + Threshold(table, "hero_order_shop_margin", 0.05)))
-                orderPick = shops[0].i;
+            var (orderPick, orderLow) = Order(options, table);
             return orderPick is { } op
                 ? new EncounterChoice(options, EncounterChoiceKind.PickItem, "S38", op, kinds, threshold, basis, null) { HideNumbers = true }
-                : new EncounterChoice(options, EncounterChoiceKind.NoBasis, "S39", null, kinds, threshold, basis, null) { HideNumbers = true };
+                : new EncounterChoice(options, EncounterChoiceKind.NoBasis, "S39", null, kinds, threshold, basis, null) { HideNumbers = true, OrderLow = orderLow };
         }
         // A best item below this (with rerolls when there are, else the first screen) is not suggested.
         var itemMinimum = Threshold(table, "encounter_item_minimum", 0.20);
@@ -326,12 +319,51 @@ public static class EncounterChoiceAdvisor
     private static string LowText(EncounterOption best, double value, Func<Guid, string> nameOf) =>
         F(T("every fitting-card chance is low (best: {0} {1})", "맞는 카드가 나올 확률이 모두 낮음(가장 높은 곳 {0} {1})"), nameOf(best.Template), Percent(value));
 
+    /// <summary>
+    /// Whole-hero order mode (S38/S39). Shops against shops by order (gap at least encounter_close). Free
+    /// picks were not in the calibration: a free one only when 0.25 above the best shop, a shop when 0.05
+    /// above the best free. Floor: a pick below encounter_item_minimum is not made (the 0-20% bin came out
+    /// at 13% on the distinct showings); Low says every item chance was below it.
+    /// </summary>
+    public static (int? Pick, bool Low) Order(IReadOnlyList<EncounterOption> options, ShopRules? table)
+    {
+        var items = options.Select((o, i) => (o, i)).Where(x => x.o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && x.o.Chance != null).OrderByDescending(x => x.o.Chance).ToArray();
+        var close = Threshold(table, "encounter_close", 0.05);
+        var floor = Threshold(table, "encounter_item_minimum", 0.20);
+        var shops = items.Where(x => x.o.Kind == EncounterOptionKind.Shop && x.o.Chance > 0).ToArray();
+        var frees = items.Where(x => x.o.Kind == EncounterOptionKind.FreeItems && x.o.Chance > 0).ToArray();
+        int? pick = null;
+        if (frees.Length > 0 && (shops.Length == 0 || frees[0].o.Chance >= shops[0].o.Chance + Threshold(table, "hero_order_free_margin", 0.25)))
+            pick = frees[0].i;
+        else if (shops.Length > 0
+            && (shops.Length == 1 || shops[0].o.Chance - shops[1].o.Chance >= close)
+            && (frees.Length == 0 || shops[0].o.Chance >= frees[0].o.Chance + Threshold(table, "hero_order_shop_margin", 0.05)))
+            pick = shops[0].i;
+        var low = items.Length > 0 && items.All(x => (x.o.Chance ?? 0) < floor);
+        if (pick is { } p && options[p].Chance < floor)
+            pick = null;
+        return (pick, low);
+    }
+
     private static IReadOnlyList<string> OrderLines(EncounterChoice choice, Func<Guid, string> nameOf)
     {
         var basis = " · " + T("whole-hero basis", "영웅 전체 기준");
-        var first = choice.Pick is { } p
-            ? F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[p].Template)) + " · " + T("most likely to show a fitting card", "맞는 카드가 나올 가능성이 가장 큼") + basis
-            : T("Cannot judge", "판단 불가") + " · " + T("the candidates are too close to order", "후보끼리 차이가 작아 순서를 정할 수 없음") + basis;
+        bool Item(EncounterOption o) => o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && o.Chance != null;
+        var comparedCount = choice.Options.Count(Item);
+        string first;
+        if (choice.Pick is { } p && comparedCount <= 1)
+        {
+            // Nothing else was compared: "most likely" would be a comparison that was not made.
+            var others = choice.Options.Where((o, i) => i != p).Select(o => nameOf(o.Template)).ToArray();
+            first = F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[p].Template)) + " · " + T("a fitting card may show", "맞는 카드가 나올 가능성 있음") + basis
+                + (others.Length > 0 ? " · " + T("not compared", "비교 못 함") + ": " + string.Join(", ", others) : string.Empty);
+            return new[] { first };
+        }
+        first = choice.Pick is { } q
+            ? F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[q].Template)) + " · " + T("most likely to show a fitting card", "맞는 카드가 나올 가능성이 가장 큼") + basis
+            : choice.OrderLow
+                ? T("Cannot judge", "판단 불가") + " · " + T("every fitting-card chance is low", "맞는 카드가 나올 가능성이 모두 낮음") + basis
+                : T("Cannot judge", "판단 불가") + " · " + T("the candidates are too close to order", "후보끼리 차이가 작아 순서를 정할 수 없음") + basis;
         var parts = choice.Options.Select((o, i) => (o, i)).Where(x => x.i != choice.Pick).Select(x => nameOf(x.o.Template) + ": " + Short(x.o, nameOf, true)).ToArray();
         return parts.Length == 0 ? new[] { first } : new[] { first, string.Join(" · ", parts) };
     }

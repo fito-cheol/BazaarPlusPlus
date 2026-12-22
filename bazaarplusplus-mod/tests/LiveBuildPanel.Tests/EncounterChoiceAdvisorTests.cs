@@ -206,13 +206,63 @@ public sealed class EncounterChoiceAdvisorTests
         if (choice.Pick is { } p)
         {
             Assert.Equal("S38", choice.Rule);
-            Assert.Contains("most likely to show a fitting card", lines[0]);
+            Assert.True(lines[0].Contains("most likely to show a fitting card") || lines[0].Contains("a fitting card may show"));
             var shops = choice.Options.Where(o => o.Kind == EncounterOptionKind.Shop && o.Chance > 0).OrderByDescending(o => o.Chance).ToArray();
             Assert.Same(shops[0], choice.Options[p]);
             Assert.True(shops.Length == 1 || shops[0].Chance - shops[1].Chance >= 0.05);
         }
         else
             Assert.Equal("S39", choice.Rule);
+    }
+
+    private static EncounterOption Opt(EncounterOptionKind kind, double? chance, int n) =>
+        new(G(n), "i" + n, kind, chance, 10, 1, 3, null, null, null);
+
+    private static EncounterChoice OrderChoice(params EncounterOption[] options)
+    {
+        var (pick, low) = EncounterChoiceAdvisor.Order(options, ShopRules.Current);
+        return new EncounterChoice(options, pick == null ? EncounterChoiceKind.NoBasis : EncounterChoiceKind.PickItem, pick == null ? "S39" : "S38", pick, 0, null, "HeroOrder", null) { HideNumbers = true, OrderLow = low };
+    }
+
+    [Fact]
+    public void OrderModeDoesNotPickBelowTheFloorAndSaysAllAreLow()
+    {
+        var choice = OrderChoice(Opt(EncounterOptionKind.Shop, 0.05, 1), Opt(EncounterOptionKind.Shop, 0.15, 2));
+        Assert.Null(choice.Pick);
+        Assert.True(choice.OrderLow);
+        Assert.Contains("every fitting-card chance is low", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
+    }
+
+    [Fact]
+    public void OrderModeTooCloseIsNotCalledLow()
+    {
+        var choice = OrderChoice(Opt(EncounterOptionKind.Shop, 0.50, 1), Opt(EncounterOptionKind.Shop, 0.48, 2));
+        Assert.Null(choice.Pick);
+        Assert.False(choice.OrderLow);
+        Assert.Contains("too close", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
+    }
+
+    [Fact]
+    public void OrderModeWithOneComparedCandidateDoesNotSayMostLikely()
+    {
+        var choice = OrderChoice(Opt(EncounterOptionKind.Shop, 0.40, 1), Opt(EncounterOptionKind.Monster, null, 2));
+        Assert.NotNull(choice.Pick);
+        var line = Assert.Single(EncounterChoiceAdvisor.Describe(choice, id => id.ToString()));
+        Assert.Contains("a fitting card may show", line);
+        Assert.DoesNotContain("most likely", line);
+        Assert.Contains("not compared: " + G(2), line);
+    }
+
+    [Fact]
+    public void OrderModePicksTheClearlyHigherShopAndAFreeOnlyWellAbove()
+    {
+        var shop = OrderChoice(Opt(EncounterOptionKind.Shop, 0.50, 1), Opt(EncounterOptionKind.Shop, 0.30, 2), Opt(EncounterOptionKind.FreeItems, 0.60, 3));
+        Assert.Null(shop.Pick); // free 0.60 is neither 0.25 above the shop nor 0.05 below it
+        var free = OrderChoice(Opt(EncounterOptionKind.Shop, 0.30, 1), Opt(EncounterOptionKind.FreeItems, 0.60, 3));
+        Assert.Equal(1, free.Pick);
+        var best = OrderChoice(Opt(EncounterOptionKind.Shop, 0.50, 1), Opt(EncounterOptionKind.Shop, 0.30, 2));
+        Assert.Equal(0, best.Pick);
+        Assert.Contains("most likely to show a fitting card", EncounterChoiceAdvisor.Describe(best, id => id.ToString())[0]);
     }
 
     private static EncounterChoiceAdvisor.Input NoCards(int a, int b) =>
