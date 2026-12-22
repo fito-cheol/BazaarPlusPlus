@@ -149,6 +149,23 @@ public class EngineTests
     }
 
     [Fact]
+    public void 쓰러지면_사망_시_부활이_체력을_회복량으로_맞추고_전투가_이어진다()
+    {
+        var died = """{"$type":"TTriggerOnPlayerDied","Subject":{"$type":"TTargetPlayerRelative","TargetMode":"Self"}}""";
+        var definitions = new Dictionary<string, string>
+        {
+            ["hit"] = Definition(Ability(Fired, Damage)),
+            ["rev"] = Definition(Ability(died, Act("TActionPlayerReviveHeal", Self))),
+        };
+        var (result, _, states) = Run(definitions,
+            [Card("o", "hit", false, attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 50)]),
+             Card("r", "rev", attrs: [("HealAmount", 300)])],
+            player: new() { ["Health"] = 10 });
+        Assert.Equal(300, states[40]["P.Health"]);
+        Assert.True(result.Frames > 41);
+    }
+
+    [Fact]
     public void 화상_제거는_제거량만큼_줄이고_0_아래로_내리지_않는다()
     {
         var definitions = new Dictionary<string, string>

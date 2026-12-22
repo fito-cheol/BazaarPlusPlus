@@ -645,6 +645,22 @@ public sealed class Engine
         Raise(new GameEvent { Kind = "CardFired", Source = card });
     }
 
+    private void ResolveDeath(Player dead)
+    {
+        var ev = new GameEvent { Kind = "PlayerDied", Player = dead };
+        Raise(ev);
+        foreach (var effect in _pending.Where(x => x.Event == ev).OrderByDescending(x => x.Ability.Priority).ToList())
+        {
+            _pending.Remove(effect);
+            if (effect.Ability.Card.Alive)
+                effect.Ability.Execute(new Context(effect.Ability.Card, ev));
+        }
+    }
+
+    /// <summary>부활: 체력을 회복량으로 맞춘다(최대 체력 이하). 카드 정의만 보고 정했다(미확인).</summary>
+    public void Revive(Player target, int amount, Card source) =>
+        SetVital(target, Attr.Health, Math.Min(target.V[Attr.HealthMax], Math.Max(target.V[Attr.Health], amount)), source);
+
     /// <summary>기본 효과 「Base Rage Effect」: 분노한 다음 프레임에 자기 아이템의 감속과 빙결이 풀린다.</summary>
     private void Cleanse(Player player)
     {
@@ -862,18 +878,15 @@ public sealed class Engine
                 // 사용 효과가 없는 아이템의 「사용됨」 이벤트.
                 foreach (var (card, _) in _used.Where(x => x.Frame <= Frame).ToList())
                     RaiseUsed(card);
+                // 쓰러진 쪽의 「사망 시」 효과를 그 자리에서 모두 실행한다(우선순위 무시). 부활로 체력이 0보다 커지면 전투를 이어 간다.
+                // 저장된 전투에 쓰러진 뒤 부활한 기록이 없어 카드 정의만 보고 정한 시점이다(미확인).
+                foreach (var dead in new[] { Player, Opponent }.Where(p => p.V[Attr.Health] <= 0 && !(OpponentImmortal && p == Opponent)))
+                    ResolveDeath(dead);
                 FrameEnded?.Invoke(this);
                 var playerDead = Player.V[Attr.Health] <= 0;
                 var opponentDead = !OpponentImmortal && Opponent.V[Attr.Health] <= 0;
                 if (playerDead || opponentDead)
                 {
-                    foreach (var dead in new[] { Player, Opponent }.Where(p => p.V[Attr.Health] <= 0 && !(OpponentImmortal && p == Opponent)))
-                        if (_byKind.TryGetValue("PlayerDied", out var saves) && Frame + 1 < MaxFrames)
-                        {
-                            var ev = new GameEvent { Kind = "PlayerDied", Player = dead };
-                            if (saves.Any(a => a.Matches(new Context(a.Card, ev), ev) && a.Prerequisite(new Context(a.Card, ev))))
-                                throw new UnsupportedEffectException("발동 TTriggerOnPlayerDied(부활 등)");
-                        }
                     var playerWins = opponentDead
                         && (!playerDead || Player.V[Attr.Health] >= Opponent.V[Attr.Health]);
                     return new SimulationResult(playerWins ? Outcome.PlayerWins : Outcome.OpponentWins, Frame + 1, null);

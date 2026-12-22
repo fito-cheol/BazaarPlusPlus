@@ -26,8 +26,9 @@
 | 효과 | 근거 | 만든 규칙 | 시험 |
 |---|---|---|---|
 | 화상 제거(TActionPlayerBurnRemove)·독 제거(TActionPlayerPoisonRemove) | 카드 정의만(Healthy Heart, 모든 영웅 공용 스킬). 저장된 62전투에 이 카드가 없어 기록 대조는 못 했다 | 대상의 화상(독)을 `BurnRemoveAmount`(`PoisonRemoveAmount`)만큼 줄이고 0 아래로는 내리지 않는다. 뒤이어 나는 이벤트는 몰라서 내지 않는다. 참조값이 붙은 형태는 계산 불가로 둔다 | `화상_제거는_제거량만큼_줄이고_0_아래로_내리지_않는다` |
+| 쓰러질 때 발동(TTriggerOnPlayerDied)과 부활(TActionPlayerReviveHeal) | 카드 정의만(Fiery Rebirth, Memento Mori, Maker's Mark, Luxury Tents, Life Preserver, Eject Eject!, Artificial Heart, Sparring Partner). 저장된 62전투에 쓰러진 뒤 부활한 장면이 없다 | 체력이 0 이하가 된 프레임 끝에 그 쪽의 「쓰러질 때」 효과를 우선순위와 상관없이 그 자리에서 모두 실행한다. 부활은 체력을 `HealAmount`로 맞춘다(최대 체력 이하). 실행 뒤 체력이 0보다 크면 전투를 이어 간다. 시점과 부활 체력 계산은 정의에 없는 가정이다(미확인) | `쓰러지면_사망_시_부활이_체력을_회복량으로_맞추고_전투가_이어진다` |
 
-- 카드 단위 점검: 그 밖(다른 영웅·공용) 1680장 중 막힘 29 → 26장. 62건 기록 대조 끝까지 일치는 47건 그대로다.
+- 카드 단위 점검: 그 밖(다른 영웅·공용) 1680장 중 막힘 29 → 26장(화상 제거) → 18장(부활). 62건 기록 대조 끝까지 일치 47건, 승패 일치 60건은 그대로다.
 
 ## 허수아비 계산(게임 밖 전용)
 

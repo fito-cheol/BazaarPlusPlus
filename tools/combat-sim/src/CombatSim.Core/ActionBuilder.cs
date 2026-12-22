@@ -64,6 +64,18 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
         {
             // 화상·독 제거: 대상의 화상(독)을 BurnRemoveAmount(PoisonRemoveAmount)만큼 줄이고 0 아래로는 내리지 않는다.
             // 저장된 전투에 발동 기록이 없어 카드 정의(Healthy Heart)만 보고 만들었다. 뒤이어 나는 이벤트는 모르므로 내지 않는다.
+            case "TActionPlayerReviveHeal":
+            {
+                var targets = compiler.Players(action.GetProperty("Target"));
+                return c =>
+                {
+                    foreach (var target in targets(c))
+                    {
+                        engine.Revive(target, card.V[Attr.Id("HealAmount")], card);
+                        Traced(card, id, type, [target.Side]);
+                    }
+                };
+            }
             case "TActionPlayerBurnRemove":
             case "TActionPlayerPoisonRemove":
             {
