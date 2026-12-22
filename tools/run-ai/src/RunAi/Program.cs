@@ -101,7 +101,7 @@ switch (args.FirstOrDefault())
         var (rules, fighter, _) = Load(test: false);
         var agent = (LookaheadAgent)MakeAgent("ai", rules, fighter);
         var dummy = Path.GetFullPath(Path.Combine(local, "..", "..", "combat-sim", "dummy-targets.json"));
-        return Review.Run(rules, fighter, agent, Path.Combine(local, "decisions"), Path.Combine(local, "review"), dummy);
+        return Review.Run(rules, fighter, agent, Path.Combine(local, "decisions"), Path.Combine(local, "review", DateTime.Now.ToString("yyyyMMdd-HHmm")), dummy);
     }
     case "replay":
         return ReplayCheck.Run(new GameData(Path.Combine(local, "GameData.db")), Path.Combine(local, "decisions"));

@@ -47,8 +47,8 @@ public static class Review
         }
         File.WriteAllText(Path.Combine(outDir, "review.json"), JsonSerializer.Serialize(rows, new JsonSerializerOptions { WriteIndented = true }));
         File.WriteAllText(Path.Combine(outDir, "review.html"), Html(rows, heads, dummyJson));
-        var compared = rows.Count(r => r.Kind != "배치");
-        Console.WriteLine($"검토 {rows.Count}줄, 같은 선택 {rows.Count(r => r.Same && r.Kind != "배치")}/{compared}");
+        var compared = rows.Count(r => r.Kind != "배치" && r.Ai is not ("(비교 안 함)" or "판단 불가"));
+        Console.WriteLine($"검토 {rows.Count}줄, 같은 선택 {rows.Count(r => r.Same && r.Kind != "배치")}/{compared}, 판단 불가 {rows.Count(r => r.Ai == "판단 불가")}");
         return 0;
     }
 
@@ -81,6 +81,9 @@ public static class Review
         {
             if (s.Offers.Any(o => o.Template == "pvp"))
             {
+                if (restored.MissingSockets > 0)
+                    return new Row(run, seq, s.Day, s.Hour, "배치", gold, "기록된 배치", "판단 불가", false, "판단 불가", "", "판단 불가",
+                        $"칸을 모르는 아이템 {restored.MissingSockets}개가 있어 배치·인접 판정에서 뺌");
                 var plan = Placement.Improve(s, c => agent.Evaluate(c, agent.Opponents, agent.Seeds).Value);
                 var arranged = plan == null ? s : Arranged(s, plan.Plan);
                 return new Row(run, seq, s.Day, s.Hour, "배치", gold, "기록된 배치", plan == null ? "그대로 둠" : string.Join(" / ", plan.Moves),
@@ -100,7 +103,12 @@ public static class Review
         var (aiTake, aiWhy) = legal.Count == 0 ? (LookaheadAgent.Undecided, "합법 행동 없음") : agent.Recommend(s.Clone(), legal, new Random(seq));
         var userLegal = legal.Contains(user);
         var afterUser = userLegal ? After(rules, s, user) : null;
+        var userUnsolved = afterUser != null ? Unsolved : null;
         var afterAi = aiTake.Kind == "Undecided" ? null : After(rules, s, aiTake);
+        var aiUnsolved = afterAi != null ? Unsolved : null;
+        if (userUnsolved != null || aiUnsolved != null)
+            return new Row(run, seq, s.Day, s.Hour, s.Phase == Phase.Shop ? "상점" : "보상", gold, Runner.Describe(s, user), "판단 불가", false,
+                Rate(fighter, s, memo), "판단 불가", "판단 불가", $"가상 판이 못 푸는 효과가 섞임: {userUnsolved ?? aiUnsolved}");
         return new Row(run, seq, s.Day, s.Hour, s.Phase == Phase.Shop ? "상점" : "보상", gold,
             Runner.Describe(s, user) + (userLegal ? "" : " (가상 판 규칙상 불가)"),
             aiTake.Kind == "Undecided" ? "계산 불가" : Runner.Describe(s, aiTake), aiTake == user,
@@ -115,12 +123,18 @@ public static class Review
         return c;
     }
 
+    /// <summary>행동을 적용한다. 못 푼 효과가 섞이면 Unsolved에 그 효과 이름을 남긴다.</summary>
+    [ThreadStatic]
+    private static string? Unsolved;
+
     private static RunState? After(Rules rules, RunState s, GameAction a)
     {
         try
         {
             var c = s.Clone();
+            var before = Spawner.ThreadUnsolved;
             rules.Apply(c, a, LookaheadAgent.NoFight.Instance, new Random(1));
+            Unsolved = Spawner.ThreadUnsolved > before ? Spawner.ThreadLastUnsolved : null;
             return c;
         }
         catch (Exception)
@@ -167,6 +181,7 @@ public static class Review
             <div class="note">
             <p>결정 시점마다 기록된 사용자 선택과 AI가 같은 상태에서 고른 것을 나란히 둔다. 주황 줄은 둘이 다른 곳이다. 사용자 선택을 정답으로 보지 않는다.</p>
             <p>승률은 그 보드로 앞보기용 연습 상대(그날에 가까운 6개 보드 × 시드 4)와 싸운 가상 전투의 승률이고 괄호는 95% 구간이다. 심판도 같은 전투 엔진인 가상 판 안의 숫자이고, 실제 게임 승률이 아니다. 엔진이 계산하지 못한 보드는 숫자 없이 「계산 불가」로 적는다.</p>
+            <p>「판단 불가」는 가상 판이 못 푸는 효과가 섞였거나 칸을 모르는 아이템이 있어 비교하지 않은 결정이다. 이유 칸에 그 효과 이름을 적었다.</p>
             <p>진행 중인 판과 Stelle 판은 넣지 않았다. 「가상 판 규칙상 불가」는 기록의 가격·골드가 가상 판 규칙과 달라 그 선택을 가상 판에서 재현할 수 없는 경우다.</p>
             </div>
             """);
@@ -185,12 +200,12 @@ public static class Review
         foreach (var group in rows.GroupBy(r => r.Run))
         {
             var head = heads.FirstOrDefault(h => h.StartsWith(group.Key)) ?? group.Key;
-            var cmp = group.Where(r => r.Kind != "배치" && r.Ai != "(비교 안 함)").ToList();
+            var cmp = group.Where(r => r.Kind != "배치" && r.Ai is not ("(비교 안 함)" or "판단 불가")).ToList();
             sb.Append($"<h2>{H(head)} — 같은 선택 {cmp.Count(r => r.Same)}/{cmp.Count}</h2>");
             sb.Append("<table><tr><th>날·시간</th><th>단계</th><th>골드</th><th>사용자 선택</th><th>AI 선택</th><th>지금 보드 승률</th><th>사용자 선택 뒤</th><th>AI 선택 뒤</th><th>AI 이유</th></tr>");
             foreach (var r in group)
             {
-                string Cell(string x) => x == "계산 불가" ? $"<td class=\"blocked\">{H(x)}</td>" : $"<td>{H(x)}</td>";
+                string Cell(string x) => x is "계산 불가" or "판단 불가" ? $"<td class=\"blocked\">{H(x)}</td>" : $"<td>{H(x)}</td>";
                 sb.Append($"<tr class=\"{(r.Same ? "" : "diff")}\"><td>{r.Day}일 {r.Hour}시</td><td>{H(r.Kind)}</td><td>{H(r.Gold)}</td><td>{H(r.User)}</td>{Cell(r.Ai)}{Cell(r.Now)}{Cell(r.AfterUser)}{Cell(r.AfterAi)}<td class=\"why\">{H(r.Why)}</td></tr>");
             }
             sb.Append("</table>");

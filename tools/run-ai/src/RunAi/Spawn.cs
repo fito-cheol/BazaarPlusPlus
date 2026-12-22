@@ -313,9 +313,14 @@ public sealed class Spawner(GameData data)
     [ThreadStatic]
     public static int ThreadUnsolved;
 
+    /// <summary>이 스레드에서 마지막으로 못 푼 효과 이름(검토 화면 표시용).</summary>
+    [ThreadStatic]
+    public static string? ThreadLastUnsolved;
+
     public static void Count(string key)
     {
         ThreadUnsolved++;
+        ThreadLastUnsolved = key;
         lock (Unknown)
             Unknown[key] = Unknown.GetValueOrDefault(key) + 1;
     }

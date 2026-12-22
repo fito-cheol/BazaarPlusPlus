@@ -5,7 +5,8 @@ namespace RunAi;
 /// <summary>해독한 기록의 한 시점(before)을 가상 판 상태로 되살린다. 끝난 판 검토에만 쓴다.</summary>
 public sealed partial class Rules
 {
-    public sealed record Restored(RunState State, List<string> OfferIds);
+    /// <summary>MissingSockets: 칸을 몰라 빼고 되살린 아이템 수(배치·인접 판정에서 이 결정을 뺀다).</summary>
+    public sealed record Restored(RunState State, List<string> OfferIds, int MissingSockets = 0);
 
     public Restored? FromSnapshot(JsonElement b, string hero)
     {
@@ -19,6 +20,7 @@ public sealed partial class Rules
         };
         foreach (var id in GameData.Strs(data.Mode, "ExclusionSet"))
             s.Excluded.Add(id.ToLowerInvariant());
+        var missing = 0;
         foreach (var (list, isSkill) in new[] { ("items", false), ("skills", true) })
         {
             if (!b.TryGetProperty(list, out var arr) || arr.ValueKind != JsonValueKind.Array)
@@ -34,7 +36,10 @@ public sealed partial class Rules
                     continue;
                 var socket = GameData.Str(it, "socket") is { Length: > 7 } sk && sk.StartsWith("Socket_") ? int.Parse(sk[7..]) : -1;
                 if (!isSkill && socket < 0)
+                {
+                    missing++;
                     continue;
+                }
                 var c = NewCard(s, template, tier, section, socket);
                 c.Id = GameData.Str(it, "id");
                 if (!isSkill && it.TryGetProperty("sell", out var sell) && sell.ValueKind == JsonValueKind.Number)
@@ -46,7 +51,7 @@ public sealed partial class Rules
         var state = GameData.Str(b, "state");
         var ids = new List<string>();
         if (!b.TryGetProperty("selection", out var sel) || sel.ValueKind != JsonValueKind.Array)
-            return new Restored(s, ids);
+            return new Restored(s, ids, missing);
         s.Free = Bool(rules, "free");
         s.Multiple = Bool(rules, "multiple");
         s.CanExit = Bool(rules, "exit");
@@ -78,6 +83,6 @@ public sealed partial class Rules
         }
         s.Phase = state == "Choice" ? Phase.Choice
             : s.Offers.Any(x => x.Kind is "Item" or "Skill") && !s.Free || s.Multiple ? Phase.Shop : Phase.Pick;
-        return new Restored(s, ids);
+        return new Restored(s, ids, missing);
     }
 }
