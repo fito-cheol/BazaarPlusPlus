@@ -28,18 +28,28 @@ logged = collections.Counter()
 gold = collections.defaultdict(list)
 runs = 0
 gathered = 0
+rerolls = 0
+reroll_visits = collections.Counter()
 for f in glob.glob(os.path.join(local, 'play', f'ai-{tag}-dev-*.jsonl')):
     if '.partial-' in f:
         continue
     for l in open(f, encoding='utf-8'):
         runs += 1
-        for x in json.loads(l)['Log']:
+        rec = json.loads(l)
+        per_visit = collections.Counter()
+        for x in rec['Log']:
+            mr = re.match(r'D(\d+)H(\d+) Shop 금\d+ .*? Reroll', x)
+            if mr:
+                rerolls += 1
+                per_visit[(mr.group(1), mr.group(2))] += 1
             m = re.match(r'D(\d+)H\d+ Shop 금(\d+) .*\[추천 (\S+)\] (\w+)', x)
             if m and '칸 모으기' in x:
                 gathered += 1
             elif m:
                 logged[(m.group(3), m.group(4))] += 1
                 gold[m.group(4)].append((int(m.group(1)), int(m.group(2))))
+        for n in per_visit.values():
+            reroll_visits[n] += 1
 total = adv + ai
 print(f'판 {runs}, 유료 상점 결정 {total}: 추천이 정함 {adv}({adv / max(1, total):.0%}), 지금 AI가 정함 {ai}')
 print('| 규칙 | 종류 | 추천 횟수 | 추천대로 한 결정 |')
@@ -61,6 +71,7 @@ for (r, k), n in rules.items():
 s41 = cand['S41-확률0'] + cand['S41-새로고침없음']
 print(f'돈 모으기 {save}번 중 c674e08c 확인(RUNAI_GOLDCHECK)으로 바뀔 곳: S40(새로고침 가능) {cand["S40"]}번, S41(사지 않고 다음으로) {s41}번'
       f'(새로고침 확률 0: {cand["S41-확률0"]}, 새로고침 없음·상점 풀 밖: {cand["S41-새로고침없음"]}).')
+print(f'새로고침 {rerolls}번(판당 {rerolls / max(1, runs):.2f}), 상점 방문별 횟수 {dict(sorted(reroll_visits.items()))}')
 for kind, xs in sorted(gold.items()):
     g = [x[1] for x in xs]
     by_day = collections.Counter(d for d, _ in xs)

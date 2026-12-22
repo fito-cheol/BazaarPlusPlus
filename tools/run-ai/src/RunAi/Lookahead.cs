@@ -709,6 +709,8 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         // 고를 것이 하나뿐이면 판단할 필요가 없다.
         if (takes.Count == 0 && exit != null && baseValue is { } bvr && TryReroll(s, legal, bvr, 0, rng) is { } early)
             return early;
+        if (takes.Count == 0 && exit != null && SpareReroll(s, legal) is { } spareEarly)
+            return spareEarly;
         if (takes.Count == 0 && exit != null)
             return (exit, (roomPick != null ? $"칸을 만들어 사도 판 가치가 오르지 않음({roomPick.Value.Value:F3}): " : "살 수 있는 것이 없음: ") + string.Join(", ", s.Offers.Select(o =>
                 $"{o.Name} {o.Price}금({(s.Gold < (s.Free || s.Phase == Phase.Pick ? 0 : o.Price) ? "돈 부족" : o.Kind == "Item" ? "칸 없음" : "?")})")));
@@ -735,9 +737,28 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             return takes.Count > 0 ? (Undecided, $"모든 후보가 판단 불가{note}") : (legal[0], "남은 행동");
         if (TryReroll(s, legal, bv, best != null ? bestValue - bv : 0, rng) is { } rr)
             return (rr.Item1, rr.Item2 + note);
+        if (exit != null && SpareReroll(s, legal) is { } spare)
+            return (spare.Item1, spare.Item2 + note);
         if (exit != null)
             return (exit, best == null ? $"잴 수 있는 후보가 없음({bv:F3}){note}" : $"사도 판 가치가 오르지 않음({bv:F3}){note}");
         return (legal[0], "남은 행동");
+    }
+
+    /// <summary>
+    /// n1(RUNAI_REROLL_SPARE=1, 기본 끔): 살 것이 없어 나가려 할 때, 새로고침이 남아 있고 비용을 낸 뒤 골드가 이 상점의 가장 비싼 아이템·스킬 값 이상이면
+    /// 판 가치와 상관없이 새로고침한다. 골드가 남는 동안 카드를 더 보는 것이 이득인지 재는 갈래다. 새로고침 횟수는 카드 자료 제한과 RerollCap을 따른다.
+    /// </summary>
+    public bool RerollSpare { get; init; } = Knob("RUNAI_REROLL_SPARE", 0) == 1;
+
+    private (GameAction, string)? SpareReroll(RunState s, IReadOnlyList<GameAction> legal)
+    {
+        if (!RerollSpare || s.Phase != Phase.Shop || s.Free || _rerolls >= RerollCap || legal.FirstOrDefault(a => a.Kind == "Reroll") is not { } reroll)
+            return null;
+        var dearest = s.Offers.Where(o => o.Kind is "Item" or "Skill" && o.Price > 0).Select(o => o.Price).DefaultIfEmpty(0).Max();
+        if (dearest <= 0 || s.Gold - s.RerollCost < dearest)
+            return null;
+        _rerolls++;
+        return (reroll, $"[남는 골드 새로고침] 비용 {s.RerollCost}금을 내도 골드 {s.Gold - s.RerollCost} ≥ 이 상점 최고 값 {dearest}금 ({_rerolls}번째)");
     }
 
     /// <summary>새로고침 상한(무한 반복 방지). 걸린 횟수는 RerollCapHits에 센다.</summary>
