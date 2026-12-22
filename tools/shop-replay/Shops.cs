@@ -50,6 +50,8 @@ static class Shops
         // Every first screen: next-shops average for all of them, suggested or not, and what the shop showed.
         var firsts = new List<(string Run, string Shop, double? Average, bool Suggested, Guid[] Owned, IReadOnlyList<IReadOnlyCollection<Guid>> Builds, (Guid Id, int? Price)[] Offers, int? Gold)>();
         string[] testRuns = { "795557ca", "8d016806", "c678065a" };
+        var goldCheck = new List<string>();
+        var dearestByDay = new Dictionary<int, List<int>>();
         var shops = 0;
         var pairs = new SortedDictionary<(string, string), int>();
         var lostBuys = new List<string>();
@@ -108,9 +110,17 @@ static class Shops
                     }
                     if (ShopActionAdvisor.NeedsNextShops(action) && gold != null && day != null)
                     {
-                        var input = new NextShopOdds.Input(builds40, owned, hero!, day.Value, skills, gold.Value + income, encounter, tiers.Where(t => t.Key == day || t.Key == day + 1).ToDictionary(t => t.Key, t => t.Value));
+                        var input = new NextShopOdds.Input(builds40, owned, hero!, day.Value, skills, gold.Value + income, encounter, tiers.Where(t => t.Key == day || t.Key == day + 1).ToDictionary(t => t.Key, t => t.Value)) { Gold = gold };
                         var next = NextShopOdds.Run(pool, rows, input, setting.Rules);
                         action = ShopActionAdvisor.Recommend(builds40, owned, offers, gold, free, null, null, place, day, next?.Average, setting.Rules, setting.Tiers ? ownedTiers : null);
+                        // stderr only: would the gold check turn this "save gold" into facts? (no reroll state in the dump)
+                        if (setting.Name == "table" && next?.MaxWantedPrice is { } dear)
+                            (dearestByDay.TryGetValue(day.Value, out var dl) ? dl : dearestByDay[day.Value] = new List<int>()).Add(dear);
+                        if (setting.Name == "table" && action.Kind == ShopActionKind.SaveGold)
+                        {
+                            var checkedAction = ShopActionAdvisor.GoldCheck(action, next, gold, setting.Rules);
+                            goldCheck.Add($"{(testRuns.Any(file.StartsWith) ? "test" : "main")}\t{file}\td{day}\th{(int?)record["hour"]}\tgold {gold}\t{action.Rule}\tavg {next?.Average:P0}\tgold now {next?.GoldNow:P0}\tany gold {next?.AnyGold:P0}\tdearest {next?.MaxWantedPrice}\t-> {checkedAction.Kind}/{checkedAction.Rule}");
+                        }
                     }
                     times[setting.Name].Add(clock.Elapsed.TotalMilliseconds);
                     results[setting.Name] = action;
@@ -344,6 +354,12 @@ static class Shops
                             Console.Error.WriteLine($"   {group} {cut[i]:0.00}-{Math.Min(1, cut[i + 1]):0.00}: shops {g.Count}, runs {byRun.Length}, predicted {mean:P0}, actual {actual:P0} (95% {draws[100]:P0}-{draws[3899]:P0})");
                         }
                 }
+                // Dearest wanted card the next shops can show, by day, over the shops where it was worked out.
+                Console.Error.WriteLine("dearest wanted price by day: " + string.Join(", ", Enumerable.Range(1, 10).Select(d =>
+                    dearestByDay.TryGetValue(d, out var v) ? $"d{d} {v.Min()}-{v.Max()} ({v.Count})" : $"d{d} none")));
+                Console.Error.WriteLine($"gold check on save-gold shops ({goldCheck.Count}):");
+                foreach (var line in goldCheck)
+                    Console.Error.WriteLine("   " + line);
                 Console.Error.WriteLine("similar-build 20-30% shops:");
                 foreach (var line in bin2030)
                     Console.Error.WriteLine("   " + line);

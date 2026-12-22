@@ -225,6 +225,8 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 .GroupBy(card => card.TemplateId)
                 .ToDictionary(g => g.Key, g => (IReadOnlyCollection<string>)g.Select(card => card.Tier!.ToString()!).ToArray())
         );
+        // "Save gold" only when gold is what stops a buy (S40/S41 otherwise, facts only).
+        action = ShopActionAdvisor.GoldCheck(action, _next.Result(shopKey), gold);
         Phase("recommend");
         // A shop card that merges with an owned card shows its merge share (the card itself left out).
         foreach (var merge in action.MergePercents)
@@ -318,6 +320,13 @@ internal sealed class ShopFitBadges : MonoBehaviour
                         ["unknown"] = next.Unknown,
                         ["save_shops"] = ShopActionAdvisor.SaveShops,
                         ["within_save_shops"] = ShopActionAdvisor.WithinShops(next.Average, ShopActionAdvisor.SaveShops),
+                        // Gold check (S40/S41) and the reroll fact, so a later reroll can be checked against it.
+                        ["gold_now_average"] = next.GoldNow,
+                        ["any_gold_average"] = next.AnyGold,
+                        ["dearest_wanted_price"] = next.MaxWantedPrice,
+                        ["reroll_cost"] = state?.RerollCost is { } rc ? Convert.ToInt32(rc) : null,
+                        ["rerolls_left"] = state?.RerollsRemaining is { } rl ? Convert.ToInt32(rl) : null,
+                        ["reroll_chance"] = next.Reroll,
                     }
                     : null,
                 ["free"] = free,
@@ -607,7 +616,13 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 tiers[d] = new double[] { w.Bronze, w.Silver, w.Gold, w.Diamond };
         var skills = player?.Skills?.Cast<BazaarGameClient.Domain.Models.Cards.Card>().Select(card => card.TemplateId).ToArray() ?? Array.Empty<Guid>();
         Guid? current = Guid.TryParse(TheBazaar.Data.CurrentState?.CurrentEncounterId, out var id) ? id : null;
-        return new NextShopOdds.Input(builds, owned.ToArray(), hero.ToString(), today, skills, money, current, tiers);
+        var state = TheBazaar.Data.CurrentState;
+        return new NextShopOdds.Input(builds, owned.ToArray(), hero.ToString(), today, skills, money, current, tiers)
+        {
+            Gold = wallet,
+            RerollCost = state?.RerollCost is { } cost ? (int?)Convert.ToInt32(cost) : null,
+            RerollsLeft = state?.RerollsRemaining is { } left ? (int?)Convert.ToInt32(left) : null,
+        };
     }
 
     private static int SizeOf(BazaarPlusPlus.Core.Cards.CardSize? size) =>
