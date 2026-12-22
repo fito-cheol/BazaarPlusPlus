@@ -243,6 +243,35 @@ public class GameDataTests
     }
 
     [Fact]
+    public void Monster_loot_is_a_card_from_the_monsters_board()
+    {
+        var rules = MakeRules();
+        var fighter = new Always(true);
+        var rng = new Random(11);
+        var s = rules.NewRun("Karnok", new Random(11));
+        var checkedLoot = 0;
+        for (var steps = 0; s.Phase != Phase.Done && s.Day <= 4 && steps < 3000; steps++)
+        {
+            var legal = rules.Legal(s);
+            var fight = legal.FirstOrDefault(a => a.Kind == "Encounter" && Guid.TryParse(s.Offers[a.Index].Template, out _) && GameData.Str(Data.Value.Card(s.Offers[a.Index].Template), "Type") == "CombatEncounter");
+            if (fight != null)
+            {
+                var monster = Opponent.FromMonster(Data.Value, Data.Value.Card(s.Offers[fight.Index].Template));
+                rules.Apply(s, fight, fighter, rng);
+                if (monster != null && monster.Cards.Any(c => c.Type is "Item" or "Skill") && s.Phase == Phase.Pick)
+                {
+                    var loot = Assert.Single(s.Offers);
+                    Assert.Contains(monster.Cards, c => c.Template == loot.Template);
+                    checkedLoot++;
+                }
+                continue;
+            }
+            rules.Apply(s, legal.FirstOrDefault(x => x.Kind is "Encounter" or "Exit") ?? legal[0], fighter, rng);
+        }
+        Assert.True(checkedLoot > 0, "몬스터 전리품을 볼 기회가 없었다");
+    }
+
+    [Fact]
     public void An_uncomputable_fight_ends_the_run_as_undecided()
     {
         var r = Runner.Play(MakeRules(), new RandomAgent(), new Blocked(), 3, "Jules");

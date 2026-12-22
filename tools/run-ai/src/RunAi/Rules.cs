@@ -35,7 +35,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     [
         "시간이 지날 때 경험치 +1(기록 PlayerExperienceGained Hour 257건)",
         "이벤트 단계의 효과는 플레이어 속성 바꾸기·카드 주기·등급 올리기만 반영, 나머지(인챈트·태그·변신 등)는 무시",
-        "몬스터 승리 뒤 전리품은 날짜 등급 확률로 뽑은 스킬 1개(기록의 Loot 선택지는 1개)",
+        "몬스터 승리 뒤 전리품은 그 몬스터 보드의 카드 1장을 같은 확률로(기록 20/20 보드 안, 고르는 확률은 모름). 보드가 비면 날짜 등급의 스킬 1개",
         "받침대(Pedestal) 만남은 아이템 하나의 등급을 1 올리는 것으로 줄임",
         "일반 시간의 만남 3개는 그날 일반 묶음 하나에서 고르게 뽑음(실제 출현 확률은 모름)",
         "보관함 칸 10개",
@@ -448,9 +448,20 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 {
                     s.Gold += Int(def, "RewardCombatGold");
                     s.Xp += Int(def, "RewardCombatXp");
-                    var loot = new Spawner(data).Run(SkillQuery, s, rng, 1);
-                    if (loot.Count > 0)
-                        s.Pending.Add(new PendingPick("전리품", loot.Select(p => ToOffer(s, p, true)).ToList(), true, true));
+                    // 전리품: 그 몬스터 보드(아이템·스킬)의 카드 1장. 근거: 기록 전리품 화면 중 몬스터 자료를 찾은 20번 모두
+                    // 그 몬스터 보드의 카드였고 18번은 등급도 같았다(아이템 22, 스킬 7, 기타 1 / 30). 어느 카드인지는 같은 확률(추정).
+                    var board = monster?.Cards.Where(c => c.Type is "Item" or "Skill").ToList() ?? [];
+                    if (board.Count > 0)
+                    {
+                        var c = board[rng.Next(board.Count)];
+                        s.Pending.Add(new PendingPick("전리품", [new Offer(c.Type, c.Template, c.Name, Math.Max(0, Array.IndexOf(GameData.Tiers, c.Tier)), 0)], true, true));
+                    }
+                    else
+                    {
+                        var loot = new Spawner(data).Run(SkillQuery, s, rng, 1);
+                        if (loot.Count > 0)
+                            s.Pending.Add(new PendingPick("전리품", loot.Select(p => ToOffer(s, p, true)).ToList(), true, true));
+                    }
                 }
                 CheckLevel(s, rng);
                 AfterSelection(s, rng);
