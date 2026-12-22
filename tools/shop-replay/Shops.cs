@@ -30,6 +30,9 @@ static class Shops
         var changes = new List<string>();
         var newBuys = new List<string>();
         var times = settings.ToDictionary(s => s.Name, _ => new List<double>());
+        // Recommend alone (what runs on the main thread in game; the next shops run off it). stderr only.
+        var mainMs = new List<double>();
+        double? mainMsFirst = null;
         var shops = 0;
         var pairs = new SortedDictionary<(string, string), int>();
         var lostBuys = new List<string>();
@@ -81,6 +84,11 @@ static class Shops
                 {
                     var clock = System.Diagnostics.Stopwatch.StartNew();
                     var action = ShopActionAdvisor.Recommend(builds40, owned, offers, gold, free, null, null, place, day, null, setting.Rules, setting.Tiers ? ownedTiers : null);
+                    if (setting.Name == "table")
+                    {
+                        mainMsFirst ??= clock.Elapsed.TotalMilliseconds;
+                        mainMs.Add(clock.Elapsed.TotalMilliseconds);
+                    }
                     if (ShopActionAdvisor.NeedsNextShops(action) && gold != null && day != null)
                     {
                         var input = new NextShopOdds.Input(builds40, owned, hero!, day.Value, skills, gold.Value + income, encounter, tiers.Where(t => t.Key == day || t.Key == day + 1).ToDictionary(t => t.Key, t => t.Value));
@@ -144,6 +152,12 @@ static class Shops
             t.Sort();
             Console.WriteLine($"== {setting.Name} (save gold {saves[setting.Name]}): " + string.Join(", ", kinds[setting.Name].Select(p => $"{p.Key} {p.Value}")));
             Console.WriteLine($"   time per shop: median {t[t.Count / 2].ToString("F1", CultureInfo.InvariantCulture)} ms, 95% {t[(int)(t.Count * 0.95)].ToString("F1", CultureInfo.InvariantCulture)} ms, max {t[^1].ToString("F1", CultureInfo.InvariantCulture)} ms");
+            if (mainMs.Count > 0)
+            {
+                mainMs.Sort();
+                Console.Error.WriteLine($"main-thread Recommend ms: median {mainMs[mainMs.Count / 2]:F1}, 95% {mainMs[(int)(mainMs.Count * 0.95)]:F1}, max {mainMs[^1]:F1}, first {mainMsFirst:F1}");
+                mainMs.Clear();
+            }
             var b = bins[setting.Name];
             for (var i = 0; i < 10; i++)
                 if (b[i, 0] > 0)

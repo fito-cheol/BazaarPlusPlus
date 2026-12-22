@@ -28,7 +28,25 @@ public enum MerchantPoolKind
 }
 
 /// <summary>Encounter card facts from the data: its type, whether the pick is free, and the amounts it names.</summary>
-public sealed record EncounterFacts(string? Type, bool Free, int? Experience, int? CombatGold, int? CombatExperience, int? Limit);
+public sealed record EncounterFacts(string? Type, bool Free, int? Experience, int? CombatGold, int? CombatExperience, int? Limit)
+{
+    /// <summary>RerollRules of the selection (merchants): allowed rerolls, first cost, cost increase.</summary>
+    public int Rerolls { get; init; }
+
+    public int RerollCost { get; init; }
+
+    public int RerollIncrease { get; init; }
+
+    /// <summary>The card data's own description text (English in the data file).</summary>
+    public string? Description { get; init; }
+}
+
+/// <summary>
+/// What one encounter card (an event or one of its steps) does when picked, read from its abilities:
+/// fixed gold, income and max health, and whether it upgrades or enchants cards. Amounts that are not
+/// a fixed number in the data are not read (left at 0, <see cref="Unread"/> set).
+/// </summary>
+public sealed record EncounterEffect(Guid Card, int Gold, int Income, int IncomeLoss, int MaxHealth, bool Upgrade, bool UpgradeAny, bool Enchant, bool Unread);
 
 /// <summary>Cards an encounter hands out (Kind Shop = items), or its skills; Unknown with the rule it could not read.</summary>
 public sealed record GiftResult(MerchantPoolKind Kind, IReadOnlyList<MerchantCard> Cards, IReadOnlyList<Guid> Skills, string? Reason = null);
@@ -54,6 +72,8 @@ public sealed class MerchantPool
     private readonly Dictionary<Guid, JObject> _contexts = new();
     private readonly Dictionary<Guid, EncounterFacts> _encounters = new();
     private readonly HashSet<Guid> _skills = new();
+    private readonly Dictionary<Guid, EncounterEffect> _effects = new();
+    private readonly Dictionary<Guid, Guid[]> _steps = new();
     private readonly Dictionary<string, string> _strings = new(StringComparer.Ordinal);
     private readonly int?[,] _standard = new int?[3, 4];
 
@@ -137,14 +157,29 @@ public sealed class MerchantPool
         if (type != null && type.StartsWith("TCardEncounter", StringComparison.Ordinal))
         {
             var rules = Child(Child(card, "SelectionContext"), "Rules");
+            var reroll = Child(rules, "RerollRules");
             _encounters[id] = new EncounterFacts(
                 Str(Child(card, "Type")),
                 Bool(Child(rules, "SelectionIsFree")),
                 Int(Child(card, "ExperienceAwardUponSelection")),
                 Int(Child(card, "RewardCombatGold")),
                 Int(Child(card, "RewardCombatXp")),
-                Int(Child(Child(Child(card, "SelectionContext"), "SpawnContext")?["Limit"], "Value"))
-            );
+                Int(Child(Child(Child(Child(card, "SelectionContext"), "SpawnContext"), "Limit"), "Value"))
+            )
+            {
+                Rerolls = Int(Child(reroll, "TotalAllowedRerolls")) ?? 0,
+                RerollCost = Int(Child(reroll, "StartingCost")) ?? 0,
+                RerollIncrease = Int(Child(reroll, "CostIncrease")) ?? 0,
+                Description = Str(Child(Child(Child(card, "Localization"), "Description"), "Text")),
+            };
+            _effects[id] = Effect(id, card);
+            _steps[id] = Objects(Child(Child(Child(card, "SelectionContext"), "SpawnContext"), "Groups"))
+                .SelectMany(g => Objects(Child(g, "Filters")))
+                .Where(f => Str(Child(f, "$type")) == "TSpawnFilterIdList")
+                .SelectMany(f => Strings(Child(f, "Ids")))
+                .Select(t => Guid.TryParse(t, out var g) ? g : Guid.Empty)
+                .Where(g => g != Guid.Empty)
+                .ToArray();
         }
         if (Child(Child(card, "SelectionContext"), "SpawnContext") is JObject context)
         {
@@ -345,6 +380,86 @@ public sealed class MerchantPool
         {
             return new GiftResult(MerchantPoolKind.Unknown, Array.Empty<MerchantCard>(), Array.Empty<Guid>(), rule.Message);
         }
+    }
+
+    private static IEnumerable<JObject> Actions(JToken? action)
+    {
+        if (action is not JObject a)
+            yield break;
+        yield return a;
+        foreach (var inner in Objects(Child(a, "Actions")))
+            foreach (var x in Actions(inner))
+                yield return x;
+    }
+
+    private static EncounterEffect Effect(Guid id, JObject card)
+    {
+        int gold = 0, income = 0, loss = 0, health = 0;
+        bool upgrade = false, any = false, enchant = false, unread = false;
+        var abilities = Child(card, "Abilities") as JObject;
+        foreach (var ability in abilities?.Properties().Select(p => p.Value).OfType<JObject>() ?? Enumerable.Empty<JObject>())
+            foreach (var action in Actions(Child(ability, "Action")))
+            {
+                var type = Str(Child(action, "$type"));
+                if (type == "TActionPlayerModifyAttribute" && Str(Child(action, "AttributeType")) is "Gold" or "Income" or "HealthMax")
+                {
+                    var value = Str(Child(Child(action, "Value"), "$type")) == "TFixedValue" ? Int(Child(Child(action, "Value"), "Value")) : null;
+                    if (value is not { } v)
+                    {
+                        unread = true;
+                        continue;
+                    }
+                    var sign = Str(Child(action, "Operation")) == "Subtract" ? -1 : Str(Child(action, "Operation")) == "Add" ? 1 : 0;
+                    if (sign == 0)
+                    {
+                        unread = true;
+                        continue;
+                    }
+                    switch (Str(Child(action, "AttributeType")))
+                    {
+                        case "Gold":
+                            gold += sign * v;
+                            break;
+                        case "Income":
+                            if (sign < 0)
+                                loss += v;
+                            else
+                                income += v;
+                            break;
+                        default:
+                            health += sign * v;
+                            break;
+                    }
+                }
+                else if (type == "TActionCardUpgrade")
+                {
+                    upgrade = true;
+                    any |= Child(Child(action, "Target"), "Conditions") == null;
+                }
+                else if (type != null && type.StartsWith("TActionCardEnchant", StringComparison.Ordinal))
+                    enchant = true;
+            }
+        return new EncounterEffect(id, gold, income, loss, health, upgrade, any, enchant, unread);
+    }
+
+    /// <summary>
+    /// The effects a player can pick at an event: one per step it leads to (the event's own effect
+    /// when it has no steps). Steps that lead to further steps are followed one level.
+    /// </summary>
+    public IReadOnlyList<EncounterEffect> Choices(Guid encounter)
+    {
+        if (!_steps.TryGetValue(encounter, out var steps) || steps.Length == 0)
+            return _effects.TryGetValue(encounter, out var own) ? new[] { own } : Array.Empty<EncounterEffect>();
+        var list = new List<EncounterEffect>();
+        foreach (var step in steps.Where(_effects.ContainsKey))
+        {
+            var effect = _effects[step];
+            if (_steps.TryGetValue(step, out var next) && next.Any(_effects.ContainsKey))
+                list.AddRange(next.Where(_effects.ContainsKey).Select(n => _effects[n] with { Card = step, Gold = effect.Gold + _effects[n].Gold, Income = effect.Income + _effects[n].Income, IncomeLoss = effect.IncomeLoss + _effects[n].IncomeLoss }));
+            else
+                list.Add(effect);
+        }
+        return list;
     }
 
     private static bool Overlaps(IEnumerable<string> have, JToken? wanted) => Strings(wanted).Any(have.Contains);

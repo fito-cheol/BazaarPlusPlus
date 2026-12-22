@@ -65,7 +65,13 @@ if (shopsMode)
         r => JObject.Parse(Text(r[1])) is var j ? (string?)MerchantPool.Child(MerchantPool.Child(MerchantPool.Child(j, "Localization"), "Title"), "Text") ?? (string?)MerchantPool.Child(j, "InternalName") ?? "?" : "?"
     );
     if (args[0] == "encounters")
-        return Encounters.Run(args, pool, tiers, id => names.GetValueOrDefault(id, id.ToString()));
+    {
+        var descriptions = Query("SELECT Id, Data FROM cards").ToDictionary(
+            r => Guid.Parse(Text(r[0])),
+            r => (string?)MerchantPool.Child(MerchantPool.Child(MerchantPool.Child(JObject.Parse(Text(r[1])), "Localization"), "Description"), "Text")
+        );
+        return Encounters.Run(args, pool, rows, tiers, id => names.GetValueOrDefault(id, id.ToString()), id => descriptions.GetValueOrDefault(id));
+    }
     return Shops.Run(args, pool, rows, tiers, id => names.GetValueOrDefault(id, id.ToString()));
 }
 var lib = JObject.Parse(File.ReadAllText(args[2])).Properties()

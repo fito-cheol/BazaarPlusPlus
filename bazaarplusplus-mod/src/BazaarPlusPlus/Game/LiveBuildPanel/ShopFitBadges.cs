@@ -371,12 +371,21 @@ internal sealed class ShopFitBadges : MonoBehaviour
             var day = (int)runDay;
             var source = new GameDataDayTierSource();
             var context = source.Capture();
-            IReadOnlyList<double>? tiers = context.Status == GameDataDayTierStatus.Available && context.Manager != null
-                && source.ReadWeights(context.Manager, context.GameModeId, day, out var w) == GameDataDayTierStatus.Available
-                ? new double[] { w.Bronze, w.Silver, w.Gold, w.Diamond }
-                : null;
+            IReadOnlyList<double>? Tiers(int d) =>
+                context.Status == GameDataDayTierStatus.Available && context.Manager != null
+                && source.ReadWeights(context.Manager, context.GameModeId, d, out var w) == GameDataDayTierStatus.Available
+                    ? new double[] { w.Bronze, w.Silver, w.Gold, w.Diamond }
+                    : null;
             var skills = TheBazaar.Data.Run?.Player?.Skills?.Cast<BazaarGameClient.Domain.Models.Cards.Card>().Select(card => card.TemplateId).ToArray() ?? Array.Empty<Guid>();
-            var input = new EncounterChoiceAdvisor.Input(library.Select(build => build.TemplateIdSet).ToArray(), owned, hero.ToString(), day, skills, gold, tiers, candidates);
+            var tierNames = new[] { "Bronze", "Silver", "Gold", "Diamond", "Legendary" };
+            var input = new EncounterChoiceAdvisor.Input(library.Select(build => build.TemplateIdSet).ToArray(), owned, hero.ToString(), day, skills, gold, Tiers(day), candidates)
+            {
+                Income = TheBazaar.Data.Run?.Player?.GetAttributeValue(EPlayerAttributeType.Income),
+                OwnedTiers = walk.Board.Concat(walk.Stash).Select(card => Array.IndexOf(tierNames, card.Tier?.ToString())).Where(t => t >= 0).ToArray(),
+                Rows = loaded.Rows,
+                Current = Guid.TryParse(TheBazaar.Data.CurrentState?.CurrentEncounterId, out var current) ? current : null,
+                TomorrowTiers = Tiers(day + 1),
+            };
             _encounterJob.Start(jobKey, () => EncounterChoiceAdvisor.Advise(loaded.Pool, input), error => BppLog.WarnEvent(
                 new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.encounter_choice.failed"),
                 ("error", error.GetType().Name + ": " + error.Message)));
@@ -389,8 +398,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 _key = null;
             return true;
         }
-        _action = string.Join("\n", EncounterChoiceAdvisor.Describe(choice, LiveBuildPanel.ItemName));
-        var numbers = choice.Kind != EncounterChoiceKind.FewCards;
+        _action = string.Join("\n", EncounterChoiceAdvisor.Describe(choice, LiveBuildPanel.ItemName, Description));
         for (var i = 0; i < choice.Options.Count; i++)
         {
             var option = choice.Options[i];
@@ -401,7 +409,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 _key = null; // Cards dealt in after the selection is set.
                 continue;
             }
-            _badges.Add(new Badge(controller, EncounterChoiceAdvisor.Short(option, numbers), choice.Pick == i));
+            _badges.Add(new Badge(controller, EncounterChoiceAdvisor.Short(option, Description), choice.Pick == i));
         }
         Advise(
             hero.ToString(),
@@ -412,6 +420,8 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 ["rule"] = choice.Rule,
                 ["owned_kinds"] = choice.OwnedKinds,
                 ["threshold_percent"] = choice.Threshold,
+                ["percent_basis"] = choice.Basis,
+                ["next_average"] = choice.NextAverage,
                 ["card"] = choice.Pick is { } p ? choice.Options[p].Template.ToString() : null,
                 ["choices"] = new Newtonsoft.Json.Linq.JArray(choice.Options.Select(o => new Newtonsoft.Json.Linq.JObject
                 {
@@ -419,6 +429,13 @@ internal sealed class ShopFitBadges : MonoBehaviour
                     ["template"] = o.Template.ToString(),
                     ["type"] = o.Kind.ToString(),
                     ["chance"] = o.Chance,
+                    ["reroll_chance"] = o.RerollChance,
+                    ["rerolls"] = o.RerollsUsed,
+                    ["income"] = o.Income,
+                    ["max_health"] = o.MaxHealth,
+                    ["upgrade"] = o.Upgrade,
+                    ["enchant"] = o.Enchant,
+                    ["income_loss"] = o.IncomeLoss,
                     ["cards"] = o.Cards,
                     ["wanted"] = o.Wanted,
                     ["limit"] = o.Limit,
@@ -431,6 +448,19 @@ internal sealed class ShopFitBadges : MonoBehaviour
             }
         );
         return true;
+    }
+
+    // The encounter's description as the game holds it (same source as the card name).
+    private static string? Description(Guid templateId)
+    {
+        try
+        {
+            return BppStaticDataAccess.GetCardTemplate(BppStaticDataAccess.TryGetReadyManagerObject(), templateId)?.Localization?.Description?.Text;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     // Day-start items of the owned cards (all work from the stash too). A count kept in a card

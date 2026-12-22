@@ -22,10 +22,12 @@ public sealed record ShopFacts(
 );
 
 /// <summary>Facts the encounter rules ([만남 규칙]) are matched against.</summary>
-/// <param name="Cards">The owned card kinds have a buy threshold (not 「-」).</param>
-/// <param name="Mixed">Some candidate has no chance (skill, event, monster, unreadable).</param>
-/// <param name="Chance">Some candidate has a chance above 0.</param>
-public sealed record EncounterChoiceFacts(bool Cards, bool Mixed, bool Chance);
+/// <param name="Monsters">Every candidate is a monster.</param>
+/// <param name="Better">The best item chance is above 0 and at least the next-shop average.</param>
+/// <param name="Close">The two best item chances differ by less than encounter_close.</param>
+/// <param name="Worse">The best item chance is 0 (no wanted card the gold buys) or below the next-shop average.</param>
+/// <param name="Economy">An event gives fixed gold or income and takes no income.</param>
+public sealed record EncounterChoiceFacts(bool Monsters, bool Better, bool Close, bool Worse, bool Economy);
 
 public sealed record EncounterRule(string Id, string Name, IReadOnlyDictionary<string, string> When, EncounterChoiceKind Kind, string Basis);
 
@@ -87,12 +89,13 @@ public sealed class ShopRules
 
     public IReadOnlyList<EncounterRule> EncounterRules { get; private set; } = Array.Empty<EncounterRule>();
 
-    public static readonly string[] EncounterColumns = { "cards", "mixed", "chance" };
+    public static readonly string[] EncounterColumns = { "monsters", "better", "close", "worse", "econ" };
 
     /// <summary>The first matching encounter rule, or null if none matches.</summary>
     public EncounterRule? PickEncounter(EncounterChoiceFacts facts)
     {
-        var values = new Dictionary<string, string> { ["cards"] = facts.Cards ? "Y" : "N", ["mixed"] = facts.Mixed ? "Y" : "N", ["chance"] = facts.Chance ? "Y" : "N" };
+        static string B(bool b) => b ? "Y" : "N";
+        var values = new Dictionary<string, string> { ["monsters"] = B(facts.Monsters), ["better"] = B(facts.Better), ["close"] = B(facts.Close), ["worse"] = B(facts.Worse), ["econ"] = B(facts.Economy) };
         return EncounterRules.FirstOrDefault(rule => rule.When.All(cell => values[cell.Key] == cell.Value));
     }
 

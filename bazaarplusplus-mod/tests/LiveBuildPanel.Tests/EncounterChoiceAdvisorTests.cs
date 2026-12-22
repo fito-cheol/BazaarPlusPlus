@@ -19,8 +19,32 @@ public sealed class EncounterChoiceAdvisorTests
             """
         );
 
-    // A merchant of the hero's items (only G(1) is the hero's); a free pick of one of G(1), G(2);
-    // a skill pick; a monster with its rewards.
+    private const string Merchant = """
+        { "$type": "TCardEncounterEvent", "Type": "EventEncounter", "SelectionContext": { "SpawnContext": { "$type": "TSpawnContextQuery",
+          "Limit": { "$type": "TFixedValue", "Value": 3.0 },
+          "Groups": [ { "Filters": [ { "$type": "TSpawnFilterQuery", "Constraints": { "$type": "ConstraintCardType", "Types": ["Item"], "IsNot": false } } ], "RandomWeight": 1 } ] },
+          "Rules": { "SelectionIsFree": false, "RerollRules": { "TotalAllowedRerolls": 1, "StartingCost": 2, "CostIncrease": 0 } } } }
+        """;
+
+    private static JObject Step(string attribute, string operation, int value) =>
+        JObject.Parse(
+            $$"""
+            { "$type": "TCardEncounterStep", "Type": "EncounterStep", "Abilities": { "0": { "Action": { "$type": "TActionPlayerModifyAttribute",
+              "AttributeType": "{{attribute}}", "Operation": "{{operation}}", "Value": { "$type": "TFixedValue", "Value": {{value}} } } } } }
+            """
+        );
+
+    private static JObject Event(params int[] steps) =>
+        JObject.Parse(
+            $$"""
+            { "$type": "TCardEncounterEvent", "Type": "EventEncounter", "ExperienceAwardUponSelection": 1, "SelectionContext": { "SpawnContext": { "$type": "TSpawnContextQuery",
+              "Groups": [ { "Filters": [ { "$type": "TSpawnFilterIdList", "Ids": [{{string.Join(",", steps.Select(s => "\"" + G(s) + "\""))}}] } ], "RandomWeight": 0 } ] },
+              "Rules": { "SelectionIsFree": false } } }
+            """
+        );
+
+    // Merchants G(50), G(51) of the hero's items (only G(1) is the hero's); a free pick of one of
+    // G(1), G(2); a skill pick; a monster; an event paying 5 gold; an event that borrows.
     private static MerchantPool Pool() =>
         new(
             new Dictionary<Guid, JObject>
@@ -28,16 +52,11 @@ public sealed class EncounterChoiceAdvisorTests
                 [G(1)] = Item("Vanessa"),
                 [G(2)] = Item("Common"),
                 [G(5)] = JObject.Parse("""{ "$type": "TCardSkill" }"""),
-                [G(50)] = JObject.Parse(
-                    """
-                    { "$type": "TCardEncounterEvent", "Type": "EventEncounter", "SelectionContext": { "SpawnContext": { "$type": "TSpawnContextQuery", "Groups": [
-                      { "Filters": [ { "$type": "TSpawnFilterQuery", "Constraints": { "$type": "ConstraintCardType", "Types": ["Item"], "IsNot": false } } ], "RandomWeight": 1 } ] },
-                      "Rules": { "SelectionIsFree": false } } }
-                    """
-                ),
+                [G(50)] = JObject.Parse(Merchant),
+                [G(51)] = JObject.Parse(Merchant),
                 [G(60)] = JObject.Parse(
                     """
-                    { "$type": "TCardEncounterEvent", "Type": "EventEncounter", "ExperienceAwardUponSelection": 1, "SelectionContext": { "SpawnContext": { "$type": "TSpawnContextQuery",
+                    { "$type": "TCardEncounterEvent", "Type": "EventEncounter", "SelectionContext": { "SpawnContext": { "$type": "TSpawnContextQuery",
                       "Limit": { "$type": "TFixedValue", "Value": 1.0 },
                       "Groups": [ { "Filters": [ { "$type": "TSpawnFilterIdList", "Ids": ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"] } ], "RandomWeight": 0 } ] },
                       "Rules": { "SelectionIsFree": true } } }
@@ -46,11 +65,16 @@ public sealed class EncounterChoiceAdvisorTests
                 [G(61)] = JObject.Parse(
                     """
                     { "$type": "TCardEncounterEvent", "Type": "EventEncounter", "SelectionContext": { "SpawnContext": { "$type": "TSpawnContextQuery",
-                      "Groups": [ { "Filters": [ { "$type": "TSpawnFilterIdList", "Ids": ["00000000-0000-0000-0000-000000000005"] } ], "RandomWeight": 0 } ] },
-                      "Rules": { "SelectionIsFree": false } } }
+                      "Groups": [ { "Filters": [ { "$type": "TSpawnFilterIdList", "Ids": ["00000000-0000-0000-0000-000000000005"] } ], "RandomWeight": 0 } ] } } }
                     """
                 ),
                 [G(70)] = JObject.Parse("""{ "$type": "TCardEncounterCombat", "Type": "CombatEncounter", "RewardCombatGold": 3, "RewardCombatXp": 2 }"""),
+                [G(71)] = JObject.Parse("""{ "$type": "TCardEncounterCombat", "Type": "CombatEncounter", "RewardCombatGold": 4, "RewardCombatXp": 2 }"""),
+                [G(80)] = Event(81),
+                [G(81)] = Step("Gold", "Add", 5),
+                [G(90)] = Event(91, 92),
+                [G(91)] = Step("Gold", "Add", 9),
+                [G(92)] = Step("Income", "Subtract", 1),
             }
         );
 
@@ -59,77 +83,108 @@ public sealed class EncounterChoiceAdvisorTests
         .Select(i => (IReadOnlyCollection<Guid>)new HashSet<Guid> { G(10), G(11), G(1), G(200 + i) })
         .ToArray();
 
-    private static EncounterChoice Advise(int? gold, Guid[] owned, params int[] candidates) =>
+    // The next shops: merchant G(50) today and tomorrow.
+    private static readonly DayHourRow[] Rows = { new(G(900), 1, new[] { G(50) }), new(G(900), 2, new[] { G(50) }) };
+
+    private static readonly Guid[] TwoKinds = { G(10), G(11) };
+
+    private static EncounterChoice Advise(int? gold, Guid[] owned, int income, params int[] candidates) =>
         EncounterChoiceAdvisor.Advise(
             Pool(),
             new EncounterChoiceAdvisor.Input(Builds, owned, "Vanessa", 1, Array.Empty<Guid>(), gold, new double[] { 1, 0, 0, 0 },
                 candidates.Select(c => new EncounterChoiceAdvisor.Candidate(G(c), "i" + c)).ToArray())
+            {
+                Income = income,
+                Rows = Rows,
+                TomorrowTiers = new double[] { 1, 0, 0, 0 },
+                OwnedTiers = Array.Empty<int>(),
+            }
         );
 
-    private static readonly Guid[] TwoKinds = { G(10), G(11) };
-
     [Fact]
-    public void PicksTheHigherChanceWhenEveryCandidateHasOne()
+    public void ShopWithItsOfferSizeAndRerollIsPickedWhenAtLeastTheNextShops()
     {
-        var choice = Advise(10, TwoKinds, 50, 60);
-        Assert.Equal(EncounterChoiceKind.Pick, choice.Kind);
-        Assert.Equal("S29", choice.Rule);
+        var choice = Advise(10, TwoKinds, 0, 50, 60);
+        Assert.Equal(EncounterChoiceKind.PickItem, choice.Kind);
+        Assert.Equal("S34", choice.Rule);
         Assert.Equal(0, choice.Pick);
-        Assert.Equal(EncounterOptionKind.Shop, choice.Options[0].Kind);
+        Assert.Equal("Nearest", choice.Basis);
         Assert.Equal(1.0, choice.Options[0].Chance!.Value, 6);
-        Assert.Equal(EncounterOptionKind.FreeItems, choice.Options[1].Kind);
+        Assert.Equal(1, choice.Options[0].RerollsUsed);
         Assert.Equal(0.5, choice.Options[1].Chance!.Value, 6);
-        Assert.StartsWith("Suggest: go to", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
+        Assert.Equal(1.0, choice.NextAverage!.Value, 6);
+        Assert.StartsWith("Suggest ", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
+        Assert.Contains("next shops average 100%", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
     }
 
     [Fact]
-    public void ShopWithoutGoldForTheCardIsNeverPicked()
+    public void ShopWithoutGoldIsNeverPickedTheFreeItemIs()
     {
-        var choice = Advise(0, TwoKinds, 50, 60);
+        var choice = Advise(0, TwoKinds, 0, 50, 60);
         Assert.Equal(0.0, choice.Options[0].Chance);
+        Assert.Equal(EncounterChoiceKind.PickItem, choice.Kind);
         Assert.Equal(1, choice.Pick);
     }
 
     [Fact]
-    public void NoGoldAnywhereAndNothingFreeGivesNoPick()
+    public void NoGoldForTheShopPicksTheEventThatPaysGold()
     {
-        var choice = Advise(0, TwoKinds, 50);
-        Assert.Equal(EncounterChoiceKind.NoChance, choice.Kind);
+        var choice = Advise(0, TwoKinds, 0, 50, 80);
+        Assert.Equal(EncounterChoiceKind.PickEconomy, choice.Kind);
+        Assert.Equal("S36", choice.Rule);
+        Assert.Equal(1, choice.Pick);
+        Assert.Equal(5, choice.Options[1].Gold);
+        Assert.Contains("gold +5", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
+    }
+
+    [Fact]
+    public void AnEventThatBorrowsIsNeverPicked()
+    {
+        var choice = Advise(0, TwoKinds, 0, 50, 90);
+        Assert.True(choice.Options[1].IncomeLoss);
+        Assert.Null(choice.Pick);
+        Assert.Equal(EncounterChoiceKind.NoBasis, choice.Kind);
+    }
+
+    [Fact]
+    public void TwoCloseShopsAreNotRanked()
+    {
+        var choice = Advise(10, TwoKinds, 0, 50, 51);
+        Assert.Equal(EncounterChoiceKind.Close, choice.Kind);
         Assert.Null(choice.Pick);
     }
 
     [Fact]
-    public void SkillsAndMonstersMakeItUnjudgeableAndShowOnlyDataFacts()
+    public void MonstersOnlyShowRewardsWithoutAPick()
     {
-        var choice = Advise(10, TwoKinds, 50, 61, 70);
-        Assert.Equal(EncounterChoiceKind.Mixed, choice.Kind);
+        var choice = Advise(10, TwoKinds, 0, 70, 71);
+        Assert.Equal(EncounterChoiceKind.MonsterOnly, choice.Kind);
         Assert.Null(choice.Pick);
-        Assert.Equal(EncounterOptionKind.Skills, choice.Options[1].Kind);
-        Assert.Equal(EncounterOptionKind.Monster, choice.Options[2].Kind);
-        Assert.Equal(3, choice.Options[2].Gold);
-        Assert.Equal(2, choice.Options[2].Experience);
-        Assert.Null(choice.Options[2].Chance);
+        Assert.Equal(3, choice.Options[0].Gold);
+        Assert.Null(choice.Options[0].Chance);
     }
 
     [Fact]
-    public void NoOwnedCardsIsFewCardsWithoutNumbers()
+    public void NoOwnedCardsUsesTheWholeHeroAndSaysSo()
     {
-        var choice = Advise(15, Array.Empty<Guid>(), 50, 61, 60);
-        Assert.Equal(EncounterChoiceKind.FewCards, choice.Kind);
-        Assert.Equal("S30", choice.Rule);
+        var choice = Advise(10, Array.Empty<Guid>(), 0, 50, 61);
+        Assert.Equal("Hero", choice.Basis);
+        Assert.Equal(EncounterChoiceKind.PickItem, choice.Kind);
         var lines = EncounterChoiceAdvisor.Describe(choice, id => id.ToString());
-        Assert.Equal(2, lines.Count);
-        Assert.DoesNotContain("%", lines[1]);
+        Assert.Contains("whole-hero basis", lines[0]);
+        Assert.Contains("not compared", lines[1]);
     }
 
     [Fact]
-    public void MerchantsResolveAsBeforeWhileGiftsReadTierRules()
+    public void MerchantsResolveAsBeforeWhileGiftsAndEventsAreRead()
     {
         var pool = Pool();
         var state = new MerchantState(new[] { "Vanessa" }, 1, Array.Empty<Guid>(), Array.Empty<Guid>());
         Assert.Equal(MerchantPoolKind.NotShop, pool.Resolve(G(60), state).Kind);
         Assert.Equal(new[] { G(1), G(2) }, pool.Gift(G(60), state).Cards.Select(c => c.TemplateId).OrderBy(g => g));
         Assert.True(pool.Encounter(G(60))!.Free);
-        Assert.Equal(4, ShopRules.Current!.EncounterRules.Count);
+        Assert.Equal(1, pool.Encounter(G(50))!.Rerolls);
+        Assert.Equal(new[] { 9, 0 }, pool.Choices(G(90)).Select(c => c.Gold));
+        Assert.Equal(5, ShopRules.Current!.EncounterRules.Count);
     }
 }

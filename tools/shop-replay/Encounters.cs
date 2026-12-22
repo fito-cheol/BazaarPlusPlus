@@ -8,8 +8,9 @@ using Newtonsoft.Json.Linq;
 static class Encounters
 {
     static readonly string[] Types = { "EventEncounter", "CombatEncounter", "PvpEncounter", "PedestalEncounter" };
+    static readonly string[] TierNames = { "Bronze", "Silver", "Gold", "Diamond", "Legendary" };
 
-    public static int Run(string[] args, MerchantPool pool, IReadOnlyDictionary<int, IReadOnlyList<double>> tiers, Func<Guid, string> name)
+    public static int Run(string[] args, MerchantPool pool, DayHourRow[] rows, IReadOnlyDictionary<int, IReadOnlyList<double>> tiers, Func<Guid, string> name, Func<Guid, string?> describe)
     {
         BazaarPlusPlus.Localization.L.Install(() => "ko", () => BazaarPlusPlus.Localization.BppChineseLocaleMode.Mainland);
         var builds = JObject.Parse(File.ReadAllText(args[3]));
@@ -20,31 +21,39 @@ static class Encounters
         );
         IReadOnlyList<IReadOnlyCollection<Guid>> Lib(string hero) => library.GetValueOrDefault(hero == "Hero8" ? "TheDragons" : hero) ?? Array.Empty<IReadOnlyCollection<Guid>>();
 
-        // Test case from the user's screen (Vanessa, day 1 hour 0, 15 gold, no cards).
+        // Test case from the user's screen (Vanessa, day 1 hour 0, 15 gold, income 5, no cards).
         var vanessa = new EncounterChoiceAdvisor.Input(
             Lib("Vanessa"), Array.Empty<Guid>(), "Vanessa", 1, Array.Empty<Guid>(), 15, tiers.GetValueOrDefault(1),
             new[] { "85db60ee-3619-4e39-bfb2-2f4ac56f172b", "e2fc8bd4-b97d-485b-8bb6-5c966d336c4a", "1005cb9f-87f3-4087-a695-a54b7315d586" }
                 .Select(s => new EncounterChoiceAdvisor.Candidate(Guid.Parse(s), null)).ToArray()
-        );
+        )
+        {
+            Income = 5,
+            OwnedTiers = Array.Empty<int>(),
+            Rows = rows,
+            TomorrowTiers = tiers.GetValueOrDefault(2),
+        };
         var v = EncounterChoiceAdvisor.Advise(pool, vanessa);
-        Console.WriteLine("case vanessa-day1: " + v.Rule + " " + v.Kind);
-        foreach (var line in EncounterChoiceAdvisor.Describe(v, name))
+        Console.WriteLine($"case vanessa-day1: {v.Rule} {v.Kind} basis={v.Basis} next={v.NextAverage:F3}");
+        foreach (var line in EncounterChoiceAdvisor.Describe(v, name, describe))
             Console.WriteLine("  " + line);
         foreach (var o in v.Options)
-            Console.WriteLine($"  {name(o.Template)}: {o.Kind} chance={o.Chance?.ToString("F3") ?? "-"} cards={o.Cards} wanted={o.Wanted} limit={o.Limit} xp={o.Experience} reason={o.Reason}");
+            Console.WriteLine($"  {name(o.Template)}: {o.Kind} chance={o.Chance?.ToString("F3") ?? "-"} reroll={o.RerollChance?.ToString("F3") ?? "-"}({o.RerollsUsed}) cards={o.Cards} wanted={o.Wanted} limit={o.Limit}");
 
-        int screens = 0, picked = 0, agree = 0, withUser = 0, badPick = 0;
+        int screens = 0, withUser = 0, agree = 0, badPick = 0;
         var byRule = new SortedDictionary<string, int>();
-        var byKind = new SortedDictionary<string, int>();
+        var pickedKind = new SortedDictionary<string, int>();
+        var byDay = new SortedDictionary<int, (int Screens, int Picks)>();
+        var gaps = new List<double>();
         var times = new List<double>();
-        var samples = new List<string>();
+        var picks = new List<string>();
         foreach (var file in Directory.GetFiles(args[2], "*.jsonl").OrderBy(f => f, StringComparer.Ordinal))
         {
             if (file.Contains("795557ca") || file.Contains("8d016806") || file.Contains("c678065a"))
                 continue;
             string? hero = null;
             var seen = new HashSet<string>();
-            (JObject Screen, EncounterChoice Choice, string[] Instances, string Text)? last = null;
+            (EncounterChoice Choice, string[] Instances)? last = null;
             foreach (var text in File.ReadLines(file))
             {
                 var r = JObject.Parse(text);
@@ -52,9 +61,8 @@ static class Encounters
                     hero = (string?)r["args"]?["selectedHero"] ?? hero;
                 if ((string?)r["command"] == "SelectEncounter" && last is { } prev)
                 {
-                    var id = (string?)r["args"]?["id"];
-                    var at = Array.IndexOf(prev.Instances, id);
-                    if (at >= 0)
+                    var at = Array.IndexOf(prev.Instances, (string?)r["args"]?["id"]);
+                    if (at >= 0 && prev.Choice.Pick != null)
                     {
                         withUser++;
                         if (prev.Choice.Pick == at)
@@ -64,48 +72,67 @@ static class Encounters
                 }
                 if (r["after"] is not JObject a || hero == null || (string?)a["state"] != "Choice")
                     continue;
-                var selection = (a["selection"] as JArray ?? new JArray()).OfType<JObject>().Where(x => Types.Contains((string?)x["type"])).ToArray();
+                var selection = (a["selection"] as JArray ?? new JArray()).OfType<JObject>()
+                    .Where(x => Types.Contains((string?)x["type"]) && Guid.TryParse((string?)x["template"], out var g) && g != Guid.Empty)
+                    .ToArray();
                 if (selection.Length == 0)
                     continue;
-                var key = file + "|" + string.Join(",", selection.Select(x => (string?)x["id"]));
-                if (!seen.Add(key))
+                if (!seen.Add(file + "|" + string.Join(",", selection.Select(x => (string?)x["id"]))))
                     continue;
-                var owned = (a["items"] as JArray ?? new JArray()).OfType<JObject>().Where(x => (string?)x["type"] == "Item" && (string?)x["owner"] == "Player").Select(x => Guid.Parse((string)x["template"]!)).ToArray();
+                var items = (a["items"] as JArray ?? new JArray()).OfType<JObject>().Where(x => (string?)x["type"] == "Item" && (string?)x["owner"] == "Player").ToArray();
+                var owned = items.Select(x => Guid.Parse((string)x["template"]!)).ToArray();
                 var skills = (a["skills"] as JArray ?? new JArray()).OfType<JObject>().Where(x => (string?)x["owner"] == "Player").Select(x => Guid.Parse((string)x["template"]!)).ToArray();
                 var day = (int?)a["day"] ?? 1;
                 var input = new EncounterChoiceAdvisor.Input(
                     Lib(hero), owned, hero, day, skills, (int?)a["player"]?["Gold"], tiers.GetValueOrDefault(day),
-                    selection.Where(x => Guid.TryParse((string?)x["template"], out var g) && g != Guid.Empty).Select(x => new EncounterChoiceAdvisor.Candidate(Guid.Parse((string)x["template"]!), (string?)x["id"])).ToArray()
-                );
+                    selection.Select(x => new EncounterChoiceAdvisor.Candidate(Guid.Parse((string)x["template"]!), (string?)x["id"])).ToArray()
+                )
+                {
+                    Income = (int?)a["player"]?["Income"],
+                    OwnedTiers = items.Select(x => Array.IndexOf(TierNames, (string?)x["tier"])).Where(t => t >= 0).ToArray(),
+                    Rows = rows,
+                    Current = Guid.TryParse((string?)a["encounter"], out var cur) ? cur : null,
+                    TomorrowTiers = tiers.GetValueOrDefault(day + 1),
+                };
                 var clock = Stopwatch.StartNew();
                 var choice = EncounterChoiceAdvisor.Advise(pool, input);
                 times.Add(clock.Elapsed.TotalMilliseconds);
                 screens++;
                 byRule[choice.Rule + " " + choice.Kind] = byRule.GetValueOrDefault(choice.Rule + " " + choice.Kind) + 1;
-                foreach (var o in choice.Options)
-                    byKind[o.Kind.ToString()] = byKind.GetValueOrDefault(o.Kind.ToString()) + 1;
+                var d = byDay.GetValueOrDefault(day);
+                byDay[day] = (d.Screens + 1, d.Picks + (choice.Pick != null ? 1 : 0));
+                var chances = choice.Options.Where(o => o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && o.Chance != null).Select(o => o.Chance!.Value).OrderByDescending(c => c).ToArray();
+                if (chances.Length > 1)
+                    gaps.Add(chances[0] - chances[1]);
                 if (choice.Pick is { } p)
                 {
-                    picked++;
-                    if (choice.Options[p].Chance is not > 0)
+                    pickedKind[choice.Options[p].Kind.ToString()] = pickedKind.GetValueOrDefault(choice.Options[p].Kind.ToString()) + 1;
+                    if (choice.Options[p].Kind != EncounterOptionKind.Economy && choice.Options[p].Chance is not > 0)
                         badPick++;
+                    picks.Add($"{Path.GetFileNameWithoutExtension(file)} d{day} h{(int?)a["hour"]} 골드 {(int?)a["player"]?["Gold"]} 카드 {choice.OwnedKinds}종 [{choice.Rule}]\n      " + string.Join("\n      ", EncounterChoiceAdvisor.Describe(choice, name, describe)));
                 }
-                var described = string.Join(" / ", EncounterChoiceAdvisor.Describe(choice, name));
-                if (samples.Count < 12)
-                    samples.Add($"{Path.GetFileNameWithoutExtension(file)} d{day} gold {(int?)a["player"]?["Gold"]} kinds {choice.OwnedKinds}: {described}");
-                last = (a, choice, selection.Select(x => (string?)x["id"] ?? "").ToArray(), described);
+                last = (choice, selection.Select(x => (string?)x["id"] ?? "").ToArray());
             }
         }
         times.Sort();
-        Console.WriteLine($"screens {screens}, picked {picked} ({(screens == 0 ? 0 : 100.0 * picked / screens):F1}%), pick with chance 0: {badPick}");
-        Console.WriteLine($"player's pick known {withUser}, same as suggestion {agree} (reference only)");
+        var picked = pickedKind.Values.Sum();
+        Console.WriteLine($"screens {screens}, picked {picked} ({(screens == 0 ? 0 : 100.0 * picked / screens):F1}%), item pick with chance 0: {badPick}");
+        Console.WriteLine($"picked screens with the player's pick known {withUser}, same {agree} (reference only)");
         foreach (var pair in byRule)
             Console.WriteLine($"  rule {pair.Key}: {pair.Value}");
-        foreach (var pair in byKind)
-            Console.WriteLine($"  candidate {pair.Key}: {pair.Value}");
+        foreach (var pair in pickedKind)
+            Console.WriteLine($"  picked {pair.Key}: {pair.Value}");
+        foreach (var pair in byDay)
+            Console.WriteLine($"  day {pair.Key}: screens {pair.Value.Screens}, picks {pair.Value.Picks} ({100.0 * pair.Value.Picks / pair.Value.Screens:F0}%)");
+        gaps.Sort();
+        Console.WriteLine($"item top-2 gaps: {gaps.Count} screens, under 2pt {gaps.Count(g => g < 0.02)}, under 5pt {gaps.Count(g => g < 0.05)}, under 10pt {gaps.Count(g => g < 0.1)}");
         if (times.Count > 0)
-            Console.WriteLine($"advise ms: median {times[times.Count / 2]:F2}, max {times[^1]:F2}");
-        foreach (var s in samples)
+            Console.WriteLine($"advise ms (off main thread): median {times[times.Count / 2]:F2}, max {times[^1]:F2}");
+        // Ten picked screens spread over the list: seven item picks, three economy picks.
+        IEnumerable<string> Spread(List<string> list, int n) => list.Where((_, i) => i % Math.Max(1, list.Count / n) == 0).Take(n);
+        var economyPicks = picks.Where(x => x.Contains("[S36]")).ToList();
+        var itemPicks = picks.Where(x => !x.Contains("[S36]")).ToList();
+        foreach (var s in Spread(itemPicks, 10 - Math.Min(3, economyPicks.Count)).Concat(Spread(economyPicks, 3)))
             Console.WriteLine("  " + s);
         return 0;
     }
