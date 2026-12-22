@@ -45,7 +45,7 @@ public sealed class Engine
     public Random Random { get; }
     public int Day { get; }
     public int Frame { get; private set; } = -1;
-    public bool SandstormActive => Frame >= SandstormStart;
+    public bool SandstormActive => _sandstormTicks > 0;
     public IReplayOracle? Oracle { get; init; }
 
     /// <summary>실행된 효과를 받아 보는 곳(대조·시험용).</summary>
@@ -570,7 +570,7 @@ public sealed class Engine
             if (ability.NextAllowed > Frame)
                 continue;
             _pending.Remove(effect);
-            if (!ability.Card.Alive)
+            if (!ability.Card.Alive && effect.Event.Kind != "BeforeCardDestroyed")
                 continue;
             ability.NextAllowed = Frame + AbilityGap;
             ability.Execute(new Context(ability.Card, effect.Event));
@@ -713,11 +713,14 @@ public sealed class Engine
         }
         if (player.V[Attr.TempoGainCooldownMax] is > 0 and < 1_000_000)
         {
-            if (player.TempoTimer <= 0)
+            // 첫 증가 시점은 전투마다 1~20프레임으로 다르고(관찰 1, 6, 9, 10, 17, 20), 그 뒤로는 21프레임 간격이다.
+            // 시작 위상은 무작위로 보고, 남은 시간이 0인 프레임에 1 올린 뒤 쿨다운을 다시 채운다.
+            if (Frame == 0)
+                player.TempoTimer = Oracle?.TempoPhase(player.Side) ?? (Random.Next(20) * FrameMs);
+            else if (player.TempoTimer <= 0)
             {
-                if (Frame > 0)
-                    SetVital(player, Attr.Tempo, player.V[Attr.Tempo] + 1);
-                player.TempoTimer = player.V[Attr.TempoGainCooldownMax] + (Frame > 0 ? 0 : -FrameMs);
+                SetVital(player, Attr.Tempo, player.V[Attr.Tempo] + 1);
+                player.TempoTimer = player.V[Attr.TempoGainCooldownMax];
             }
             else
                 player.TempoTimer -= FrameMs;
@@ -745,6 +748,38 @@ public sealed class Engine
         if (Frame % SecondPeriod == 0 && player.V[Attr.HealthRegen] > 0)
             SetVital(player, Attr.Health,
                 Math.Min(player.V[Attr.HealthMax], player.V[Attr.Health] + player.V[Attr.HealthRegen]));
+    }
+
+    /// <summary>카드 효과로 모래폭풍을 바로 시작한다. 진행(간격·피해)은 30초에 시작할 때와 같다(관찰: 223, 228, 233프레임 피해 1).</summary>
+    public bool BeginSandstorm()
+    {
+        if (_sandstormTicks > 0)
+            return false;
+        _nextSandstorm = Frame;
+        TickSandstorm();
+        return true;
+    }
+
+    /// <summary>파괴: 그 카드는 쿨다운·효과·오라가 멈추고 가속·감속·빙결이 0이 된다(관찰: Haste 950 → 0, State 0 → 2).</summary>
+    public void Disable(Card card)
+    {
+        // 파괴 직전 효과는 카드가 살아 있을 때 발동하고, 파괴된 뒤에도 실행된다(관찰: Boom Boom Bot 파괴와 같은 프레임에 피해 100).
+        Raise(new GameEvent { Kind = "BeforeCardDestroyed", Source = card, TargetCards = [card] });
+        card.Alive = false;
+        // 날던 카드는 내려온다(관찰: Flying 1 → 0, 날 때만 붙던 감속·빙결 감소도 0).
+        foreach (var attribute in new[] { Attr.Haste, Attr.Slow, Attr.Freeze, Attr.Id("Flying") })
+            if (card.V[attribute] != 0)
+                ChangeCard(card, attribute, 0);
+        Recompute();
+    }
+
+    /// <summary>수리: 다시 살아나고 쿨다운이 처음부터 시작한다(관찰: Cooldown 5950 → 6000, State 2 → 0).</summary>
+    public void Repair(Card card)
+    {
+        card.Alive = true;
+        if (card.Has[Attr.CooldownMax])
+            ChangeCard(card, Attr.Cooldown, card.V[Attr.CooldownMax]);
+        Recompute();
     }
 
     /// <summary>30초부터 모래폭풍. 간격은 5→4→3프레임, 피해는 처음 10번은 1, 이후 2씩 는다.</summary>

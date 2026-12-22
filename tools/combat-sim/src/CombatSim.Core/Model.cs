@@ -121,6 +121,8 @@ public sealed record PendingEffect(int Ready, Ability Ability, GameEvent Event);
 public interface IReplayOracle
 {
     string? Enchantment(int frame, Card card, IReadOnlyList<string> names, JsonElement definitions);
+    /// <summary>Tempo 자동 증가의 시작 위상(ms). 기록에 없으면 null.</summary>
+    int? TempoPhase(string side);
     List<PendingEffect> Order(int frame, List<PendingEffect> due);
     List<string>? Targets(int frame, string cardId, string abilityId);
     bool Crit(int frame, string side, string kind, double amount, double critAmount, double current);

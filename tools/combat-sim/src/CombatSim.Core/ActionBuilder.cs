@@ -111,6 +111,37 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
                     Performed(card, id, type, list, "CardPerformedCharge", "CardCharged");
                 };
             }
+            case "TActionCardDisable":
+            case "TActionCardRepair":
+            {
+                var repair = type.EndsWith("Repair");
+                var name = repair ? "Repair" : "Disable";
+                var count = Compiler.Missing(action, "TargetCount", out var json) ? null : compiler.Value(json);
+                compiler.IncludeDisabled = repair;
+                var targets = compiler.Cards(
+                    action.GetProperty("Target"), c => count == null ? Count(card, name + "Targets") : (int)count(c), null, id);
+                compiler.IncludeDisabled = false;
+                var immunity = Attr.Id("DestroyImmunity");
+                return c =>
+                {
+                    var list = targets(c).Where(x => repair ? !x.Alive : x.V[immunity] == 0).ToList();
+                    foreach (var target in list)
+                    {
+                        if (repair)
+                            engine.Repair(target);
+                        else
+                            engine.Disable(target);
+                    }
+                    Performed(card, id, type, list,
+                        repair ? "CardPerformedRepair" : "CardPerformedDestruction", repair ? "CardRepaired" : "CardDisabled");
+                };
+            }
+            case "TActionCardBeginSandstorm":
+                return c =>
+                {
+                    if (engine.BeginSandstorm())
+                        Traced(card, id, type, []);
+                };
             case "TActionCardReload":
             {
                 var (targets, amount) = Aimed(card, id, action, "Reload", [NeedsAmmo]);

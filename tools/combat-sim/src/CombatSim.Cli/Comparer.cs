@@ -120,6 +120,18 @@ public sealed class Comparer(BattleData battle, ActualBattle actual, JsonElement
         });
     }
 
+    /// <summary>
+    /// 효과 없이 Tempo가 1 오른 첫 프레임에서 시작 위상을 거꾸로 구한다.
+    /// </summary>
+    public int? TempoPhase(string side)
+    {
+        foreach (var frame in actual.Frames.Skip(1).Take(21))
+            if (frame.D.TryGetValue(side + ".Tempo", out var change) && change[1] - change[0] == 1
+                && !frame.E.Any(e => e.Kind == "PlayerTempoApply"))
+                return (frame.F - 1) * 50;
+        return null;
+    }
+
     /// <summary>기록에 나온 효과끼리는 기록 순서로 놓고, 기록에 없는 효과는 제자리에 둔다.</summary>
     public List<PendingEffect> Order(int frame, List<PendingEffect> due)
     {

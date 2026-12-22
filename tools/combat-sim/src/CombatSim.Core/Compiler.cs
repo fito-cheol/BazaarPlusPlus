@@ -225,8 +225,13 @@ public sealed class Compiler(Engine engine)
     private static List<Card> Live(params IEnumerable<Card>[] groups) =>
         groups.SelectMany(x => x).Where(x => x.Alive).ToList();
 
+    /// <summary>수리 대상을 고를 때만 켠다. 켜면 대상 구역에 파괴된 카드만 든다.</summary>
+    public bool IncludeDisabled { get; set; }
+
     private CardTarget Section(string section) =>
-        section switch
+        IncludeDisabled && section == "SelfHand" ? c => c.Self.Owner.Hand.Where(x => !x.Alive).ToList()
+        : IncludeDisabled ? _ => throw new UnsupportedEffectException($"수리 대상 구역 {section}")
+        : section switch
         {
             "SelfHand" => c => Live(c.Self.Owner.Hand),
             "SelfStash" => c => Live(c.Self.Owner.Stash),
@@ -531,14 +536,14 @@ public sealed class Compiler(Engine engine)
         "CardPerformedPoison", "CardPerformedRegen", "CardPerformedRage", "CardPerformedTempo", "CardPerformedHaste",
         "CardPerformedSlow", "CardPerformedFreeze", "CardPerformedCharge", "CardPerformedReload", "CardHasted",
         "CardSlowed", "CardFrozen", "CardCharged", "CardReloaded", "CardStartedFlying", "CardStoppedFlying",
+        "CardPerformedDestruction", "CardDisabled", "CardPerformedRepair", "CardRepaired", "BeforeCardDestroyed",
         "FightStarted", "PlayerAttributeChanged", "PlayerEnraged", "PlayerEnrageEnded", "PlayerDied", "Sandstorm",
     ];
 
     /// <summary>원인이 되는 효과(파괴·변신·강화 등)가 나오면 그 효과에서 먼저 「계산 불가」가 되는 이벤트.</summary>
     private static readonly HashSet<string> CausedByUnsupported =
     [
-        "BeforeCardDestroyed", "CardPerformedDestruction", "CardUpgraded", "CardTransformed", "CardAfterTransform",
-        "CardQuestCompleted", "CardDisabled", "CardRepaired",
+        "CardUpgraded", "CardTransformed", "CardAfterTransform", "CardQuestCompleted",
     ];
 
     public (HashSet<string> Kinds, Func<Context, GameEvent, bool> Matches)? Trigger(JsonElement e)
@@ -560,7 +565,7 @@ public sealed class Compiler(Engine engine)
         HashSet<string> kinds = [kind];
         if (kind == "CardFired")
             return (kinds, (c, ev) => ev.Source == c.Self);
-        if (kind == "FightStarted")
+        if (kind is "FightStarted" or "Sandstorm")
             return (kinds, (_, _) => true);
         if (Missing(e, "Subject", out var subject))
             return (kinds, (_, _) => throw new UnsupportedEffectException($"발동 {type}"));

@@ -58,7 +58,7 @@ public class EngineTests
             {
                 var state = new Dictionary<string, int>();
                 foreach (var p in new[] { e.Player, e.Opponent })
-                    foreach (var name in new[] { "Health", "Shield", "Burn", "Poison", "Rage", "Enraged" })
+                    foreach (var name in new[] { "Health", "Shield", "Burn", "Poison", "Rage", "Enraged", "Tempo" })
                         state[$"{p.Side}.{name}"] = p.V[Attr.Id(name)];
                 foreach (var c in e.AllCards)
                     foreach (var name in new[] { "Cooldown", "Haste", "Slow", "Freeze", "Ammo" })
@@ -243,10 +243,74 @@ public class EngineTests
     public void 모르는_효과는_추측하지_않고_계산_불가로_끝낸다()
     {
         var (result, _, _) = Run(
-            new() { ["t"] = Definition(Ability(FightStarted, Act("TActionCardDisable", """{"$type":"TTargetCardSelf"}"""))) },
+            new() { ["t"] = Definition(Ability(FightStarted, Act("TActionCardTransform", """{"$type":"TTargetCardSelf"}"""))) },
             [Card("a", "t")]);
         Assert.Equal(Outcome.Unsupported, result.Outcome);
-        Assert.Equal("효과 TActionCardDisable", result.Reason);
+        Assert.Equal("효과 TActionCardTransform", result.Reason);
+    }
+
+    private const string SelfCard = """{"$type":"TTargetCardSelf"}""";
+    private const string FoeHand = """{"$type":"TTargetCardSection","TargetSection":"OpponentHand"}""";
+    private const string OwnHand = """{"$type":"TTargetCardSection","TargetSection":"SelfHand","ExcludeSelf":true}""";
+
+    [Fact]
+    public void 파괴된_카드는_쓰이지_않고_가속이_사라진다()
+    {
+        var (_, trace, states) = Run(
+            new() { ["d"] = Definition(Ability(FightStarted, Act("TActionCardDisable", FoeHand))), ["t"] = Definition(Ability(Fired, Damage)) },
+            [Card("a", "d", attrs: [("DisableTargets", 1)]),
+             Card("b", "t", false, attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 10), ("Haste", 1000)])]);
+        Assert.DoesNotContain(trace, t => t.Type == "TActionPlayerDamage");
+        Assert.Equal(0, states[5]["b.Haste"]);
+        Assert.Equal(1000, states[300]["P.Health"]);
+    }
+
+    [Fact]
+    public void 파괴_직전_효과는_파괴된_뒤에도_나간다()
+    {
+        var before = """{"$type":"TTriggerOnBeforeCardDestroyed","Subject":{"$type":"TTargetCardSelf"}}""";
+        var (_, _, states) = Run(
+            new() { ["t"] = Definition(Ability(FightStarted, Act("TActionCardDisable", SelfCard)), Ability(before, Damage, "Immediate")) },
+            [Card("a", "t", attrs: [("DisableTargets", 1), ("DamageAmount", 100)])]);
+        Assert.Equal(900, states[5]["O.Health"]);
+    }
+
+    [Fact]
+    public void 수리하면_다시_살아나고_쿨다운이_처음부터_시작한다()
+    {
+        var (_, trace, states) = Run(
+            new()
+            {
+                ["d"] = Definition(Ability(FightStarted, Act("TActionCardDisable", """{"$type":"TTargetCardSection","TargetSection":"SelfHand","ExcludeSelf":true}"""))),
+                ["r"] = Definition(Ability(Fired, Act("TActionCardRepair", OwnHand))),
+                ["t"] = Definition(Ability(Fired, Damage)),
+            },
+            [Card("x", "d", attrs: [("DisableTargets", 1)]),
+             Card("r", "r", socket: 2, attrs: [("CooldownMax", 3000), ("Cooldown", 3000), ("RepairTargets", 1)]),
+             Card("b", "t", socket: 1, attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 10)])]);
+        // 3초(60프레임)에 수리되고, 그때부터 2초 뒤에 처음 쓴다.
+        Assert.Equal(101, trace.First(t => t.Type == "TActionPlayerDamage").Frame);
+    }
+
+    [Fact]
+    public void 카드가_모래폭풍을_일으키면_그_자리에서_시작한다()
+    {
+        var (_, _, states) = Run(
+            new() { ["s"] = Definition(Ability(Fired, Act("TActionCardBeginSandstorm", SelfCard))) },
+            [Card("a", "s", attrs: [("CooldownMax", 5000), ("Cooldown", 5000)])]);
+        Assert.Equal(1000, states[99]["O.Health"]);
+        Assert.Equal(999, states[100]["O.Health"]);
+        Assert.Equal(998, states[105]["O.Health"]);
+    }
+
+    [Fact]
+    public void Tempo는_21프레임마다_1씩_오른다()
+    {
+        var (_, _, states) = Run([], [], 3, player: new() { ["TempoGainCooldownMax"] = 1000, ["Tempo"] = 0 });
+        var gains = Enumerable.Range(1, 80).Where(f => Tempo(states[f]) > Tempo(states[f - 1])).ToList();
+        Assert.InRange(gains[0], 1, 20);
+        Assert.Equal([21, 21], gains.Zip(gains.Skip(1), (a, b) => b - a).Take(2));
+        static int Tempo(Dictionary<string, int> s) => s["P.Tempo"];
     }
 
     [Fact]
