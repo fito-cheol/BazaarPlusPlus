@@ -17,6 +17,9 @@ LOCAL = os.path.join(HERE, "..", "local")
 PLAYER_KEYS = ["Gold", "Income", "Experience", "Level", "Prestige", "Health", "HealthMax"]
 
 
+SIZE = {"Small": 1, "Medium": 2, "Large": 3}
+
+
 def short(t):
     return (t or "?").split(",")[0].split(".")[-1]
 
@@ -40,7 +43,12 @@ class State:
         self.player = dict(p.get("Attributes") or {})
         self.unlocked = p.get("UnlockedSlots")
         self.current = data.get("CurrentState") or {}
-        for c in data.get("Cards") or []:
+        cards = data.get("Cards") or []
+        if cards:
+            # 동기화는 전체 상태다. 목록에 없는 카드는 떠난 카드라 지운다.
+            keep = {c.get("InstanceId") for c in cards}
+            self.cards = {k: v for k, v in self.cards.items() if k in keep}
+        for c in cards:
             iid = c.get("InstanceId")
             if iid:
                 self.cards[iid] = {"template": c.get("TemplateId"), "type": c.get("Type")}
@@ -82,8 +90,11 @@ class State:
                     card["type"] = tc.get("Type")
         for iid, c in (data.get("Cards") or {}).items():
             self.merge_card(iid, c)
+        placed = []
         for e in events:
             t = short(e.get("$type"))
+            if t in ("GameSimEventCardMoved", "GameSimEventCardPurchased", "GameSimEventCardSpawned"):
+                placed.append(e.get("InstanceId"))
             if t == "GameSimEventCardMoved" and e.get("InstanceId") in self.cards:
                 self.cards[e["InstanceId"]]["placement"] = {
                     "Owner": e.get("Owner"), "Section": e.get("ToInventory"), "Socket": e.get("ToSocket")}
@@ -97,6 +108,7 @@ class State:
             if short(e.get("$type")) == "GameSimEventCardDisposed":
                 if e["InstanceId"] in self.cards:
                     self.cards[e["InstanceId"]]["disposed"] = e.get("Reason")
+        self.push_aside(placed)
         run = data.get("Run") or {}
         if run:
             self.day = run.get("Day", self.day)
@@ -107,6 +119,32 @@ class State:
             self.player[k] = v
         if data.get("CurrentState") is not None:
             self.current = data["CurrentState"]
+
+    @staticmethod
+    def span(c):
+        pl = c.get("placement") or {}
+        sock = pl.get("Socket")
+        if not sock or not str(sock).startswith("Socket_"):
+            return set()
+        start = int(str(sock)[len("Socket_"):])
+        return set(range(start, start + SIZE.get(c.get("size"), 1)))
+
+    def push_aside(self, placed):
+        """새로 놓인 카드와 칸이 겹치는 기존 아이템은 게임이 다른 칸으로 밀어낸 것이다.
+        메시지(BoardOverridden)에 새 위치가 없어 칸을 「모름」(None)으로 둔다. 다음 이동·동기화가 채운다."""
+        for iid in placed:
+            c = self.cards.get(iid)
+            if not c or c.get("disposed") or c.get("type") != "Item":
+                continue
+            pl = c.get("placement") or {}
+            mine = self.span(c)
+            for oid, o in self.cards.items():
+                op = o.get("placement") or {}
+                if oid == iid or o.get("disposed") or o.get("type") != "Item":
+                    continue
+                if op.get("Owner") == pl.get("Owner") and op.get("Section") == pl.get("Section") and mine & self.span(o):
+                    o["placement"] = op | {"Socket": None}
+                    o["pushed"] = o.get("pushed", 0) + 1
 
     def card_view(self, iid):
         c = self.cards.get(iid) or {}
@@ -137,7 +175,9 @@ class State:
             if pl.get("Section") in ("Hand", "Stash") or c.get("type") == "Skill":
                 owned.append(self.card_view(iid))
         skills = [v for v in owned if v["type"] == "Skill"]
-        items = [v for v in owned if v["type"] != "Skill"]
+        # 칸 효과(SocketEffect)는 칸에 붙는 표시라 아이템과 칸을 나눠 쓴다. 아이템 목록에서 뺀다.
+        effects = [v for v in owned if v["type"] == "SocketEffect"]
+        items = [v for v in owned if v["type"] not in ("Skill", "SocketEffect")]
         return {
             "day": self.day,
             "hour": self.hour,
@@ -159,6 +199,7 @@ class State:
             "selection": [self.card_view(i) for i in (cur.get("SelectionSet") or [])],
             "items": sorted(items, key=lambda v: (v["section"] or "", v["socket"] or "")),
             "skills": skills,
+            "effects": effects,
         }
 
 
