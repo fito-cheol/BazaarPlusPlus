@@ -10,80 +10,93 @@ public sealed class ShopActionAdvisorTests
     private static readonly Guid A = G(1),
         Good = G(2),
         Weak = G(3),
-        Junk = G(4);
+        Junk = G(4),
+        None = G(5);
 
-    private static IReadOnlyList<BoardValueBuild> Builds(int count, int tenWins, int runs, params Guid[] cards) =>
-        Enumerable.Range(0, count).Select(_ => new BoardValueBuild(cards, tenWins, runs)).ToArray();
+    // 30 builds hold A: 20 also Good, 10 also Weak.
+    private static readonly IReadOnlyCollection<Guid>[] Builds = Enumerable
+        .Range(0, 20)
+        .Select(_ => (IReadOnlyCollection<Guid>)new[] { A, Good })
+        .Concat(Enumerable.Range(0, 10).Select(_ => (IReadOnlyCollection<Guid>)new[] { A, Weak }))
+        .ToArray();
 
-    private static IReadOnlyList<BoardValueBuild> Corpus() =>
-        Builds(6, 8, 10, A, Good).Concat(Builds(6, 2, 10, A, Weak)).Concat(Builds(6, 1, 10, A)).ToArray();
-
-    [Fact]
-    public void ValuePoolsRunsOfBuildsHoldingEveryOwnedCard()
+    private static ShopAction Run(int? gold, int? free, ShopActionCard[] shop, ShopActionCard[]? owned = null, Guid[]? keep = null)
     {
-        var value = ShopActionAdvisor.Value(Corpus(), new[] { A, Good });
-        Assert.Equal(6, value.BuildCount);
-        Assert.Equal(80, value.Percent);
-        Assert.Equal(37, ShopActionAdvisor.Value(Corpus(), new[] { A }).Percent); // 66/180
+        owned ??= new[] { new ShopActionCard(A, 2) };
+        var fits = TenWinFitAdvisor.Rank(Builds, owned.Select(c => c.TemplateId), shop.Select(c => c.TemplateId));
+        return ShopActionAdvisor.Recommend(fits, owned, shop, gold, free, keep);
     }
 
     [Fact]
-    public void BuysTheAffordableCardThatRaisesValueMost()
+    public void BuysTheBadgeTopCardWhenAffordableAndPlaceable()
     {
-        var action = ShopActionAdvisor.Recommend(
-            Corpus(),
-            new[] { new ShopActionCard(A, 2) },
-            new[] { new ShopActionCard(Weak, 3), new ShopActionCard(Good, 6) },
-            10,
-            1
-        );
+        var action = Run(10, 2, new[] { new ShopActionCard(Weak, 3), new ShopActionCard(Good, 6) });
         Assert.Equal(ShopActionKind.Buy, action.Kind);
-        Assert.Equal(Good, action.Buy);
+        Assert.Equal(Good, action.Card!.TemplateId);
+        Assert.Equal(Good, action.Top!.TemplateId);
         Assert.Equal(4, action.GoldLeft);
-        Assert.Equal(80, action.After.Percent);
+        Assert.Equal(67, action.Card.Percent);
     }
 
     [Fact]
-    public void NeverSuggestsAnUnaffordableCardAndSellsWhenThatPaysForIt()
+    public void SaysTheTopIsShortAndMovesToTheNextAffordableCard()
     {
-        var owned = new[] { new ShopActionCard(A, 2), new ShopActionCard(Junk, 3) };
-        var action = ShopActionAdvisor.Recommend(Corpus(), owned, new[] { new ShopActionCard(Good, 6) }, 4, null);
+        var action = Run(4, 2, new[] { new ShopActionCard(Weak, 3), new ShopActionCard(Good, 6) });
+        Assert.Equal(ShopActionKind.Buy, action.Kind);
+        Assert.Equal(Weak, action.Card!.TemplateId);
+        Assert.Equal(2, action.TopShort);
+        var text = ShopActionAdvisor.Describe(action, id => id == Good ? "Good" : "Weak", "3");
+        Assert.StartsWith("#1 Good is 2 gold short", text);
+    }
+
+    [Fact]
+    public void SellsOnlyCardsOutsideTheReferenceBuild()
+    {
+        var owned = new[] { new ShopActionCard(A, 9), new ShopActionCard(Junk, 3) };
+        var shop = new[] { new ShopActionCard(Good, 6) };
+        var action = Run(4, 1, shop, owned, keep: new[] { A, Good });
         Assert.Equal(ShopActionKind.SellThenBuy, action.Kind);
         Assert.Equal(Junk, action.Sell);
         Assert.Equal(1, action.GoldLeft);
 
-        var broke = ShopActionAdvisor.Recommend(Corpus(), new[] { new ShopActionCard(A, null) }, new[] { new ShopActionCard(Good, 6) }, 4, null);
-        Assert.Equal(ShopActionKind.Leave, broke.Kind);
+        var noSell = Run(4, 1, shop, new[] { new ShopActionCard(A, 9) }, keep: new[] { A, Good });
+        Assert.Equal(ShopActionKind.NothingWorth, noSell.Kind);
     }
 
     [Fact]
-    public void RerollsWhenNothingHelpsAndRerollIsAffordable()
+    public void NoRoomOrUnknownRoomMeansNoBuy()
     {
-        var shop = new[] { new ShopActionCard(Junk, 1) };
-        var reroll = ShopActionAdvisor.Recommend(Corpus(), new[] { new ShopActionCard(A, 2) }, shop, 5, 2);
-        Assert.Equal(ShopActionKind.Reroll, reroll.Kind);
-        Assert.Equal(3, reroll.GoldLeft);
-
-        var leave = ShopActionAdvisor.Recommend(Corpus(), new[] { new ShopActionCard(A, 2) }, shop, 1, 2);
-        Assert.Equal(ShopActionKind.Leave, leave.Kind);
+        var shop = new[] { new ShopActionCard(Good, 1) };
+        Assert.Equal(ShopActionKind.NothingWorth, Run(9, 0, shop).Kind);
+        Assert.True(Run(9, 0, shop).TopNoRoom);
+        Assert.Equal(ShopActionKind.NothingWorth, Run(9, null, shop).Kind);
+        Assert.Equal(ShopActionKind.NothingWorth, Run(9, 1, new[] { new ShopActionCard(Good, 1, 2) }).Kind);
     }
 
     [Fact]
-    public void SmallSampleIsNotSuggested()
+    public void OwnedDuplicateIsAnUpgradeNotABuy()
     {
-        var builds = Builds(2, 10, 10, A, Good).Concat(Builds(6, 1, 10, A)).ToArray();
-        var action = ShopActionAdvisor.Recommend(builds, new[] { new ShopActionCard(A, 2) }, new[] { new ShopActionCard(Good, 1) }, 9, null);
-        Assert.Equal(ShopActionKind.Leave, action.Kind);
+        var action = Run(9, 0, new[] { new ShopActionCard(A, 3) });
+        Assert.Equal(ShopActionKind.Upgrade, action.Kind);
+        Assert.Equal(A, action.Card!.TemplateId);
     }
 
     [Fact]
-    public void DescribeIsOneLineWithGoldLeft()
+    public void NeverRerollsAndUnreadableGoldCannotJudge()
     {
-        var action = new ShopAction(ShopActionKind.Buy, Good, 6, null, 4, new BoardValue(1, 10, 6), new BoardValue(8, 10, 6));
+        Assert.Equal(ShopActionKind.NothingWorth, Run(50, 3, new[] { new ShopActionCard(None, 1) }).Kind);
+        Assert.Equal(ShopActionKind.Unknown, Run(null, 3, new[] { new ShopActionCard(Good, 1) }).Kind);
+        Assert.Equal(ShopActionKind.Unknown, Run(9, 3, new[] { new ShopActionCard(Good, null) }).Kind);
+    }
+
+    [Fact]
+    public void DescribeIsOneLineWithoutWinRate()
+    {
+        var action = Run(10, 2, new[] { new ShopActionCard(Good, 6) });
         var text = ShopActionAdvisor.Describe(action, _ => "Trumpet", "3");
         Assert.DoesNotContain("\n", text);
         Assert.Contains("Trumpet", text);
-        Assert.Contains("→ 3", text);
-        Assert.Contains("10%→80%", text);
+        Assert.Contains("slot 3", text);
+        Assert.Contains("67% of similar ten-win builds", text);
     }
 }

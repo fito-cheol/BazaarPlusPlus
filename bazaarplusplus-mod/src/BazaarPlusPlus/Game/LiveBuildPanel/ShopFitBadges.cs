@@ -69,11 +69,19 @@ internal sealed class ShopFitBadges : MonoBehaviour
             return;
         }
         var owned = walk.Board.Concat(walk.Stash).Select(card => card.TemplateId).ToArray();
+        var state = TheBazaar.Data.CurrentState;
+        var gold = TheBazaar.Data.Run?.Player?.GetAttributeValue(EPlayerAttributeType.Gold);
+        var unlocked = UnlockedBoardSockets();
+        // Gold and reroll state are part of the key: they can change after the cards do.
         var key = string.Join(
             "|",
             walk.Hero?.ToString(),
             string.Join(",", walk.Shop.Select(card => card.InstanceId)),
-            string.Join(",", owned.OrderBy(id => id))
+            string.Join(",", owned.OrderBy(id => id)),
+            gold,
+            state?.RerollCost,
+            state?.RerollsRemaining,
+            unlocked
         );
         if (key == _key)
             return;
@@ -100,22 +108,44 @@ internal sealed class ShopFitBadges : MonoBehaviour
             return;
         }
         var percent = result.Fits.ToDictionary(fit => fit.TemplateId, fit => fit.Percent);
-        var top = result.Fits[0];
-        var placement =
-            top.MatchCount > 0
-                ? TenWinPlacementAdvisor.Recommend(
-                    library,
-                    owned,
-                    top.TemplateId,
-                    BoardSlots(walk.Board),
-                    UnlockedBoardSockets()
-                )
-                : null;
+        var slots = BoardSlots(walk.Board);
+        TenWinPlacement? PlacementFor(Guid candidate) =>
+            TenWinPlacementAdvisor.Recommend(library, owned, candidate, slots, unlocked);
+
+        // Sell only cards outside the reference build of the badge's first new card.
+        var firstNew = result.Fits.FirstOrDefault(fit => fit.MatchCount > 0 && !owned.Contains(fit.TemplateId));
+        var keep = firstNew != null ? PlacementFor(firstNew.TemplateId)?.Build.TemplateIdSet : null;
+        // Room on the board plus the stash: a bought card can wait in either.
+        int? free = unlocked is { } mask
+            ? CountBits(mask) - walk.Board.Sum(card => SizeOf(card.Size))
+                + (TheBazaar.Data.Run?.Player?.Stash?.Container is { } stash
+                    ? CountBits((int)(stash.UnlockedSockets & TenWinPlacementAdvisor.AllUnlocked))
+                        - walk.Stash.Sum(card => SizeOf(card.Size))
+                    : 0)
+            : null;
+        var action = ShopActionAdvisor.Recommend(
+            result,
+            walk.Board.Concat(walk.Stash)
+                .Select(card => new ShopActionCard(card.TemplateId, Price(card, "SellPrice"), SizeOf(card.Size)))
+                .ToArray(),
+            walk.Shop.Select(card => new ShopActionCard(card.TemplateId, Price(card, "BuyPrice"), SizeOf(card.Size))).ToArray(),
+            gold,
+            free,
+            keep
+        );
+        // The line, the gold badge and the gold slot all point at the suggested card.
+        var chosen =
+            action.Kind is ShopActionKind.Buy or ShopActionKind.SellThenBuy ? action.Card!.TemplateId : (Guid?)null;
+        var placement = chosen is { } pick ? PlacementFor(pick) : null;
         if (placement != null)
             (_targetSlot, _slotLogged) = ((placement.Slot, placement.Size), false);
-        else
+        else if (chosen != null)
             Diagnose("no_placement", walk.Hero?.ToString(), key);
-        _action = Action(walk, library, placement);
+        _action = ShopActionAdvisor.Describe(
+            action,
+            LiveBuildPanel.ItemName,
+            placement != null ? TenWinPlacementAdvisor.SlotLabel(placement.Slot, placement.Size) : null
+        );
         foreach (var card in walk.Shop)
         {
             if (card.InstanceId == null || !percent.TryGetValue(card.TemplateId, out var value))
@@ -127,7 +157,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 Diagnose("controller_missing", walk.Hero?.ToString(), key);
                 continue;
             }
-            var isTop = card.TemplateId == top.TemplateId && top.MatchCount > 0;
+            var isTop = card.TemplateId == chosen;
             _badges.Add(
                 new Badge(
                     controller,
@@ -140,39 +170,20 @@ internal sealed class ShopFitBadges : MonoBehaviour
         }
     }
 
-    // Gold, prices and reroll cost come from the live run; the value is corpus statistics only.
-    private static string? Action(
-        LiveCardWalk walk,
-        IReadOnlyList<TenWinBuild> library,
-        TenWinPlacement? placement
-    )
+    private static int SizeOf(BazaarPlusPlus.Core.Cards.CardSize? size) =>
+        size switch
+        {
+            BazaarPlusPlus.Core.Cards.CardSize.Medium => 2,
+            BazaarPlusPlus.Core.Cards.CardSize.Large => 3,
+            _ => 1,
+        };
+
+    private static int CountBits(int mask)
     {
-        var player = TheBazaar.Data.Run?.Player;
-        if (player == null)
-            return null;
-        var gold = player.GetAttributeValue(EPlayerAttributeType.Gold) ?? 0;
-        var reroll = TheBazaar.Data.CurrentState?.RerollCost;
-        var builds = library
-            .Select(build => new BoardValueBuild(
-                build.TemplateIdSet,
-                build.Stats.TenWinRunCount,
-                build.Stats.CompletedRunCount
-            ))
-            .ToArray();
-        var action = ShopActionAdvisor.Recommend(
-            builds,
-            walk.Board.Concat(walk.Stash).Select(card => new ShopActionCard(card.TemplateId, Price(card, "SellPrice"))).ToArray(),
-            walk.Shop.Select(card => new ShopActionCard(card.TemplateId, Price(card, "BuyPrice"))).ToArray(),
-            gold,
-            reroll is { } cost ? (int)cost : null
-        );
-        return ShopActionAdvisor.Describe(
-            action,
-            LiveBuildPanel.ItemName,
-            placement != null && placement.CandidateTemplateId == action.Buy
-                ? TenWinPlacementAdvisor.SlotLabel(placement.Slot, placement.Size)
-                : null
-        );
+        var count = 0;
+        for (; mask != 0; mask &= mask - 1)
+            count++;
+        return count;
     }
 
     private static int? Price(LiveCardRead card, string name) =>
