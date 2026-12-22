@@ -10,53 +10,62 @@ public sealed class ShopRulesTests
         bool[] yn = { true, false };
         foreach (var gold in yn)
         foreach (var sample in yn)
+        foreach (var cards in yn)
         foreach (var match in yn)
         foreach (var similar in yn)
-        foreach (var passes in yn)
+        foreach (var share in yn)
+        foreach (var hero in yn)
         foreach (var priced in yn)
         foreach (var afford in yn)
         foreach (var room in yn)
         foreach (var econ in ShopRules.Values["econ"])
         foreach (var next in yn)
-            yield return new ShopFacts(gold, sample, match, similar, passes, priced, afford, room, econ, next);
+            yield return new ShopFacts(gold, sample, cards, match, similar, share, hero, priced, afford, room, econ, next);
     }
 
-    // The decision as the code made it before the table (ShopActionAdvisor at 7f08e891), on facts.
-    private static ShopActionKind Before(ShopFacts f)
+    // The intended decision, written out on facts: the earlier code (ShopActionAdvisor at
+    // 7f08e891) plus the card-count bands (FewCards) and the split below-threshold reasons.
+    private static ShopActionKind Expected(ShopFacts f)
     {
         if (!f.Gold)
             return ShopActionKind.Unknown;
+        var passes = f.Cards && f.Similar && f.Share && f.Hero;
         ShopActionKind normal =
             !f.Sample ? ShopActionKind.Unknown
             : !f.Match ? ShopActionKind.NoMatch
             : !f.Similar ? ShopActionKind.NotSimilar
-            : !f.Passes ? ShopActionKind.Weak
+            : !f.Share ? ShopActionKind.Weak
+            : !f.Hero ? ShopActionKind.HeroFavored
             : !f.Priced ? ShopActionKind.Unknown
             : !f.Afford ? ShopActionKind.ShortGold
             : !f.Room ? ShopActionKind.NoRoom
             : ShopActionKind.Buy;
-        if (normal is ShopActionKind.Buy or ShopActionKind.ShortGold or ShopActionKind.NoRoom)
+        if (passes && normal is ShopActionKind.Buy or ShopActionKind.ShortGold or ShopActionKind.NoRoom)
             return normal;
-        var save = normal is ShopActionKind.Weak or ShopActionKind.NoMatch && f.Similar && f.Next ? ShopActionKind.SaveGold : normal;
-        return f.Econ switch
-        {
-            "buy" => ShopActionKind.EconomyBuy,
-            "nofit" => normal,
-            _ => save,
-        };
+        if (f.Econ == "buy")
+            return ShopActionKind.EconomyBuy;
+        if (!f.Cards)
+            return ShopActionKind.FewCards;
+        var save = normal is ShopActionKind.Weak or ShopActionKind.NoMatch or ShopActionKind.HeroFavored && f.Similar && f.Next;
+        return f.Econ == "none" && save ? ShopActionKind.SaveGold : normal;
     }
 
-    // Facts the code can produce: passes needs similar and a match; afford and room need a price.
+    // Facts the code can produce: share and hero need a match; share needs a threshold (cards);
+    // afford and room need a price; a price needs a match; without gold nothing else is read.
     private static bool Possible(ShopFacts f) =>
-        (!f.Passes || f.Similar && f.Match) && (f.Priced || !f.Afford && !f.Room) && (f.Match || !f.Priced) && (f.Gold || f.Econ == "none")
-        && (f.Gold || !f.Afford);
+        (f.Match || !f.Share && !f.Hero) && (f.Cards || !f.Share) && (f.Priced || !f.Afford && !f.Room) && (f.Match || !f.Priced)
+        && (f.Gold || f.Econ == "none" && !f.Afford);
 
     [Fact]
     public void EmbeddedTableLoads()
     {
         Assert.Null(ShopRules.Error);
         Assert.NotNull(ShopRules.Current);
-        Assert.Equal(30, ShopActionAdvisor.MinimumPercent);
+        Assert.Null(ShopRules.Current!.BuyThreshold(1));
+        Assert.Equal(50, ShopRules.Current.BuyThreshold(2));
+        Assert.Equal(30, ShopRules.Current.BuyThreshold(4));
+        Assert.Equal(20, ShopRules.Current.BuyThreshold(5));
+        Assert.Equal(20, ShopRules.Current.BuyThreshold(40));
         Assert.Equal(6, ShopActionAdvisor.LastEconomyDay);
         Assert.Equal(0.26, ShopActionAdvisor.SaveMargin);
         Assert.Equal(TenWinFitAdvisor.NearestCount, ShopRules.Current!.Threshold("nearest_count"));
@@ -75,7 +84,7 @@ public sealed class ShopRulesTests
             if (!Possible(facts))
                 continue;
             checkedCount++;
-            Assert.True(Before(facts) == rule!.Kind, $"{facts} → {rule.Id} {rule.Kind}, before {Before(facts)}");
+            Assert.True(Expected(facts) == rule!.Kind, $"{facts} → {rule.Id} {rule.Kind}, expected {Expected(facts)}");
         }
         Assert.True(checkedCount > 100);
     }

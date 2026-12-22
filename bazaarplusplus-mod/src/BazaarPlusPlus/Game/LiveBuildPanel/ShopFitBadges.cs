@@ -249,7 +249,8 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 ["card"] = action.Card?.TemplateId.ToString(),
                 ["card_percent"] = action.Card?.Percent,
                 ["hero_percent"] = action.HeroPercent,
-                ["minimum_percent"] = ShopActionAdvisor.MinimumPercent,
+                ["threshold_percent"] = action.Threshold,
+                ["owned_kinds"] = action.OwnedKinds,
                 ["similar"] = action.Similar,
                 ["samples"] = action.SampleCount,
                 ["next_shops"] = _next.Result(shopKey) is { } next
@@ -273,7 +274,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
         );
         // Without similar builds the numbers are the hero-wide share, unrelated to the owned cards:
         // no badges then, only the "unable to judge" line.
-        foreach (var card in result.Basis == TenWinFitBasis.Nearest ? walk.Shop : Array.Empty<LiveCardRead>())
+        foreach (var card in result.Basis == TenWinFitBasis.Nearest && action.Kind != ShopActionKind.FewCards ? walk.Shop : Array.Empty<LiveCardRead>())
         {
             if (card.InstanceId == null || !percent.TryGetValue(card.TemplateId, out var value))
                 continue;

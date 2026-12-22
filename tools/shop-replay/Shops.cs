@@ -20,7 +20,8 @@ static class Shops
         var table = ShopRules.Current!;
         var settings = new[]
         {
-            new Setting("before", table.With("minimum_percent", 10).With("shop_minimum_median_shared", 2).With("hero_mix_weight", 0)),
+            // The rules before the new score (175c19ce): 10% for any card count, median fallback 2, no hero mix.
+            new Setting("before", table.WithBands((0, 99, 10)).With("shop_minimum_median_shared", 2).With("hero_mix_weight", 0)),
             new Setting("table", table),
         };
         var kinds = settings.ToDictionary(s => s.Name, _ => new SortedDictionary<string, int>());
@@ -29,6 +30,8 @@ static class Shops
         var newBuys = new List<string>();
         var times = settings.ToDictionary(s => s.Name, _ => new List<double>());
         var shops = 0;
+        var pairs = new SortedDictionary<(string, string), int>();
+        var lostBuys = new List<string>();
         var saves = settings.ToDictionary(s => s.Name, _ => 0);
         foreach (var record in Records(args, name))
         {
@@ -87,14 +90,22 @@ static class Shops
                 }
                 var before = results["before"];
                 var after = results["table"];
-                string Show(ShopAction x) =>
-                    x.Card is { } c ? $"{x.Kind} {name(c.TemplateId)} {c.Percent}% (hero {x.HeroPercent}%)" : x.Kind.ToString();
-                if (Show(before) != Show(after))
+                // The earlier rules had no separate "hero-wide favourite" reason: it was "below threshold".
+                string KindOf(ShopAction x, bool earlier) => earlier && x.Kind == ShopActionKind.HeroFavored ? nameof(ShopActionKind.Weak) : x.Kind.ToString();
+                string Show(ShopAction x, bool earlier) =>
+                    x.Card is { } c ? $"{KindOf(x, earlier)} {name(c.TemplateId)} {c.Percent}% (hero {x.HeroPercent}%)" : KindOf(x, earlier);
+                var bought = Guid.TryParse((string?)record["bought"], out var pickedId) ? pickedId : (Guid?)null;
+                var kindsPair = (KindOf(before, true), KindOf(after, false));
+                pairs[kindsPair] = pairs.GetValueOrDefault(kindsPair) + 1;
+                if (Show(before, true) != Show(after, false))
                 {
-                    var where = $"{file} {h} day {day} hour {(int?)a["hour"]} gold {gold}";
-                    changes.Add($"{where}: {Show(before)} -> {Show(after)}");
+                    string Row(ShopAction x, bool earlier) =>
+                        $"| {file} | {day} | {(int?)a["hour"]} | {after.OwnedKinds} | {KindOf(x, earlier)} | {(x.Card is { } c ? name(c.TemplateId) : "")} | {(x.Card is { } c2 ? c2.Percent + "%" : "")} | {(x.Card != null ? x.HeroPercent + "%" : "")} | {(x.Card is { } c3 && bought == c3.TemplateId ? "Y" : bought == null ? "-" : "N")} | {(bought is { } bid ? name(bid) : "-")} |";
+                    changes.Add($"| {file} | {day} | {(int?)a["hour"]} | {after.OwnedKinds} | {Show(before, true)} | {Show(after, false)} [{after.Rule}] | {(bought is { } bid ? name(bid) : "-")} |");
                     if (after.Kind == ShopActionKind.Buy && before.Kind != ShopActionKind.Buy)
-                        newBuys.Add($"{where}: {Show(after)} [{after.Rule}]; was {Show(before)}");
+                        newBuys.Add(Row(after, false));
+                    if (before.Kind == ShopActionKind.Buy && after.Kind != ShopActionKind.Buy)
+                        lostBuys.Add(Row(before, true) + $" {KindOf(after, false)} [{after.Rule}] |");
                 }
             }
         }
@@ -108,15 +119,47 @@ static class Shops
             var b = bins[setting.Name];
             for (var i = 0; i < 10; i++)
                 if (b[i, 0] > 0)
-                    Console.WriteLine($"   predicted {i * 10}-{i * 10 + 10}%: shops {b[i, 0]}, predicted {b[i, 2] / b[i, 0]:P0}, actual {b[i, 1] / b[i, 0]:P0}");
+                    Console.WriteLine($"   predicted {i * 10}-{i * 10 + 10}%: shops {b[i, 0]}, predicted {b[i, 2] / b[i, 0]:P0}, actual {b[i, 1] / b[i, 0]:P0}, actual 95% lower {Wilson(b[i, 1], b[i, 0]):P0}");
         }
-        Console.WriteLine($"changed {changes.Count}:");
-        foreach (var c in changes)
-            Console.WriteLine("  " + c);
-        Console.WriteLine($"new buys {newBuys.Count}:");
-        foreach (var c in newBuys)
-            Console.WriteLine("  " + c);
+        var report = new System.Text.StringBuilder();
+        report.AppendLine("# 옛 규칙(175c19ce) → 표 규칙: 바뀐 상점 추천");
+        report.AppendLine();
+        report.AppendLine($"상점 {shops}곳, 바뀐 곳 {changes.Count}곳. 「산 카드」는 사용자가 그 상점에서 실제로 산 카드(참고 값, 정답 아님).");
+        report.AppendLine();
+        report.AppendLine("## 종류별 전 → 후");
+        report.AppendLine();
+        report.AppendLine("| 전 | 후 | 상점 |");
+        report.AppendLine("|---|---|---|");
+        foreach (var p in pairs.Where(p => p.Key.Item1 != p.Key.Item2 || true))
+            report.AppendLine($"| {p.Key.Item1} | {p.Key.Item2} | {p.Value} |");
+        void Table(string title, IEnumerable<string> lines, string head)
+        {
+            report.AppendLine();
+            report.AppendLine(title);
+            report.AppendLine();
+            report.AppendLine(head);
+            report.AppendLine("|" + string.Concat(Enumerable.Repeat("---|", head.Count(ch => ch == '|') - 1)));
+            foreach (var line in lines)
+                report.AppendLine(line);
+        }
+        const string buyHead = "| 판 | 날 | 시 | 가진 카드 종류 | 추천 | 카드 | 비슷한 빌드 | 영웅 전체 | 산 카드와 같음 | 산 카드 |";
+        Table($"## 새로 생긴 사기 {newBuys.Count}곳", newBuys, buyHead);
+        Table($"## 사라진 사기 {lostBuys.Count}곳 (마지막 칸: 새 추천)", lostBuys, buyHead + " 새 추천 |");
+        Table($"## 바뀐 추천 전부 {changes.Count}곳", changes, "| 판 | 날 | 시 | 가진 카드 종류 | 전 | 후 [규칙] | 산 카드 |");
+        var outAt = Array.IndexOf(args, "--out");
+        if (outAt >= 0)
+            File.WriteAllText(args[outAt + 1], report.ToString());
+        else
+            Console.WriteLine(report.ToString());
         return 0;
+    }
+
+    // Wilson score interval, lower end (95%).
+    static double Wilson(double hits, double n)
+    {
+        const double z = 1.96;
+        var p = hits / n;
+        return (p + z * z / (2 * n) - z * Math.Sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / (1 + z * z / n);
     }
 
     // Shops from decision records (a folder of *.jsonl) or from a dump made by --dump (a file).
@@ -138,11 +181,23 @@ static class Shops
             if (!args.Contains("--all") && (file.Contains("795557ca") || file.Contains("8d016806")))
                 continue;
             string? hero = null;
+            var buffer = new List<JObject>();
+            JObject? last = null;
             foreach (var text in File.ReadLines(file))
             {
                 var r = JObject.Parse(text);
                 if ((string?)r["command"] == "InitializeRun")
                     hero = (string?)r["args"]?["selectedHero"] ?? hero;
+                // The player's actual pick in the shop just before (reference only, not "right").
+                if ((string?)r["command"] == "SelectItem" && last != null)
+                {
+                    var picked = r["args"]?.ToString(Newtonsoft.Json.Formatting.None) ?? "";
+                    var hit = last["shop"]!.FirstOrDefault(x => (string?)x["id"] is { Length: > 0 } id && picked.Contains(id));
+                    if (hit != null && (last["bought"] == null || last["bought"]!.Type == JTokenType.Null))
+                        last["bought"] = hit["template"];
+                }
+                if ((string?)r["command"] != "SelectItem")
+                    last = null;
                 if (r["after"] is not JObject a || hero == null)
                     continue;
                 var shop = (a["selection"] as JArray ?? new JArray()).OfType<JObject>().Where(x => (string?)x["type"] == "Item" && x["buy"]?.Type == JTokenType.Integer).ToArray();
@@ -172,10 +227,16 @@ static class Shops
                     ["encounter"] = a["encounter"],
                     ["board_free"] = boardFree,
                     ["stash_free"] = stashFree,
-                    ["shop"] = new JArray(shop.Select(x => { var c = Card((string?)x["template"]); c["tier"] = x["tier"]; c["price"] = x["buy"]; c["sell"] = x["sell"]; c["size"] = Size(x); return c; })),
+                    ["shop"] = new JArray(shop.Select(x => { var c = Card((string?)x["template"]); c["id"] = x["id"]; c["tier"] = x["tier"]; c["price"] = x["buy"]; c["sell"] = x["sell"]; c["size"] = Size(x); return c; })),
                     ["owned"] = new JArray(items.Select(x => Card((string?)x["template"]))),
                     ["skills"] = new JArray((a["skills"] as JArray ?? new JArray()).OfType<JObject>().Where(x => (string?)x["owner"] == "Player").Select(x => (string?)x["template"])),
                 };
+                record["bought"] = null;
+                buffer.Add(record);
+                last = record;
+            }
+            foreach (var record in buffer)
+            {
                 dump?.WriteLine(record.ToString(Newtonsoft.Json.Formatting.None));
                 yield return record;
             }

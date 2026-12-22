@@ -70,7 +70,8 @@ public sealed class ShopActionAdvisorTests
     {
         var action = Run(10, 2, new ShopOffer(Rare, 3));
         Assert.Equal(ShopActionKind.Weak, action.Kind);
-        Assert.StartsWith("Cannot judge · best card is used by only 1 of the 40", Text(action));
+        // Two owned kinds: the table's 50% band, 20 of 40.
+        Assert.StartsWith("Cannot judge · top pick Card is used by only 1 of the 40 closest ten-win builds (needs 20)", Text(action));
     }
 
     [Fact]
@@ -95,11 +96,11 @@ public sealed class ShopActionAdvisorTests
     [Fact]
     public void NoSimilarBuildMeansNoBuy()
     {
-        // Owned cards no ten-win build holds: whole hero.
-        var action = ShopActionAdvisor.Recommend(Builds, new[] { Guid.NewGuid() }, new[] { new ShopOffer(Good, 6) }, 10, 2, null, null);
+        // No more builds than the sample size: whole hero.
+        var action = ShopActionAdvisor.Recommend(Builds.Take(40).ToArray(), Owned, new[] { new ShopOffer(Good, 6) }, 10, 2, null, null);
         Assert.Equal(ShopActionKind.NotSimilar, action.Kind);
         Assert.Contains("Cannot judge · no similar build", Text(action));
-        Assert.Contains("whole-hero ten-win builds 20%", Text(action));
+        Assert.Contains("whole-hero ten-win builds 50%", Text(action));
         // No badges without similar builds, so no badge legend either.
         Assert.DoesNotContain("% =", Text(action));
     }
@@ -107,11 +108,35 @@ public sealed class ShopActionAdvisorTests
     [Fact]
     public void TheMedianFallbackIsATableNumber()
     {
-        // One shared card: similar with the table's 0, whole hero with the earlier 2.
+        // A and Rare: the closest builds share one owned card (median 1): similar with the table's
+        // 0, whole hero with the earlier 2.
         var old = ShopRules.Current!.With("shop_minimum_median_shared", 2);
         var shop = new[] { new ShopOffer(Good, 6) };
-        Assert.Equal(ShopActionKind.NotSimilar, ShopActionAdvisor.Recommend(Builds, new[] { A }, shop, 10, 2, null, null, rules: old).Kind);
-        Assert.True(ShopActionAdvisor.Recommend(Builds, new[] { A }, shop, 10, 2, null, null).Similar);
+        Assert.Equal(ShopActionKind.NotSimilar, ShopActionAdvisor.Recommend(Builds, new[] { A, Rare }, shop, 10, 2, null, null, rules: old).Kind);
+        Assert.True(ShopActionAdvisor.Recommend(Builds, new[] { A, Rare }, shop, 10, 2, null, null).Similar);
+    }
+
+    [Fact]
+    public void OneOwnedKindMeansMoreCardsAreNeeded()
+    {
+        // Duplicates and cards no build holds do not count: one kind.
+        var action = ShopActionAdvisor.Recommend(Builds, new[] { A, A, Guid.NewGuid() }, new[] { new ShopOffer(Good, 6) }, 10, 2, null, null);
+        Assert.Equal(ShopActionKind.FewCards, action.Kind);
+        Assert.Equal("S22", action.Rule);
+        Assert.Equal("Cannot judge · more cards are needed to find similar builds", Text(action));
+        Assert.Empty(ShopActionAdvisor.Wanted(Builds, new[] { A }, new[] { Good }));
+    }
+
+    [Fact]
+    public void TopPickMoreCommonForTheWholeHeroIsItsOwnReason()
+    {
+        // 5+ kinds: 20% band. Weak is in 10 of the 40 closest (25%) but 40% of the whole hero.
+        var owned = new[] { A, B, G(11), G(12), G(13) };
+        var builds = Builds.Select(b => b.Contains(A) ? (IReadOnlyCollection<Guid>)b.Concat(new[] { G(11), G(12), G(13) }).ToArray() : b).ToArray();
+        var action = ShopActionAdvisor.Recommend(builds, owned, new[] { new ShopOffer(Weak, 3) }, 10, 2, null, null);
+        Assert.Equal(ShopActionKind.HeroFavored, action.Kind);
+        Assert.Equal("S21", action.Rule);
+        Assert.StartsWith("Cannot judge · top pick Card is used more by the whole hero than by builds like mine", Text(action));
     }
 
     [Fact]

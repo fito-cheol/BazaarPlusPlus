@@ -46,6 +46,12 @@ public enum ShopActionKind
     /// <summary>The closest builds share too few owned cards: no similar build to judge by.</summary>
     NotSimilar,
 
+    /// <summary>Too few owned card kinds (rule table bands) to find similar builds.</summary>
+    FewCards,
+
+    /// <summary>The top card is used more by the whole hero than by the closest builds.</summary>
+    HeroFavored,
+
     /// <summary>Gold, prices or free slots could not be read.</summary>
     Unknown,
 
@@ -99,6 +105,12 @@ public sealed record ShopAction(
     /// <summary>The rule table row that chose this action (shop-rules.txt id), or "table-error".</summary>
     public string? Rule { get; init; }
 
+    /// <summary>Buy threshold (share of the closest builds, %) for the owned card kinds; null: none.</summary>
+    public double? Threshold { get; init; }
+
+    /// <summary>Owned card kinds that appear in the hero's ten-win builds.</summary>
+    public int OwnedKinds { get; init; }
+
     public int Taken =>
         Kind switch
         {
@@ -137,8 +149,16 @@ public static class ShopActionAdvisor
             .ThenBy(f => f.TemplateId)
             .ToArray();
 
-    /// <summary>Minimum fit for a buy; the card must also beat its hero-wide share.</summary>
-    public static int MinimumPercent => (int)Threshold("minimum_percent");
+    /// <summary>Owned card kinds that appear in the hero's ten-win builds (duplicates counted once).</summary>
+    public static int OwnedKinds(IReadOnlyList<IReadOnlyCollection<Guid>> heroBuilds, IEnumerable<Guid> owned) =>
+        owned.Where(id => id != Guid.Empty).Distinct().Count(id => heroBuilds.Any(b => b.Contains(id)));
+
+    /// <summary>
+    /// The buy threshold (share of the closest builds, %) for these owned cards, from the rule
+    /// table's bands; null: no suggestion. Recommend, Wanted and the badges all use this.
+    /// </summary>
+    public static double? BuyThreshold(IReadOnlyList<IReadOnlyCollection<Guid>> heroBuilds, IEnumerable<Guid> owned, ShopRules? rules = null) =>
+        (rules ?? ShopRules.Current)?.BuyThreshold(OwnedKinds(heroBuilds, owned));
 
     /// <summary>Last day an economy card is suggested; later it only shows as a note.</summary>
     public static int LastEconomyDay => (int)Threshold("last_economy_day");
@@ -164,7 +184,8 @@ public static class ShopActionAdvisor
         if (fits.Basis != TenWinFitBasis.Nearest)
             return new HashSet<Guid>();
         var hero = TenWinFitAdvisor.Rank(heroBuilds, Array.Empty<Guid>(), candidates).Fits.ToDictionary(f => f.TemplateId, f => f.Percent);
-        var minimum = table.Threshold("minimum_percent");
+        if (BuyThreshold(heroBuilds, owned, table) is not { } minimum)
+            return new HashSet<Guid>();
         return fits.Fits.Where(f => f.Percent >= minimum && f.Percent >= hero[f.TemplateId]).Select(f => f.TemplateId).ToHashSet();
     }
 
@@ -193,9 +214,11 @@ public static class ShopActionAdvisor
         var similar = fits.Basis == TenWinFitBasis.Nearest;
         var heroFits = TenWinFitAdvisor.Rank(heroBuilds, Array.Empty<Guid>(), candidates.Keys).Fits.ToDictionary(f => f.TemplateId);
         int HeroPercent(Guid id) => heroFits[id].Percent;
-        var minimum = table?.Threshold("minimum_percent") ?? double.NaN;
+        var ownedKinds = OwnedKinds(heroBuilds, owned);
+        var threshold = table?.BuyThreshold(ownedKinds);
+        bool Share(TenWinFit fit) => threshold is { } t && fit.Percent >= t;
         bool Passes(TenWinFit fit) =>
-            similar && fit.Percent >= minimum && fit.Percent >= HeroPercent(fit.TemplateId);
+            similar && Share(fit) && fit.Percent >= HeroPercent(fit.TemplateId);
         var ordered = table == null
             ? fits.Fits
             : Ordered(fits, heroFits.ToDictionary(p => p.Key, p => p.Value.SampleCount == 0 ? 0 : (double)p.Value.MatchCount / p.Value.SampleCount), table.Threshold("hero_mix_weight"));
@@ -206,6 +229,8 @@ public static class ShopActionAdvisor
             {
                 BoughtSize = size,
                 Similar = similar,
+                Threshold = threshold,
+                OwnedKinds = ownedKinds,
                 CardIsEconomy = card != null && candidates[card.TemplateId].Economy,
             };
 
@@ -250,9 +275,11 @@ public static class ShopActionAdvisor
         var facts = new ShopFacts(
             Gold: gold != null,
             Sample: fits.SampleCount > 0,
+            Cards: threshold != null,
             Match: match,
             Similar: similar,
-            Passes: match && Passes(best!),
+            Share: match && Share(best!),
+            Hero: match && best!.Percent >= heroPercent,
             Priced: priced,
             Afford: afford,
             Room: room,
@@ -273,6 +300,7 @@ public static class ShopActionAdvisor
                 Gain = pick.Gain,
                 Sell = pick.Sell,
             },
+            ShopActionKind.FewCards => Make(ShopActionKind.FewCards),
             ShopActionKind.SaveGold => Make(match ? ShopActionKind.Weak : ShopActionKind.NoMatch, match ? best : null, heroPercent) with
             {
                 Kind = ShopActionKind.SaveGold,
@@ -321,7 +349,18 @@ public static class ShopActionAdvisor
                 first.Add(F(T("{0} fits but needs {1} more slot(s)", "{0}가 맞지만 {1}칸 부족"), name, N(action.Short!.Value)));
                 break;
             case ShopActionKind.Weak:
-                first.Add(F(T("Cannot judge · best card is used by only {0} of the {1} closest ten-win builds", "판단 불가 · 가장 맞는 카드도 내 카드와 가장 비슷한 10승 빌드 {1}개 중 {0}개만 씀"), N(action.Card!.MatchCount), N(action.SampleCount)));
+                first.Add(
+                    F(T("Cannot judge · top pick {0} is used by only {1} of the {2} closest ten-win builds", "판단 불가 · 1순위 {0}도 비슷한 10승 빌드 {2}개 중 {1}개만 씀"), name, N(action.Card!.MatchCount), N(action.SampleCount))
+                        + (action.Threshold is { } need
+                            ? F(T(" (needs {0})", " (기준 {0}개)"), N((int)Math.Ceiling(need * action.SampleCount / 100 - 1e-9)))
+                            : string.Empty)
+                );
+                break;
+            case ShopActionKind.HeroFavored:
+                first.Add(F(T("Cannot judge · top pick {0} is used more by the whole hero than by builds like mine", "판단 불가 · 1순위 {0}는 내 빌드보다 영웅 전체에서 더 많이 쓰는 카드"), name));
+                break;
+            case ShopActionKind.FewCards:
+                first.Add(T("Cannot judge · more cards are needed to find similar builds", "판단 불가 · 카드가 더 모여야 비슷한 빌드를 찾을 수 있음"));
                 break;
             case ShopActionKind.NotSimilar:
                 first.Add(T("Cannot judge · no similar build", "판단 불가 · 비슷한 빌드 없음") + " · " + name);
@@ -357,7 +396,7 @@ public static class ShopActionAdvisor
         if (action.Kind == ShopActionKind.Buy && action.GoldTarget is { } target && action.GoldLeft < target)
             second.Add(F(T("{0} below the guide's {1}-gold target", "공략 목표 {1}골드보다 {0} 적음"), N(target - action.GoldLeft!.Value), N(target)));
         // The legend explains the badges; without similar builds no badges are shown, so no legend.
-        if (action.Similar)
+        if (action.Similar && action.Kind != ShopActionKind.FewCards)
             second.Add(F(T("% = share of the {0} ten-win builds closest to mine using the card", "% = 내 카드와 가장 비슷한 10승 빌드 {0}개 중 쓰는 비율"), N(action.SampleCount)));
         return second.Count == 0 ? new[] { string.Join(" · ", first) } : new[] { string.Join(" · ", first), string.Join(" · ", second) };
     }
