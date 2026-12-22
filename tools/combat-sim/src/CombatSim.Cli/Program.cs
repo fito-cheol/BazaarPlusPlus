@@ -36,6 +36,8 @@ switch (args.FirstOrDefault())
         return 0;
     case "fresh":
         return Fresh();
+    case "ablation":
+        return RunAblation(args[1], args[2], args.Length > 3 ? int.Parse(args[3]) : 200, args.Length > 4 ? args[4] : "PO");
     default:
         Console.Error.WriteLine("사용법: extract | log | diverge [전투 앞글자] | score [dev|test|extra|holdout] | fresh | dummy | coverage");
         return 2;
@@ -372,6 +374,61 @@ int Fresh()
     return 0;
 }
 
+// 실험 1: 전투 목록(줄마다 「전투id 판 날짜」)의 전투마다 조건별 승률을 재어 JSON으로 쓴다.
+int RunAblation(string listPath, string outPath, int seeds, string sides)
+{
+    var rows = new List<object>();
+    foreach (var line in File.ReadAllLines(listPath).Where(l => l.Trim() != ""))
+    {
+        var parts = line.Split(' ');
+        var (battle, actual) = Load(parts[0]);
+        var cards = CardsAt(battle.RecordedAtMs);
+        var conditions = new List<(string Name, Func<int, (BattleData B, object? S)> Make, int Seeds)>
+        {
+        };
+        if (sides.Contains('P'))
+            conditions.Add(("0", _ => (battle, null), 200));
+        foreach (var (side, player) in new[] { ("P", true), ("O", false) }.Where(x => sides.Contains(x.Item1)))
+        {
+            conditions.Add(($"{side}1", _ => { var b = Ablation.Copy(battle); return (b, Ablation.RemoveEnchant(b, cards, player)); }, 200));
+            conditions.Add(($"{side}2", _ => { var b = Ablation.Copy(battle); return (b, Ablation.RemoveGrowth(b, cards, player)); }, 200));
+            // 스킬 절반: 무작위 20가지 × 시드 10개 = 200번
+            conditions.Add(($"{side}3", k => { var b = Ablation.Copy(battle); return (b, Ablation.RemoveHalfSkills(b, player, new Random(1000 + k))); }, 20));
+            conditions.Add(($"{side}4", k =>
+            {
+                var b = Ablation.Copy(battle);
+                var s1 = Ablation.RemoveEnchant(b, cards, player);
+                var s2 = Ablation.RemoveGrowth(b, cards, player);
+                var s3 = Ablation.RemoveHalfSkills(b, player, new Random(1000 + k));
+                return (b, new { s1, s2, s3 });
+            }, 20));
+        }
+        foreach (var (name, make, variants) in conditions)
+        {
+            var runs = new List<(int Variant, int Seed)>();
+            // 시드 수 seeds. 스킬 절반은 무작위 20가지(seeds가 20보다 작으면 seeds가지)에 나눠 돌린다.
+            if (variants == 200)
+                runs.AddRange(Enumerable.Range(0, seeds).Select(s => (0, s)));
+            else
+            {
+                var kinds = Math.Min(20, seeds);
+                for (var k = 0; k < kinds; k++)
+                    runs.AddRange(Enumerable.Range(0, Math.Max(1, seeds / kinds)).Select(s => (k, s)));
+            }
+            var boards = runs.Select(r => r.Variant).Distinct().ToDictionary(k => k, k => make(k));
+            var outcomes = new Outcome[runs.Count];
+            Parallel.For(0, runs.Count, i => outcomes[i] = Engine.Simulate(boards[runs[i].Variant].B, cards, runs[i].Seed).Outcome);
+            var valid = outcomes.Count(o => o != Outcome.Unsupported);
+            var wins = outcomes.Count(o => o == Outcome.PlayerWins);
+            rows.Add(new { id = parts[0], run = parts[1], day = int.Parse(parts[2]), actualWin = actual.PlayerWon, cond = name,
+                runs = runs.Count, valid, wins, stats = boards[0].S });
+        }
+        Console.WriteLine($"{parts[0][..4]} 끝");
+    }
+    File.WriteAllText(outPath, JsonSerializer.Serialize(rows, json));
+    return 0;
+}
+
 string GitHead()
 {
     try
@@ -398,6 +455,9 @@ List<string> Split(string set)
 
 static string FindRoot()
 {
+    // 다른 폴더로 빌드한 실행 파일은 COMBAT_SIM_ROOT로 tools/combat-sim 위치를 받는다.
+    if (Environment.GetEnvironmentVariable("COMBAT_SIM_ROOT") is { Length: > 0 } fixedRoot)
+        return fixedRoot;
     for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         if (File.Exists(Path.Combine(dir.FullName, "split.json")))
             return dir.FullName;
