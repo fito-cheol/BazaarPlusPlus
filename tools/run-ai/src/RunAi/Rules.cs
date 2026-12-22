@@ -125,6 +125,16 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     }
 
     public int ItemSize(string template) => GameData.SizeOf(GameData.Str(data.Card(template), "Size"));
+    public GameData Data => data;
+
+    /// <summary>돈 내는 상점 만남: 선택 규칙에 새로고침이 있고 무료가 아닌 것(report/encounters.py와 같은 기준).</summary>
+    public bool IsShop(string template)
+    {
+        if (!data.HasCard(template) || !data.Card(template).TryGetProperty("SelectionContext", out var sc) || sc.ValueKind != JsonValueKind.Object
+            || !sc.TryGetProperty("Rules", out var r) || r.ValueKind != JsonValueKind.Object)
+            return false;
+        return r.TryGetProperty("RerollRules", out var rr) && rr.ValueKind == JsonValueKind.Object && !Bool(r, "SelectionIsFree");
+    }
 
     /// <summary>같은 아이템·같은 등급을 사면 합쳐서 한 등급 오른다. 근거: GameSimEventCardFused 47건.</summary>
     public Card? FuseTarget(RunState s, Offer o) =>

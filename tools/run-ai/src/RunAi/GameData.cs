@@ -21,8 +21,12 @@ public sealed class GameData
     public List<string> ItemIds { get; } = [];
     public List<string> SkillIds { get; } = [];
 
+    /// <summary>읽은 GameData.db 경로(모드 상점 추천의 다음 상점 확률이 같은 파일을 다시 읽는다).</summary>
+    public string DbPath { get; }
+
     public GameData(string gameDataDb)
     {
+        DbPath = gameDataDb;
         using var db = new SqliteConnection(
             new SqliteConnectionStringBuilder { DataSource = gameDataDb, Mode = SqliteOpenMode.ReadOnly }.ToString());
         db.Open();

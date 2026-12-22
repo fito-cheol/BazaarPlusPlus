@@ -75,7 +75,7 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     /// 팔고 사기 후보: 돈은 되지만 칸이 없어 못 사는 아이템마다, 가치가 낮은 순(등급×크기)으로 6장까지 하나씩 팔아 보고
     /// 그 뒤 살 수 있으면 사서 판 가치를 잰다. 가장 좋은 조합의 「판매」를 돌려준다(다음 결정에서 산다).
     /// </summary>
-    private (GameAction Sell, double Value, string Text, List<string> Others, string Template, RunState After)? RoomCandidate(RunState s, IReadOnlyList<GameAction> legal, Random rng, int opponents, int seeds)
+    private (GameAction Sell, double Value, string Text, List<string> Others, string Template, RunState After)? RoomCandidate(RunState s, IReadOnlyList<GameAction> legal, Random rng, int opponents, int seeds, string? only = null)
     {
         // 사용자 규칙 k-0064의 「팔아서 사지 않기」는 골드가 모자라 파는 경우다. 칸을 비우려는 판매는 막지 않는다(Spend&2여도 허용).
         if (!MakeRoom || s.Phase == Phase.Choice)
@@ -85,7 +85,7 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         {
             var o = s.Offers[i];
             var price = s.Free || s.Phase == Phase.Pick ? 0 : o.Price;
-            if (o.Kind != "Item" || rules.CanTake(s, o) || s.Gold < price)
+            if (o.Kind != "Item" || rules.CanTake(s, o) || s.Gold < price || only != null && o.Template != only)
                 continue;
             // 한 장 또는 두 장을 팔아 이 아이템이 들어갈 자리가 생기는 조합만 고른다(자리 확인은 싸다).
             // 그중 잃는 가치(등급×크기 합)가 작은 순으로 8개만 판 가치를 잰다(계산량 제한).
@@ -116,7 +116,8 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
                     Console.Error.WriteLine($"  [칸 시도] D{s.Day}H{s.Hour} {s.Phase} 금{s.Gold} {sold} → {o.Name}: {ev.Value?.ToString("F3") ?? ev.Reason}");
                 if (ev.Value is not { } v)
                     continue;
-                v += FitWeight * stats.Fit(s.Hero, s.Items.Select(x => x.Template).ToList(), o.Template);
+                if (only == null)
+                    v += FitWeight * stats.Fit(s.Hero, s.Items.Select(x => x.Template).ToList(), o.Template);
                 if (best == null || v > best.Value.Item2)
                     best = (sell, v, $"{sold}을 팔아 칸을 만들고 {o.Name}을 살 예정", ids.Skip(1).ToList(), o.Template, c);
             }
@@ -223,11 +224,20 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
 
     /// <summary>
     /// 비교용(RUNAI_ADVISOR=1): 게임에 설치된 상점 추천(ShopActionAdvisor, feature/upstream-6.6.1 65f389d0에서 복사)을 그대로 따른다.
-    /// 추천이 사기·합치기·경제 카드 사기면 그 카드를 사고, 골드 부족·칸 부족·돈 모으기면 상점을 나간다(그 카드를 위해 골드를 남김).
+    /// 추천이 사기·합치기·경제 카드 사기면 그 카드를 사고, 칸 부족이면 칸 만들기로 팔 카드를 골라 추천 카드를 산다(팔 수 없으면 나감).
+    /// 골드 부족·돈 모으기면 상점을 나간다.
     /// 추천이 말하지 않는 경우(기준 미달, 맞는 카드 없음, 판단 불가)와 상점 밖 결정(만남·보상·판매·새로고침·보관함)은 지금 AI가 정한다.
-    /// 모드와 다른 점(미확인): 경제 카드 하루 이득(Gain)·판매가·다음 상점 확률을 넘기지 않아 경제 카드 사기와 돈 모으기 줄은 맞지 않는다.
+    /// 경제 카드 표시·하루 이득(EconomyGainJson)과 다음 상점 확률(NextShopOdds)은 모드와 같은 방식으로 카드 JSON에서 만든다.
+    /// 모드와 다른 점: 내일 생길 아이템(tomorrow)은 넘기지 않는다. 다음 상점 확률은 모드가 다음 화면에서 쓰는 값을 같은 결정에서 바로 쓴다.
     /// </summary>
     public bool UseAdvisor { get; init; } = Knob("RUNAI_ADVISOR", 0) == 1;
+
+    /// <summary>
+    /// 시험용(기본 끔, RUNAI_SHOP_TIE=1): 만남 고르기에서 1등이 상점이 아니고, 가장 좋은 상점 후보와의 차이가 두 후보의 흔들림(미리보기 값 최대−최소) 중 큰 값보다 작고,
+    /// 골드가 RUNAI_SHOP_TIE_GOLD(기본 10) 이상이면 상점을 고른다.
+    /// </summary>
+    public bool ShopTie { get; init; } = Knob("RUNAI_SHOP_TIE", 0) == 1;
+    public int ShopTieGold { get; init; } = Knob("RUNAI_SHOP_TIE_GOLD", 10);
 
     public static int AdvisorShopDecisions, AiShopDecisions;
     public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> AdvisorRules = new();
@@ -246,25 +256,41 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             var o = s.Offers[i];
             if (o.Kind != "Item" || !Guid.TryParse(o.Template, out var id))
                 continue;
-            shop.Add(new BazaarPlusPlus.Game.ChoiceGuide.ShopOffer(id, o.Price, rules.ItemSize(o.Template), IsEconomy(new Card { Template = o.Template }))
-                { Tier = GameData.Tiers[o.Tier] });
+            var size = rules.ItemSize(o.Template);
+            var economy = EconomyGainJson.IsEconomy(rules.Data, o.Template);
+            shop.Add(new BazaarPlusPlus.Game.ChoiceGuide.ShopOffer(id, o.Price, size, economy)
+                { Tier = GameData.Tiers[o.Tier], Sell = rules.Data.CardPrice(o.Template, "Item", size, o.Tier, buy: false),
+                  Gain = economy ? EconomyGainJson.Gain(rules.Data, o.Template, o.Tier) : null });
             index.TryAdd(id, i);
         }
         int Free(string section) => (section == "Hand" ? Rules.UnlockedSockets(s.Level).Length : Rules.StashSockets)
             - s.Items.Where(i => i.Section == section).Sum(i => i.Size);
         var hand = Free("Hand");
         var stash = Free("Stash");
-        var advice = BazaarPlusPlus.Game.ChoiceGuide.ShopActionAdvisor.Recommend(
-            builds, owned, shop, s.Gold, hand + stash, null, null, place: Math.Max(hand, stash), day: s.Day, ownedTiers: ownedTiers);
+        var target = BazaarPlusPlus.Game.ChoiceGuide.ShopActionAdvisor.GoldTarget(s.Hero, s.Day);
+        BazaarPlusPlus.Game.ChoiceGuide.ShopAction Ask(double? next) => BazaarPlusPlus.Game.ChoiceGuide.ShopActionAdvisor.Recommend(
+            builds, owned, shop, s.Gold, hand + stash, null, target, place: Math.Max(hand, stash), day: s.Day, nextShops: next, ownedTiers: ownedTiers);
+        var advice = Ask(null);
+        // 모드는 사기 추천이 없을 때만 다음 상점 확률을 따로 계산해 다시 묻는다(ShopFitBadges). 여기서는 바로 계산해 다시 묻는다.
+        if (BazaarPlusPlus.Game.ChoiceGuide.ShopActionAdvisor.NeedsNextShops(advice) && NextShops(s, builds, owned) is { } odds)
+            advice = Ask(odds);
         AdvisorRules.AddOrUpdate($"{advice.Rule} {advice.Kind}", 1, (_, n) => n + 1);
         var kind = advice.Kind;
-        var target = kind == BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.Merge ? advice.MergeCard?.Offer.TemplateId : advice.Card?.TemplateId;
+        var want = kind == BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.Merge ? advice.MergeCard?.Offer.TemplateId : advice.Card?.TemplateId;
         if (kind is BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.Buy or BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.Merge
                 or BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.EconomyBuy
-            && target is { } t && index.TryGetValue(t, out var at) && legal.FirstOrDefault(a => a.Kind == "Buy" && a.Index == at) is { } buy)
+            && want is { } t && index.TryGetValue(t, out var at) && legal.FirstOrDefault(a => a.Kind == "Buy" && a.Index == at) is { } buy)
         {
             Interlocked.Increment(ref AdvisorShopDecisions);
             return (buy, $"[추천 {advice.Rule}] {kind}: {s.Offers[at].Name}");
+        }
+        // 칸 부족: 맞는 카드인데 칸이 없다. 사용자는 팔고 산다. 팔 카드는 칸 만들기로 고르되 살 카드는 추천한 카드로 고정한다.
+        if (kind == BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.NoRoom && want is { } nr && index.TryGetValue(nr, out var nrAt)
+            && RoomCandidate(s, legal, new Random(1), Opponents, Seeds, s.Offers[nrAt].Template) is { } room)
+        {
+            Interlocked.Increment(ref AdvisorShopDecisions);
+            _room = ($"{s.Day}/{s.Hour}/{s.Encounter}", new Queue<string>(room.Others), room.Template);
+            return (room.Sell, $"[추천 {advice.Rule}] {kind}: {room.Text}");
         }
         if (kind is BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.ShortGold or BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.NoRoom
                 or BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.MergeShortGold or BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.SaveGold
@@ -275,6 +301,58 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         }
         Interlocked.Increment(ref AiShopDecisions);
         return null;
+    }
+
+    private static readonly object NextLock = new();
+    private static (BazaarPlusPlus.Game.ChoiceGuide.MerchantPool Pool, IReadOnlyList<BazaarPlusPlus.Game.ChoiceGuide.DayHourRow> Rows)? _next;
+
+    /// <summary>모드 ShopNextOdds와 같은 입력(GameData.db의 game_modes·cards·day_hours, 오늘·내일 등급 확률)으로 다음 상점 확률 평균을 낸다.</summary>
+    private double? NextShops(RunState s, IReadOnlyList<IReadOnlyCollection<Guid>> builds, IReadOnlyCollection<Guid> owned)
+    {
+        lock (NextLock)
+            _next ??= LoadNext(rules.Data.DbPath);
+        var tiers = new Dictionary<int, IReadOnlyList<double>>();
+        foreach (var d in new[] { s.Day, s.Day + 1 })
+            tiers[d] = rules.Data.TierOdds(d);
+        var skills = s.Items.Where(i => i.Type == "Skill").Select(i => Guid.TryParse(i.Template, out var g) ? g : Guid.Empty).ToArray();
+        Guid? current = Guid.TryParse(s.Encounter, out var e) ? e : null;
+        var input = new BazaarPlusPlus.Game.ChoiceGuide.NextShopOdds.Input(builds, owned.ToArray(), s.Hero, s.Day, skills, s.Gold + s.Income, current, tiers);
+        return BazaarPlusPlus.Game.ChoiceGuide.NextShopOdds.Run(_next.Value.Pool, _next.Value.Rows, input)?.Average;
+    }
+
+    private static (BazaarPlusPlus.Game.ChoiceGuide.MerchantPool, IReadOnlyList<BazaarPlusPlus.Game.ChoiceGuide.DayHourRow>) LoadNext(string path)
+    {
+        using var db = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            { DataSource = path, Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+        db.Open();
+        Newtonsoft.Json.Linq.JToken? prices = null;
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.CommandText = "SELECT Data FROM game_modes";
+            using var r = cmd.ExecuteReader();
+            while (r.Read() && prices == null)
+                prices = BazaarPlusPlus.Game.ChoiceGuide.MerchantPool.Child(Newtonsoft.Json.Linq.JObject.Parse(r.GetString(0)), "StandardPrices");
+        }
+        var pool = new BazaarPlusPlus.Game.ChoiceGuide.MerchantPool(prices);
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.CommandText = "SELECT Id, Data FROM cards";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                if (Guid.TryParse(r.GetString(0), out var id))
+                    pool.Add(id, Newtonsoft.Json.Linq.JObject.Parse(r.GetString(1)));
+        }
+        var rows = new List<BazaarPlusPlus.Game.ChoiceGuide.DayHourRow>();
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.CommandText = "SELECT SetId, Day, CardIds FROM day_hours";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                if (Guid.TryParse(r.GetString(0), out var set))
+                    rows.Add(new BazaarPlusPlus.Game.ChoiceGuide.DayHourRow(set, r.GetInt32(1),
+                        Newtonsoft.Json.Linq.JArray.Parse(r.GetString(2)).Values<string>().Select(x => Guid.TryParse(x, out var g) ? g : Guid.Empty).Where(g => g != Guid.Empty).ToArray()));
+        }
+        return (pool, rows);
     }
 
     /// <summary>진단 기록(RUNAI_DIAG=1): 3~7일차에 골드 20 이상으로 나간 상점의 카드마다 왜 안 샀는지 잴 값.</summary>
@@ -606,9 +684,11 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         GameAction? best = null;
         var bestValue = double.NegativeInfinity;
         var notes = new List<string>();
+        var scored = new List<(GameAction A, double Mean, double Spread)>();
         foreach (var a in encounters)
         {
             double total = 0;
+            double lo = double.PositiveInfinity, hi = double.NegativeInfinity;
             string? why = null;
             for (var r = 0; r < Rollouts && why == null; r++)
             {
@@ -636,7 +716,10 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
                 if (v is not { } value)
                     why = vwhy;
                 else
+                {
                     total += value;
+                    (lo, hi) = (Math.Min(lo, value), Math.Max(hi, value));
+                }
             }
             if (why != null)
             {
@@ -645,12 +728,24 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             }
             var mean = total / Rollouts;
             notes.Add($"{s.Offers[a.Index].Name} {mean:F3}");
+            scored.Add((a, mean, hi - lo));
             if (mean > bestValue)
                 (best, bestValue) = (a, mean);
         }
-        return best == null
-            ? (Undecided, $"모든 만남이 판단 불가: {string.Join(", ", notes)}")
-            : (best, $"앞보기 {string.Join(", ", notes)}");
+        if (best == null)
+            return (Undecided, $"모든 만남이 판단 불가: {string.Join(", ", notes)}");
+        // 흔들림 = 같은 만남의 미리보기(Rollouts번) 값 중 최대−최소. RUNAI_DIAG=1이나 상점 동점 규칙을 켜면 로그 끝 ⟨⟩에 남긴다.
+        var spreads = ShopTie || Environment.GetEnvironmentVariable("RUNAI_DIAG") == "1"
+            ? " ⟨흔들림 " + string.Join(", ", scored.Select(x => $"{s.Offers[x.A.Index].Name} {x.Spread:F4}")) + "⟩"
+            : "";
+        if (ShopTie && !rules.IsShop(s.Offers[best.Index].Template) && s.Gold >= ShopTieGold)
+        {
+            var top = scored.First(x => x.A == best);
+            var shop = scored.Where(x => rules.IsShop(s.Offers[x.A.Index].Template)).OrderByDescending(x => x.Mean).FirstOrDefault();
+            if (shop.A != null && bestValue - shop.Mean < Math.Max(top.Spread, shop.Spread))
+                return (shop.A, $"[상점 동점] {s.Offers[shop.A.Index].Name}: 1등과 차이 {bestValue - shop.Mean:F4} < 흔들림 {Math.Max(top.Spread, shop.Spread):F4}, 골드 {s.Gold} / 앞보기 {string.Join(", ", notes)}{spreads}");
+        }
+        return (best, $"앞보기 {string.Join(", ", notes)}{spreads}");
     }
 
     /// <summary>앞보기 안의 몬스터 전투: 엔진 한 번으로 정한다(계산 불가면 판단 불가).</summary>

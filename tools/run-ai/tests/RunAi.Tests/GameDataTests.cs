@@ -15,6 +15,19 @@ public class GameDataTests
         return new GameData(path);
     });
 
+    [Fact]
+    public void EconomyGainMatchesCardText()
+    {
+        // Caviar: 하루 시작마다 자기 판매가 +Custom_0(Silver 1, Gold 2). 모드 ShopCardTraits.Gain과 같은 판정이어야 한다.
+        const string caviar = "f9015c36-ce33-4405-97f3-4acb6b9a4f8e";
+        Assert.True(EconomyGainJson.IsEconomy(Data.Value, caviar));
+        var silver = EconomyGainJson.Gain(Data.Value, caviar, 1);
+        var gold = EconomyGainJson.Gain(Data.Value, caviar, 2);
+        Assert.Equal(BazaarPlusPlus.Game.ChoiceGuide.EconomyEarn.SellPerDay, silver?.Earn);
+        Assert.Equal(1, silver?.Amount);
+        Assert.Equal(2, gold?.Amount);
+    }
+
     private static string Root()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
