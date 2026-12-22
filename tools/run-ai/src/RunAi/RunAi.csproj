@@ -17,5 +17,6 @@
     <Reference Include="Microsoft.NET.StringTools" HintPath="$(ManagedPath)/Microsoft.NET.StringTools.dll" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.12" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
+    <EmbeddedResource Include="Advisor/shop-rules.txt" LogicalName="BazaarPlusPlus.ShopRules.txt" />
   </ItemGroup>
 </Project>

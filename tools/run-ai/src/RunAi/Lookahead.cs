@@ -212,11 +212,69 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         }
         if ((Spend & 2) != 0 && s.Phase != Phase.Choice)
             legal = legal.Where(a => a.Kind != "Sell").ToList();
+        if (UseAdvisor && s.Phase == Phase.Shop && !s.Free && Advise(s, legal) is { } advised)
+            return advised;
         return s.Phase switch
         {
             Phase.Choice => ChooseEncounter(s, legal, rng),
             _ => Diagnose(s, legal, ChooseTake(s, legal, rng, Opponents, Seeds)),
         };
+    }
+
+    /// <summary>
+    /// 비교용(RUNAI_ADVISOR=1): 게임에 설치된 상점 추천(ShopActionAdvisor, feature/upstream-6.6.1 65f389d0에서 복사)을 그대로 따른다.
+    /// 추천이 사기·합치기·경제 카드 사기면 그 카드를 사고, 골드 부족·칸 부족·돈 모으기면 상점을 나간다(그 카드를 위해 골드를 남김).
+    /// 추천이 말하지 않는 경우(기준 미달, 맞는 카드 없음, 판단 불가)와 상점 밖 결정(만남·보상·판매·새로고침·보관함)은 지금 AI가 정한다.
+    /// 모드와 다른 점(미확인): 경제 카드 하루 이득(Gain)·판매가·다음 상점 확률을 넘기지 않아 경제 카드 사기와 돈 모으기 줄은 맞지 않는다.
+    /// </summary>
+    public bool UseAdvisor { get; init; } = Knob("RUNAI_ADVISOR", 0) == 1;
+
+    public static int AdvisorShopDecisions, AiShopDecisions;
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> AdvisorRules = new();
+
+    private (GameAction, string)? Advise(RunState s, IReadOnlyList<GameAction> legal)
+    {
+        var builds = stats.HeroBuilds(s.Hero);
+        var owned = s.Items.Select(i => Guid.TryParse(i.Template, out var g) ? g : Guid.Empty).Where(g => g != Guid.Empty).ToHashSet();
+        var ownedTiers = s.Items.Where(i => Guid.TryParse(i.Template, out _))
+            .GroupBy(i => Guid.Parse(i.Template))
+            .ToDictionary(g => g.Key, g => (IReadOnlyCollection<string>)g.Select(i => GameData.Tiers[i.Tier]).Distinct().ToList());
+        var shop = new List<BazaarPlusPlus.Game.ChoiceGuide.ShopOffer>();
+        var index = new Dictionary<Guid, int>();
+        for (var i = 0; i < s.Offers.Count; i++)
+        {
+            var o = s.Offers[i];
+            if (o.Kind != "Item" || !Guid.TryParse(o.Template, out var id))
+                continue;
+            shop.Add(new BazaarPlusPlus.Game.ChoiceGuide.ShopOffer(id, o.Price, rules.ItemSize(o.Template), IsEconomy(new Card { Template = o.Template }))
+                { Tier = GameData.Tiers[o.Tier] });
+            index.TryAdd(id, i);
+        }
+        int Free(string section) => (section == "Hand" ? Rules.UnlockedSockets(s.Level).Length : Rules.StashSockets)
+            - s.Items.Where(i => i.Section == section).Sum(i => i.Size);
+        var hand = Free("Hand");
+        var stash = Free("Stash");
+        var advice = BazaarPlusPlus.Game.ChoiceGuide.ShopActionAdvisor.Recommend(
+            builds, owned, shop, s.Gold, hand + stash, null, null, place: Math.Max(hand, stash), day: s.Day, ownedTiers: ownedTiers);
+        AdvisorRules.AddOrUpdate($"{advice.Rule} {advice.Kind}", 1, (_, n) => n + 1);
+        var kind = advice.Kind;
+        var target = kind == BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.Merge ? advice.MergeCard?.Offer.TemplateId : advice.Card?.TemplateId;
+        if (kind is BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.Buy or BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.Merge
+                or BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.EconomyBuy
+            && target is { } t && index.TryGetValue(t, out var at) && legal.FirstOrDefault(a => a.Kind == "Buy" && a.Index == at) is { } buy)
+        {
+            Interlocked.Increment(ref AdvisorShopDecisions);
+            return (buy, $"[추천 {advice.Rule}] {kind}: {s.Offers[at].Name}");
+        }
+        if (kind is BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.ShortGold or BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.NoRoom
+                or BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.MergeShortGold or BazaarPlusPlus.Game.ChoiceGuide.ShopActionKind.SaveGold
+            && legal.FirstOrDefault(a => a.Kind == "Exit") is { } exit)
+        {
+            Interlocked.Increment(ref AdvisorShopDecisions);
+            return (exit, $"[추천 {advice.Rule}] {kind}: 골드를 남기고 나감");
+        }
+        Interlocked.Increment(ref AiShopDecisions);
+        return null;
     }
 
     /// <summary>진단 기록(RUNAI_DIAG=1): 3~7일차에 골드 20 이상으로 나간 상점의 카드마다 왜 안 샀는지 잴 값.</summary>

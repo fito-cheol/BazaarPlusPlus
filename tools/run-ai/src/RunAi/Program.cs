@@ -201,6 +201,12 @@ void PrintUnknown()
         Console.WriteLine($"  계산 불가(앞보기 포함) {v,5} {k}");
     foreach (var (k, v) in EngineFighter.BlockingCards.OrderByDescending(x => x.Value).Take(20))
         Console.WriteLine($"  실제 전투를 막은 카드 {v,5} {k}");
+    if (LookaheadAgent.AdvisorShopDecisions + LookaheadAgent.AiShopDecisions > 0)
+    {
+        Console.WriteLine($"  상점 결정: 추천이 정함 {LookaheadAgent.AdvisorShopDecisions}, 지금 AI가 정함 {LookaheadAgent.AiShopDecisions}");
+        foreach (var (k, v) in LookaheadAgent.AdvisorRules.OrderByDescending(x => x.Value))
+            Console.WriteLine($"  추천 규칙 {v,5} {k}");
+    }
     foreach (var (k, v) in EngineFighter.SingleTierFights)
         Console.WriteLine($"  변신 {k}로 판정한 계산(앞보기 포함) {v,5}");
 }

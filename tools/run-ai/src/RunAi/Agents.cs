@@ -39,6 +39,21 @@ public sealed class TenWinStats
 
     public bool Has(string hero) => _byHero.ContainsKey(hero);
 
+    private readonly Dictionary<string, IReadOnlyList<IReadOnlyCollection<Guid>>> _guids = [];
+
+    /// <summary>모드 상점 추천(ShopActionAdvisor)에 넘길 영웅의 10승 빌드(카드 id 묶음).</summary>
+    public IReadOnlyList<IReadOnlyCollection<Guid>> HeroBuilds(string hero)
+    {
+        lock (_guids)
+        {
+            if (!_guids.TryGetValue(hero, out var list))
+                _guids[hero] = list = _byHero.TryGetValue(hero, out var b)
+                    ? b.Select(x => (IReadOnlyCollection<Guid>)x.Select(Guid.Parse).ToHashSet()).ToList()
+                    : [];
+            return list;
+        }
+    }
+
     /// <summary>후보마다 「보유 카드를 닮은 10승 빌드 중 그 카드가 든 비율」. 모드와 같은 기준(전부 포함 → 절반 포함 → 영웅 전체, 표본 20).</summary>
     public double Fit(string hero, IEnumerable<string> owned, string candidate)
     {
