@@ -38,10 +38,17 @@ switch (args.FirstOrDefault())
         var agentName = args[1];
         var test = args[2] == "test";
         var (from, to) = (int.Parse(args[3]), int.Parse(args[4]));
+        // 시험용 측정은 코드에 적힌 기본값으로만 한다. 개발용 조정 손잡이(AI_*)가 켜져 있으면 멈춘다.
+        if (test && Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(k => k.StartsWith("AI_", StringComparison.Ordinal)))
+        {
+            Console.Error.WriteLine("시험용 측정에는 AI_* 환경 변수를 쓸 수 없습니다.");
+            return 2;
+        }
         var (rules, fighter, _) = Load(test);
         var dir = Path.Combine(local, "play");
         Directory.CreateDirectory(dir);
-        var path = Path.Combine(dir, $"{agentName}-{args[2]}-{from}-{to}.jsonl");
+        var fileName = MakeAgent(agentName, rules, fighter).Name;
+        var path = Path.Combine(dir, $"{fileName}-{args[2]}-{from}-{to}.jsonl");
         using var w = new StreamWriter(path);
         var sw = Stopwatch.StartNew();
         var gate = new object();
@@ -57,6 +64,8 @@ switch (args.FirstOrDefault())
                 Console.WriteLine($"{agentName} {args[2]} 시드 {seed} {hero}: {r.Victories}승 {r.Defeats}패 {r.Day}일 걸음 {r.Steps} 끝남={r.Finished} 불법={r.Illegal} 계산 불가 {r.Uncomputed}/{r.Fights} ({sw.Elapsed.TotalSeconds:F0}초)");
             }
         });
+        // 앞보기 평가 전투와 실제 전투를 합친 계산 불가 이유.
+        PrintUnknown();
         return 0;
     }
     case "bench":

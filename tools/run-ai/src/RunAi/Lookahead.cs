@@ -10,11 +10,17 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
 {
     public static OpponentPool Pool = new([]);
 
-    public int Opponents { get; init; } = 4;
-    public int Seeds { get; init; } = 2;
-    public int Rollouts { get; init; } = 2;
+    public int Opponents { get; init; } = Knob("AI_OPPONENTS", 4);
+    public int Seeds { get; init; } = Knob("AI_SEEDS", 2);
+    public int Rollouts { get; init; } = Knob("AI_ROLLOUTS", 2);
+    public double FitWeight { get; init; } = Knob("AI_FIT_PCT", 3) / 100.0;
+    public double GoldWeight { get; init; } = Knob("AI_GOLD_PERMILLE", 3) / 1000.0;
 
-    public string Name => "ai";
+    /// <summary>개발용 조정 손잡이. 시험용 측정은 기본값(코드에 적힌 값)으로만 한다.</summary>
+    private static int Knob(string name, int fallback) =>
+        int.TryParse(Environment.GetEnvironmentVariable(name), out var v) ? v : fallback;
+
+    public string Name => "ai" + Environment.GetEnvironmentVariable("AI_TAG");
 
     private readonly Dictionary<string, (double Score, double Blocked)> _cache = [];
     private int _rerolls;
@@ -63,7 +69,7 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         }
         var score = detail.Score;
         var stashValue = s.Items.Where(i => i.Section == "Stash").Sum(i => (i.Tier + 1) * i.Size) * 0.002;
-        return (score + s.Gold * 0.003 + s.Level * 0.01 + stashValue + s.Pending.Count * 0.02, detail.Blocked);
+        return (score + s.Gold * GoldWeight + s.Level * 0.01 + stashValue + s.Pending.Count * 0.02, detail.Blocked);
     }
 
     private (GameAction, string) ChooseTake(RunState s, IReadOnlyList<GameAction> legal, Random rng, int opponents, int seeds)
@@ -77,7 +83,7 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             var clone = s.Clone();
             var offer = s.Offers[a.Index];
             rules.Apply(clone, a, NoFight.Instance, new Random(rng.Next()));
-            var v = Value(clone, opponents, seeds) + 0.03 * stats.Fit(s.Hero, owned, offer.Template);
+            var v = Value(clone, opponents, seeds) + FitWeight * stats.Fit(s.Hero, owned, offer.Template);
             if (v > bestValue)
                 (best, bestValue) = (a, v);
         }
