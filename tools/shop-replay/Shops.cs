@@ -38,9 +38,13 @@ static class Shops
         var adviceOut = adviceAt >= 0 ? args[adviceAt + 1] : null;
         if (adviceOut != null)
         {
+            // Never clear a folder: it could be the game's real AdviceLog. Refuse one that has lines.
             Directory.CreateDirectory(adviceOut);
-            foreach (var old in Directory.GetFiles(adviceOut, "*.jsonl"))
-                File.Delete(old);
+            if (Directory.GetFiles(adviceOut, "*.jsonl").Length > 0)
+            {
+                Console.Error.WriteLine($"--advice-out {adviceOut} already has .jsonl files; give an empty folder");
+                return 2;
+            }
         }
         var saves = settings.ToDictionary(s => s.Name, _ => 0);
         foreach (var record in Records(args, name))

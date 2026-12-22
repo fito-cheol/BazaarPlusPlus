@@ -33,7 +33,12 @@ def main() -> int:
             if seq not in times:
                 continue
             j["run_id"] = run_id
-            j["t"] = times[seq] + 1  # the advice is read just after the command's state arrives
+            # The game writes a shop twice when its next-shop result arrives: first without it
+            # (the advice before the result), then with it. Mimic that for shops that had one.
+            if j.get("next_shops") is not None:
+                first = dict(j, next_shops=None, kind="Weak" if j.get("kind") == "SaveGold" else j.get("kind"), t=times[seq] + 1)
+                out.append(json.dumps(first, ensure_ascii=False))
+            j["t"] = times[seq] + 2  # read just after the command's state arrives
             out.append(json.dumps(j, ensure_ascii=False))
         (dst / f"{run_id}.jsonl").write_text("\n".join(out) + "\n", encoding="utf-8")
         print(f"{run_id}: {len(out)}줄")

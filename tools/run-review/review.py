@@ -114,6 +114,46 @@ def action_after(line: dict, next_t: int | None, commands: list[dict]) -> tuple[
     return "판단 불가(다음 추천 전 행동 없음)", None
 
 
+SHOP_COMMANDS = {"SelectItem", "ReRollSelection", "ExitCurrentState", "SelectEncounter"}
+
+
+def merge_repeats(lines: list[dict], commands: list[dict]) -> tuple[list[dict], int, int]:
+    """The game writes a shop again when its next-shop result arrives (a new key, same shop).
+    Consecutive lines with no shop command between them become the last one. Lines of kind
+    "none" are counted apart and left out."""
+    none = sum(1 for l in lines if l.get("kind") == "none")
+    kept = [l for l in lines if l.get("kind") != "none"]
+    times = sorted(c["t"] for c in commands if c["command"] in SHOP_COMMANDS)
+    import bisect
+    out: list[dict] = []
+    merged = 0
+    for line in kept:
+        if out:
+            prev = out[-1]
+            between = bisect.bisect_right(times, prev["t"]) != bisect.bisect_left(times, line["t"])
+            same_shop = {s.get("instance") for s in prev.get("shop", [])} == {s.get("instance") for s in line.get("shop", [])}
+            if not between and same_shop:
+                out[-1] = line
+                merged += 1
+                continue
+        out.append(line)
+    return out, merged, none
+
+
+def bought_in_visit(line: dict, commands: list[dict]) -> list[str]:
+    """Templates of this line's shop cards bought before leaving the shop (any order)."""
+    shop = {s.get("instance"): s.get("template") for s in line.get("shop", []) if s.get("instance")}
+    got = []
+    for cmd in commands:
+        if cmd["t"] <= line["t"]:
+            continue
+        if cmd["command"] in ("ExitCurrentState", "SelectEncounter"):
+            break
+        if cmd["command"] == "SelectItem" and cmd["args"].get("instanceId") in shop:
+            got.append(shop[cmd["args"]["instanceId"]])
+    return got
+
+
 def pct(x) -> str:
     return "-" if x is None else f"{x:g}%"
 
@@ -163,11 +203,19 @@ def main() -> int:
     run_id, commands, board = load_run(a.db, a.run or stem)
     test = any(l.get("test_input") for l in lines)
 
+    merged = none = 0
+    if run_id:
+        lines, merged, none = merge_repeats(lines, commands)
     rows = []
     for i, line in enumerate(lines):
         next_t = lines[i + 1]["t"] if i + 1 < len(lines) else None
         did, bought = action_after(line, next_t, commands) if run_id else ("판단 불가(DB에 이 판 없음)", None)
-        rows.append({**line, "did": did, "bought": bought})
+        later = bought_in_visit(line, commands) if run_id else []
+        owned = {str(o).lower() for o in line.get("owned", [])}
+        merge = bool(bought) and bought.lower() in owned
+        if merge:
+            did = "같은 카드 합치기"
+        rows.append({**line, "did": did, "bought": bought, "later": later, "merge": merge})
 
     out: list[str] = []
     w = out.append
@@ -176,6 +224,8 @@ def main() -> int:
     if test:
         w("> 시험용 자료: AdviceLog를 결정 기록으로 만든 입력입니다(게임이 쓴 기록 아님).")
         w("")
+    w(f"같은 상점을 다시 쓴 줄 {merged}개는 마지막 줄로 합쳤고, kind \"none\" 줄 {none}개는 뺐습니다.")
+    w("")
     w(f"추천 {len(rows)}줄, 영웅 {lines[0].get('hero')}, 끝 보드 {len(board)}장(마지막 전투 기준). 추천이 맞았는지는 판정하지 않습니다.")
     w("")
 
@@ -184,8 +234,10 @@ def main() -> int:
     for r in rows:
         k = r.get("kind")
         known = not r["did"].startswith("판단 불가")
-        if k == "Buy" and known and r["bought"] != r.get("card") and r.get("card_percent") is not None:
+        if k == "Buy" and known and r.get("card") not in r["later"] and r.get("card_percent") is not None:
             cands.append((0, -(r["card_percent"] - (r.get("threshold_percent") or 0)), "추천한 카드를 사지 않음", r))
+        elif k in CANNOT_JUDGE and r["merge"] and r["bought"].lower() in board:
+            cands.append((1, 1, "판단 불가였는데 같은 카드 합치기, 끝 보드에 남음", r))
         elif k in CANNOT_JUDGE and r["bought"] and r["bought"].lower() in board:
             cands.append((1, 0, "판단 불가였는데 산 카드가 끝 보드에 남음", r))
         elif k == "SaveGold" and r["bought"]:
