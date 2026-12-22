@@ -69,9 +69,6 @@ public enum ShopActionKind
 
     /// <summary>Nothing fits here and the next shops are clearly better: keep the gold.</summary>
     SaveGold,
-
-    /// <summary>Nothing to buy here, but gold is not what stops a buy: no "save gold" (facts only).</summary>
-    GoldEnough,
 }
 
 /// <summary>A shop card that merges with an owned card of the same tier.</summary>
@@ -121,7 +118,13 @@ public sealed record ShopAction(
     public int SaveShopsCount { get; init; }
 
     /// <summary>Chance of a fitting card within <see cref="SaveShopsCount"/> shops (SaveGold only).</summary>
-    /// <summary>GoldEnough: this shop rerolled once, chance of a fitting card still affordable after the cost.</summary>
+    /// <summary>
+    /// S40/S41: "save gold" turned back into its cannot-judge line, because gold is not what stops a buy.
+    /// The line then adds that gold need not be saved, and one chance as a fact.
+    /// </summary>
+    public bool GoldNotNeeded { get; init; }
+
+    /// <summary>S40: this shop rerolled once, chance of a fitting card still affordable after the cost.</summary>
     public double? RerollChance { get; init; }
 
     public int? RerollCost { get; init; }
@@ -264,9 +267,17 @@ public static class ShopActionAdvisor
         var close = (rules ?? ShopRules.Current)?.Threshold("encounter_close") ?? 0.05;
         if (anyGold - now >= close || held < dearest)
             return action;
+        // No evidence for "don't buy" either (virtual runs r1: following it lost 0.37 wins a run, 95% -0.77 to +0.03):
+        // back to the cannot-judge line the save-gold rule came from, plus the facts.
         return action with
         {
-            Kind = ShopActionKind.GoldEnough,
+            Kind = action.Rule switch
+            {
+                "S24" => ShopActionKind.NoMatch,
+                "S25" => ShopActionKind.Weak,
+                _ => ShopActionKind.HeroFavored,
+            },
+            GoldNotNeeded = true,
             // No fitting card left affordable after paying the reroll: S41.
             Rule = next.Reroll is > 0 ? "S40" : "S41",
             RerollChance = next.Reroll,
@@ -504,20 +515,6 @@ public static class ShopActionAdvisor
                         + F(T("save gold · chance of a fitting card within the next {0} shops about {1}%", "돈 모으기 · 앞으로 상점 {0}곳 안에 맞는 카드가 나올 확률 약 {1}%"), N(action.SaveShopsCount), N((int)Math.Round(action.SaveChanceValue!.Value * 100)))
                 );
                 break;
-            case ShopActionKind.GoldEnough:
-                // One chance only: a single reroll and three shops are different chances. The reroll is a fact, not advice.
-                if (action.Rule == "S40" && action.RerollChance is { } rc && action.RerollCost is { } cost)
-                {
-                    first.Add(T("Suggest", "추천") + ": " + T("don't buy", "사지 않기"));
-                    first.Add(F(T("reroll ({0} gold): fitting card about {1}%", "새로고침({0}골드)하면 맞는 카드 약 {1}%"), N(cost), N((int)Math.Round(rc * 100))));
-                }
-                else
-                {
-                    first.Add(T("Suggest", "추천") + ": " + T("don't buy, move on", "사지 않고 다음으로"));
-                    first.Add(F(T("fitting card within the next {0} shops about {1}%", "앞으로 상점 {0}곳 안에 맞는 카드 약 {1}%"), N(action.SaveShopsCount), N((int)Math.Round((action.SaveChanceValue ?? 0) * 100))));
-                    first.Add(T("affordable with the gold now", "지금 골드로 살 수 있음"));
-                }
-                break;
             case ShopActionKind.Merge:
                 first.Add(T("Suggest", "추천") + ": " + MergeText(action.MergeCard!, name));
                 first.Add(F(T("{0} gold, {1} left", "{0}골드, {1}골드 남음"), N(action.Price!.Value), N(action.GoldLeft!.Value)));
@@ -559,6 +556,15 @@ public static class ShopActionAdvisor
             first.Add(T("economy card", "경제 카드"));
         if (shares != null && action.Kind is not (ShopActionKind.EconomyBuy or ShopActionKind.SaveGold))
             first.Add(shares);
+        if (action.GoldNotNeeded)
+        {
+            first.Add(T("no need to save gold", "골드는 모으지 않아도 됨"));
+            // One chance only, as a fact: a single reroll and three shops are different chances.
+            if (action.Rule == "S40" && action.RerollChance is { } rc && action.RerollCost is { } cost)
+                first.Add(F(T("reroll ({0} gold): fitting card about {1}%", "새로고침({0}골드)하면 맞는 카드 약 {1}%"), N(cost), N((int)Math.Round(rc * 100))));
+            else if (action.SaveChanceValue is { } chance && Fits(first, F(T("fitting card within the next {0} shops about {1}%", "앞으로 상점 {0}곳 안에 맞는 카드 약 {1}%"), N(action.SaveShopsCount), N((int)Math.Round(chance * 100)))) is { } fact)
+                first.Add(fact);
+        }
 
         var second = new List<string>();
         // A new card is suggested and a merge also passes: keep the suggestion, note the merge
@@ -587,6 +593,10 @@ public static class ShopActionAdvisor
             second.Add(F(T("% = share of the {0} ten-win builds closest to mine using the card", "% = 내 카드와 가장 비슷한 10승 빌드 {0}개 중 쓰는 비율"), N(action.SampleCount)));
         return second.Count == 0 ? new[] { string.Join(" · ", first) } : new[] { string.Join(" · ", first), string.Join(" · ", second) };
     }
+
+    // The three-shop chance is the first thing dropped when the line would pass two 1080p lines.
+    private static string? Fits(List<string> first, string fact) =>
+        LineWrap.Wrap(string.Join(" · ", first.Append(fact)), t => t.Length * 12f, 1920).Split('\n').Length <= 2 ? fact : null;
 
     /// <summary>
     /// "about 1 in N" with N rounded up, so it never reads better than the chance (42% → 1 in 3);
