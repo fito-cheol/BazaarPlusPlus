@@ -43,6 +43,10 @@ static class Shops
         var showings = new List<(string Shop, string Kind, int Day, double? Hero, bool HeroHit, double? Similar, bool SimilarHit)>();
         var showKinds = new Dictionary<string, int>();
         var slotsDiffer = 0;
+        // save_chance check: shops the advisor could not suggest from (next-shops average known), and
+        // whether a fitting card showed within the next 3 shops of the run. Counted on every screen
+        // (as before) and on first screens only. stderr only.
+        var visits = new List<(string Run, string Shop, bool First, double? Average, Guid[] Owned, IReadOnlyList<IReadOnlyCollection<Guid>> Builds, Guid[] Offers)>();
         var shops = 0;
         var pairs = new SortedDictionary<(string, string), int>();
         var lostBuys = new List<string>();
@@ -179,6 +183,11 @@ static class Shops
                         showings.Add((shopKey, kind, day.Value, hp, offers.Any(o => heroWanted.Contains(o.TemplateId)), sp, offers.Any(o => wanted.Contains(o.TemplateId))));
                     }
                 }
+                {
+                    var t = results["table"];
+                    var visitKey = $"{file}|{day}|{(int?)record["hour"]}|{encounter}";
+                    visits.Add((file, visitKey, !visits.Any(v => v.Shop == visitKey), t.Kind != ShopActionKind.Buy ? t.NextShops : null, owned, builds40, offers.Select(o => o.TemplateId).ToArray()));
+                }
                 var before = results["before"];
                 var after = results["table"];
                 // The earlier rules had no separate "hero-wide favourite" reason: it was "below threshold".
@@ -265,6 +274,24 @@ static class Shops
                             Console.Error.WriteLine($"   {edges[i] * 100:F0}-{Math.Min(100, edges[i + 1] * 100):F0}%: showings {nn}, shops {byShop.Length}, predicted {mean:P0}, actual {actual:P0} (95% {lo:P0}-{hi:P0}) {(mean >= lo && mean <= hi ? "in" : "OUT")}");
                         }
                     }
+                var rulesTable = settings.First(x => x.Name == "table").Rules;
+                foreach (var (label, firstOnly) in new[] { ("every screen (as before)", false), ("first screens only", true) })
+                {
+                    var list = visits.Where(v => !firstOnly || v.First).ToList();
+                    int hiN = 0, hiK = 0, loN = 0, loK = 0;
+                    for (var i = 0; i < list.Count; i++)
+                    {
+                        if (list[i].Average is not { } avg)
+                            continue;
+                        // The next 3 shops of the same run (other shop keys), their first screens.
+                        var later = list.Skip(i + 1).Where(v => v.Run == list[i].Run && v.Shop != list[i].Shop && v.First).Take(3).ToList();
+                        if (later.Count < 3)
+                            continue;
+                        var hit = later.Any(v => ShopActionAdvisor.Wanted(list[i].Builds, list[i].Owned, v.Offers, rulesTable).Count > 0);
+                        if (avg >= 0.10) { hiN++; hiK += hit ? 1 : 0; } else { loN++; loK += hit ? 1 : 0; }
+                    }
+                    Console.Error.WriteLine($"save_chance check, {label}: average >= 10%: {hiK} of {hiN} saw a fitting card within 3 shops; below 10%: {loK} of {loN}");
+                }
                 Console.Error.WriteLine("similar-build 20-30% shops:");
                 foreach (var line in bin2030)
                     Console.Error.WriteLine("   " + line);
