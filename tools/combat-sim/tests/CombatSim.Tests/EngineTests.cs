@@ -265,6 +265,12 @@ public class EngineTests
     /// <summary>쓰면 자기 자신(Gold)을 ids 중 하나로 바꾸는 카드. targets는 바뀔 카드마다 등급별 피해.</summary>
     private static WinRange TransformRange(string[] ids, params (string Id, (string Tier, int Damage)[] Tiers)[] targets)
     {
+        var (battle, cards) = TransformBattle(ids, targets);
+        return WinRange.Compute(battle, cards, 20);
+    }
+
+    private static (BattleData Battle, JsonElement Cards) TransformBattle(string[] ids, params (string Id, (string Tier, int Damage)[] Tiers)[] targets)
+    {
         var transform = """{"$type":"TActionCardTransform","Target":{"$type":"TTargetCardSelf"},"SpawnContext":{"$type":"TSpawnContextQuery","SelectionMethod":"Sequential","Limit":{"$type":"TFixedValue","Value":1.0},"Groups":[{"$type":"TSpawnGroup","Filters":[{"$type":"TSpawnFilterIdList","Ids":IDS}],"SelectionMethod":"Random","RandomWeight":0}],"Behaviors":[]}}"""
             .Replace("IDS", "[" + string.Join(",", ids.Select(i => $"\"{i}\"")) + "]");
         string Target(string id, (string Tier, int Damage)[] tiers) =>
@@ -283,7 +289,26 @@ public class EngineTests
             Cards = [me, Card("o", "o", false, attrs: [("CooldownMax", 1000), ("Cooldown", 1000), ("DamageAmount", 50)])],
             Player = new(stats), Opponent = new(stats),
         };
-        return WinRange.Compute(battle, json.RootElement.Clone(), 20);
+        return (battle, json.RootElement.Clone());
+    }
+
+    [Fact]
+    public void 결과에_닿은_가정_칸이_같은_가정끼리는_결과가_같다()
+    {
+        // 바뀔 카드 둘 중 하나는 Gold가 없어 「다시 뽑기」 가정도 읽힌다.
+        var (battle, cards) = TransformBattle(["y", "z"], ("y", [("Bronze", 500), ("Gold", 900)]), ("z", [("Bronze", 300)]));
+        var all = TransformAssumption.All.SelectMany(a => new[] { a, a with { RedrawMissingTier = true } }).ToList();
+        for (var seed = 1; seed <= 20; seed++)
+        {
+            var runs = all.Select(a => (A: a, R: Engine.Simulate(battle, cards, seed, a))).ToList();
+            Assert.Contains(runs, x => x.R.Transformed);
+            foreach (var (a, ra) in runs)
+            {
+                Assert.Equal(0, ra.AssumptionReads & TransformAssumption.ReadEnchant); // 원래 카드에 인챈트가 없음
+                foreach (var (b, rb) in runs.Where(x => x.A.SameOn(a, ra.AssumptionReads)))
+                    Assert.Equal((ra.Outcome, ra.Frames, ra.Reason), (rb.Outcome, rb.Frames, rb.Reason));
+            }
+        }
     }
 
     [Fact]

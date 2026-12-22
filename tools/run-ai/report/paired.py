@@ -94,6 +94,7 @@ print(f'| 끝 골드 중앙값 | {statistics.median(A[s].get("GoldEnd", 0) for s
 ta = [sa[s] for s in seeds if s in sa]; tb = [sb[s] for s in seeds if s in sb]
 if ta and tb:
     print(f'| 한 판 걸린 시간(초, 평균) | {statistics.fmean(ta):.0f} | {statistics.fmean(tb):.0f} | |')
+    print(f'| 한 판 걸린 시간(초, 중앙값) | {statistics.median(ta):.0f} | {statistics.median(tb):.0f} | |')
 unfin = [s for s in seeds if not B[s]['Finished'] or B[s].get('Undecided')]
 print(f'갈래에서 끝까지 못 간 판: {len(unfin)} {unfin[:10]}')
 print('STOP' if hi < 0 else 'GO')

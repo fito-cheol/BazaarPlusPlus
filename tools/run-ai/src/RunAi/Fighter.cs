@@ -67,9 +67,20 @@ public sealed class EngineFighter(GameData data) : IFighter
             return r;
         var wins = r.Outcome == Outcome.PlayerWins;
         var single = false;
+        // 같은 시드에서 결과에 닿은 가정 칸(AssumptionReads)이 모두 같은 가정은 이미 돌린 결과를 그대로 쓴다(결과가 같아 판정도 같음).
+        var done = new List<(TransformAssumption A, SimulationResult R)> { (TransformAssumption.Default, r) };
+        SimulationResult Run(TransformAssumption a)
+        {
+            foreach (var (b, res) in done)
+                if (a.SameOn(b, res.AssumptionReads))
+                    return res;
+            var fresh = Engine.Simulate(battle, data.Cards, seed, a);
+            done.Add((a, fresh));
+            return fresh;
+        }
         foreach (var a in TransformAssumption.All)
         {
-            var x = Engine.Simulate(battle, data.Cards, seed, a);
+            var x = Run(a);
             if (x.Outcome == Outcome.Unsupported)
                 return x;
             if ((x.Outcome == Outcome.PlayerWins) != wins)
@@ -77,7 +88,7 @@ public sealed class EngineFighter(GameData data) : IFighter
             // 물려받을 등급이 새 카드에 없을 때: 「가장 가까운 등급」(A, 위 결과)과 「그 등급을 가진 후보로 다시 뽑기」(B)를 모두 본다.
             if (x.TierRedraw)
             {
-                var y = Engine.Simulate(battle, data.Cards, seed, a with { RedrawMissingTier = true });
+                var y = Run(a with { RedrawMissingTier = true });
                 if (y.Outcome == Outcome.Unsupported)
                     return y;
                 if ((y.Outcome == Outcome.PlayerWins) != wins)

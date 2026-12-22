@@ -23,6 +23,12 @@ public sealed record SimulationResult(Outcome Outcome, int Frames, string? Reaso
 
     /// <summary>물려받을 등급이 없는 후보가 있고 다른 후보가 있어 「다시 뽑기」로 결과가 달라질 수 있었는지.</summary>
     public bool TierRedraw { get; init; }
+
+    /// <summary>
+    /// 이 계산에서 결과에 닿은 가정 칸(TransformAssumption.Read* 비트). 여기 없는 칸만 다른 가정은 같은 시드에서 같은 결과를 낸다
+    /// (값을 읽은 자리에서만 갈림이 생기므로). 같은 계산을 되풀이하지 않는 데에만 쓴다.
+    /// </summary>
+    public int AssumptionReads { get; init; }
 }
 
 /// <summary>
@@ -39,6 +45,15 @@ public sealed record TransformAssumption(bool KeepEnchant, bool KeepCooldownProg
     public bool RedrawMissingTier { get; init; }
 
     public static readonly TransformAssumption Default = new(false, false, false);
+
+    public const int ReadEnchant = 1, ReadCooldown = 2, ReadTier = 4, ReadRedraw = 8;
+
+    /// <summary>reads에 든 칸이 모두 같으면 true: 그 칸만 결과에 닿은 계산은 두 가정에서 같은 결과를 낸다.</summary>
+    public bool SameOn(TransformAssumption other, int reads) =>
+        ((reads & ReadEnchant) == 0 || KeepEnchant == other.KeepEnchant)
+        && ((reads & ReadCooldown) == 0 || KeepCooldownProgress == other.KeepCooldownProgress)
+        && ((reads & ReadTier) == 0 || KeepOriginalTier == other.KeepOriginalTier)
+        && ((reads & ReadRedraw) == 0 || RedrawMissingTier == other.RedrawMissingTier);
 
     public static IReadOnlyList<TransformAssumption> All { get; } =
         [.. from e in new[] { false, true } from c in new[] { false, true } from t in new[] { false, true } select new TransformAssumption(e, c, t)];
@@ -139,10 +154,25 @@ public sealed class Engine
     public bool TierSingle { get; set; }
 
     /// <summary>다시 뽑기로 결과가 달라질 수 있는 변신이 있었는지.</summary>
-    public bool TierRedraw { get; set; }
+    public bool TierRedraw
+    {
+        get => _tierRedraw;
+        // 다시 뽑기 가정은 이 값을 켠 바로 뒤에만 읽는다(ActionBuilder 변신 후보 고르기).
+        set { _tierRedraw = value; if (value) _assumptionReads |= TransformAssumption.ReadRedraw; }
+    }
+    private bool _tierRedraw;
+
+    /// <summary>이 계산에서 결과에 닿은 가정 칸(SimulationResult.AssumptionReads).</summary>
+    private int _assumptionReads;
 
     /// <summary>변신이 원래 카드의 등급을 물려받는지(정의에 없으면 가정).</summary>
-    public bool InheritsTier(bool? inheritTier) => inheritTier ?? Assumption.KeepOriginalTier;
+    public bool InheritsTier(bool? inheritTier)
+    {
+        if (inheritTier is { } fixedTier)
+            return fixedTier;
+        _assumptionReads |= TransformAssumption.ReadTier;
+        return Assumption.KeepOriginalTier;
+    }
 
     private static readonly string[] TierOrder = ["Bronze", "Silver", "Gold", "Diamond", "Legendary"];
 
@@ -193,6 +223,9 @@ public sealed class Engine
                 if (definition.GetProperty("Tiers").TryGetProperty(name, out var step))
                     foreach (var attribute in step.GetProperty("Attributes").EnumerateObject())
                         attrs[attribute.Name] = (int)attribute.Value.GetDouble();
+            // 원래 카드에 인챈트가 없으면 가정과 상관없이 null이다.
+            if (inheritEnchant == null && old.Enchant != null)
+                _assumptionReads |= TransformAssumption.ReadEnchant;
             var enchant = (inheritEnchant ?? Assumption.KeepEnchant) ? old.Enchant : null;
             var size = definition.GetProperty("Size").GetString()!;
             var data = new CardData
@@ -225,6 +258,9 @@ public sealed class Engine
             foreach (var (name, value) in attrs)
                 card.Set(Attr.Id(name), value);
             var max = card.Base[Attr.CooldownMax];
+            // 두 카드 모두 쿨다운이 있을 때만 진행 비율 가정이 값에 닿는다.
+            if (max > 0 && old.V[Attr.CooldownMax] > 0)
+                _assumptionReads |= TransformAssumption.ReadCooldown;
             var progress = Assumption.KeepCooldownProgress && old.V[Attr.CooldownMax] > 0
                 ? (double)old.V[Attr.Cooldown] / old.V[Attr.CooldownMax]
                 : 1;
@@ -1095,14 +1131,14 @@ public sealed class Engine
                 {
                     var playerWins = opponentDead
                         && (!playerDead || Player.V[Attr.Health] >= Opponent.V[Attr.Health]);
-                    return new SimulationResult(playerWins ? Outcome.PlayerWins : Outcome.OpponentWins, Frame + 1, null) { Transformed = Transformed, TierMissing = TierMissing, TierSingle = TierSingle, TierRedraw = TierRedraw };
+                    return new SimulationResult(playerWins ? Outcome.PlayerWins : Outcome.OpponentWins, Frame + 1, null) { Transformed = Transformed, TierMissing = TierMissing, TierSingle = TierSingle, TierRedraw = TierRedraw, AssumptionReads = _assumptionReads };
                 }
             }
-            return new SimulationResult(Outcome.Timeout, MaxFrames, "120초 초과") { Transformed = Transformed, TierMissing = TierMissing, TierSingle = TierSingle, TierRedraw = TierRedraw };
+            return new SimulationResult(Outcome.Timeout, MaxFrames, "120초 초과") { Transformed = Transformed, TierMissing = TierMissing, TierSingle = TierSingle, TierRedraw = TierRedraw, AssumptionReads = _assumptionReads };
         }
         catch (UnsupportedEffectException e)
         {
-            return new SimulationResult(Outcome.Unsupported, Frame, e.Message) { Transformed = Transformed, TierMissing = TierMissing, TierSingle = TierSingle, TierRedraw = TierRedraw };
+            return new SimulationResult(Outcome.Unsupported, Frame, e.Message) { Transformed = Transformed, TierMissing = TierMissing, TierSingle = TierSingle, TierRedraw = TierRedraw, AssumptionReads = _assumptionReads };
         }
     }
 
