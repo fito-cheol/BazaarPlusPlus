@@ -382,6 +382,77 @@ public sealed class ShopActionAdvisorTests
         Assert.StartsWith("Cannot judge · top pick Card is used more by the whole hero", Text(R(builds5, owned5, shop, 0.05)));
     }
 
+    // Five other owned kinds (20% band) plus M, an owned Silver card that sits in the 20 Good builds.
+    private static readonly Guid M = G(20);
+    private static readonly Guid[] OwnedM = { A, B, G(11), G(12), G(13), M };
+    private static readonly IReadOnlyCollection<Guid>[] BuildsM = Builds
+        .Select((b, i) => b.Contains(A) ? (IReadOnlyCollection<Guid>)b.Concat(new[] { G(11), G(12), G(13) }).Concat(i < 20 ? new[] { M } : Array.Empty<Guid>()).ToArray() : b)
+        .ToArray();
+
+    private static ShopAction RunM(int gold, string ownedTier, params ShopOffer[] shop) =>
+        ShopActionAdvisor.Recommend(BuildsM, OwnedM, shop, gold, 0, new TomorrowItems(0, false, 0), null, day: 3,
+            ownedTiers: new Dictionary<Guid, IReadOnlyCollection<string>> { [M] = new[] { ownedTier } });
+
+    private static string TextM(ShopAction action) =>
+        string.Join("\n", ShopActionAdvisor.Describe(action, id => id == M ? "M" : id == Good ? "Good" : "Card"));
+
+    [Fact]
+    public void SameTierOwnedCardIsAMergeThatUsesNoSlot()
+    {
+        // No free slot, Weak is a hero-wide favourite: the merge (50% of the closest, hero 20%) is suggested.
+        var action = RunM(10, "Silver", new ShopOffer(Weak, 3), new ShopOffer(M, 4) { Tier = "Silver" });
+        Assert.Equal(ShopActionKind.Merge, action.Kind);
+        Assert.Equal("S27", action.Rule);
+        Assert.Equal(M, action.Card!.TemplateId);
+        Assert.Equal(50, action.Card.Percent);
+        Assert.Equal(6, action.GoldLeft);
+        Assert.Equal(0, action.Taken); // no slot used
+        Assert.Null(action.ClearForTomorrow);
+        Assert.Equal(5, ShopActionAdvisor.OwnedKinds(BuildsM, OwnedM.Where(id => id != M))); // kinds without the card
+        Assert.Equal(50, action.MergePercents[M]);
+        Assert.StartsWith("Suggest: merge M · Silver → Gold · no slot used · 4 gold, 6 left", TextM(action));
+    }
+
+    [Fact]
+    public void MergeShortOfGoldKeepsTheGold()
+    {
+        var action = RunM(3, "Silver", new ShopOffer(M, 4) { Tier = "Silver" });
+        Assert.Equal(ShopActionKind.MergeShortGold, action.Kind);
+        Assert.Equal("S28", action.Rule);
+        Assert.StartsWith("M merge fits but is 1 gold short (3 left)", TextM(action));
+    }
+
+    [Fact]
+    public void NewCardSuggestionStaysAndTheMergeIsANote()
+    {
+        var action = RunM(10, "Silver", new ShopOffer(Good, 6), new ShopOffer(M, 4) { Tier = "Silver" });
+        // No free slot: the new card is "no room"; the merge needs none, but the order is unproven, so it is a note.
+        Assert.Equal(ShopActionKind.NoRoom, action.Kind);
+        Assert.Equal(Good, action.Card!.TemplateId);
+        Assert.Contains("M merge also possible · no slot used", TextM(action).Split('\n')[1]);
+    }
+
+    [Theory]
+    [InlineData("Gold", "Silver")] // a different tier: unconfirmed
+    [InlineData("Diamond", "Diamond")] // top tiers: unconfirmed
+    [InlineData("Legendary", "Legendary")]
+    public void OnlySameTierBronzeToGoldMerges(string owned, string shop)
+    {
+        var action = RunM(10, owned, new ShopOffer(M, 4) { Tier = shop });
+        Assert.NotEqual(ShopActionKind.Merge, action.Kind);
+        Assert.Null(action.MergeCard);
+        Assert.Empty(action.MergePercents);
+    }
+
+    [Fact]
+    public void WithoutTiersNothingChanges()
+    {
+        var shop = new[] { new ShopOffer(Weak, 3), new ShopOffer(M, 4) { Tier = "Silver" } };
+        var plain = ShopActionAdvisor.Recommend(BuildsM, OwnedM, shop, 10, 0, new TomorrowItems(0, false, 0), null, day: 3);
+        Assert.Null(plain.MergeCard);
+        Assert.NotEqual(ShopActionKind.Merge, plain.Kind);
+    }
+
     [Fact]
     public void WantedUsesTheBuyThreshold()
     {

@@ -7,7 +7,7 @@ using Newtonsoft.Json.Linq;
 
 static class Shops
 {
-    sealed record Setting(string Name, ShopRules Rules);
+    sealed record Setting(string Name, ShopRules Rules, bool Tiers = false);
 
     public static int Run(string[] args, MerchantPool pool, DayHourRow[] rows, IReadOnlyDictionary<int, IReadOnlyList<double>> tiers, Func<Guid, string> name)
     {
@@ -21,8 +21,9 @@ static class Shops
         var settings = new[]
         {
             // The rules before the new score (175c19ce): 10% for any card count, median fallback 2, no hero mix.
-            new Setting("before", table.WithBands((0, 99, 10)).With("shop_minimum_median_shared", 2).With("hero_mix_weight", 0)),
-            new Setting("table", table),
+            // "before" = the installed rules (8c83ea25): no owned tiers, so no merge. "table" adds the tiers.
+            new Setting("before", table, Tiers: false),
+            new Setting("table", table, Tiers: true),
         };
         var kinds = settings.ToDictionary(s => s.Name, _ => new SortedDictionary<string, int>());
         var bins = settings.ToDictionary(s => s.Name, _ => new double[10, 3]);
@@ -33,6 +34,8 @@ static class Shops
         var pairs = new SortedDictionary<(string, string), int>();
         var lostBuys = new List<string>();
         var saveList = new List<string>();
+        var eligible = 0;
+        static bool setting_eligible(ShopAction a) => a.MergePercents.Count > 0;
         // Test input for tools/run-review: AdviceLog-shaped lines from the replayed shops.
         var adviceAt = Array.IndexOf(args, "--advice-out");
         var adviceOut = adviceAt >= 0 ? args[adviceAt + 1] : null;
@@ -57,6 +60,10 @@ static class Shops
                 if (!library.ContainsKey(h))
                     continue;
                 var owned = record["owned"]!.Select(x => Guid.Parse((string)x["template"]!)).ToArray();
+                var ownedTiers = record["owned"]!
+                    .Where(x => x["tier"] is { Type: JTokenType.String })
+                    .GroupBy(x => Guid.Parse((string)x["template"]!))
+                    .ToDictionary(g => g.Key, g => (IReadOnlyCollection<string>)g.Select(x => (string)x["tier"]!).ToArray());
                 var skills = record["skills"]!.Values<string>().Select(x => Guid.Parse(x!)).ToArray();
                 var gold = (int?)record["gold"];
                 var income = (int?)record["income"] ?? 0;
@@ -64,7 +71,7 @@ static class Shops
                 int? free = (int?)record["board_free"] + (int?)record["stash_free"];
                 int? place = (int?)record["board_free"] is { } bf && (int?)record["stash_free"] is { } sf ? Math.Max(bf, sf) : null;
                 var shop = (JArray)record["shop"]!;
-                var offers = shop.Select(x => new ShopOffer(Guid.Parse((string)x["template"]!), (int?)x["price"], (int?)x["size"] ?? 1)).ToArray();
+                var offers = shop.Select(x => new ShopOffer(Guid.Parse((string)x["template"]!), (int?)x["price"], (int?)x["size"] ?? 1) { Tier = (string?)x["tier"] }).ToArray();
                 var a = record;
                 var builds40 = library[h];
                 Guid.TryParse((string?)record["encounter"], out var encounter);
@@ -73,12 +80,12 @@ static class Shops
                 foreach (var setting in settings)
                 {
                     var clock = System.Diagnostics.Stopwatch.StartNew();
-                    var action = ShopActionAdvisor.Recommend(builds40, owned, offers, gold, free, null, null, place, day, null, setting.Rules);
+                    var action = ShopActionAdvisor.Recommend(builds40, owned, offers, gold, free, null, null, place, day, null, setting.Rules, setting.Tiers ? ownedTiers : null);
                     if (ShopActionAdvisor.NeedsNextShops(action) && gold != null && day != null)
                     {
                         var input = new NextShopOdds.Input(builds40, owned, hero!, day.Value, skills, gold.Value + income, encounter, tiers.Where(t => t.Key == day || t.Key == day + 1).ToDictionary(t => t.Key, t => t.Value));
                         var next = NextShopOdds.Run(pool, rows, input, setting.Rules);
-                        action = ShopActionAdvisor.Recommend(builds40, owned, offers, gold, free, null, null, place, day, next?.Average, setting.Rules);
+                        action = ShopActionAdvisor.Recommend(builds40, owned, offers, gold, free, null, null, place, day, next?.Average, setting.Rules, setting.Tiers ? ownedTiers : null);
                     }
                     times[setting.Name].Add(clock.Elapsed.TotalMilliseconds);
                     results[setting.Name] = action;
@@ -109,9 +116,12 @@ static class Shops
                 var before = results["before"];
                 var after = results["table"];
                 // The earlier rules had no separate "hero-wide favourite" reason: it was "below threshold".
-                string KindOf(ShopAction x, bool earlier) => earlier && x.Kind == ShopActionKind.HeroFavored ? nameof(ShopActionKind.Weak) : x.Kind.ToString();
+                string KindOf(ShopAction x, bool earlier) => x.Kind.ToString();
                 string Show(ShopAction x, bool earlier) =>
-                    x.Card is { } c ? $"{KindOf(x, earlier)} {name(c.TemplateId)} {c.Percent}% (hero {x.HeroPercent}%)" : KindOf(x, earlier);
+                    (x.Card is { } c ? $"{KindOf(x, earlier)} {name(c.TemplateId)} {c.Percent}% (hero {x.HeroPercent}%)" : KindOf(x, earlier))
+                    + (x.MergeCard is { } m && x.Kind != ShopActionKind.Merge && x.Kind != ShopActionKind.MergeShortGold ? $" + merge note {name(m.Offer.TemplateId)} {m.Fit.Percent}%" : "");
+                if (setting_eligible(results["table"]))
+                    eligible++;
                 var bought = Guid.TryParse((string?)record["bought"], out var pickedId) ? pickedId : (Guid?)null;
                 var kindsPair = (KindOf(before, true), KindOf(after, false));
                 pairs[kindsPair] = pairs.GetValueOrDefault(kindsPair) + 1;
@@ -140,8 +150,9 @@ static class Shops
                     Console.WriteLine($"   predicted {i * 10}-{i * 10 + 10}%: shops {b[i, 0]}, predicted {b[i, 2] / b[i, 0]:P0}, actual {b[i, 1] / b[i, 0]:P0}, actual 95% lower {Wilson(b[i, 1], b[i, 0]):P0}");
         }
         var report = new System.Text.StringBuilder();
-        report.AppendLine("# 옛 규칙(175c19ce) → 표 규칙: 바뀐 상점 추천");
+        report.AppendLine("# before → table: 바뀐 상점 추천 (설정 이름은 Shops.cs settings)");
         report.AppendLine();
+        report.AppendLine($"같은 카드·같은 등급(Bronze~Gold)을 가진 상점 카드가 있는 상점 {eligible}곳.");
         report.AppendLine($"상점 {shops}곳, 바뀐 곳 {changes.Count}곳. 「산 카드」는 사용자가 그 상점에서 실제로 산 카드(참고 값, 정답 아님).");
         report.AppendLine();
         report.AppendLine("## 종류별 전 → 후");
@@ -292,7 +303,7 @@ static class Shops
                     ["board_free"] = boardFree,
                     ["stash_free"] = stashFree,
                     ["shop"] = new JArray(shop.Select(x => { var c = Card((string?)x["template"]); c["id"] = x["id"]; c["tier"] = x["tier"]; c["price"] = x["buy"]; c["sell"] = x["sell"]; c["size"] = Size(x); return c; })),
-                    ["owned"] = new JArray(items.Select(x => Card((string?)x["template"]))),
+                    ["owned"] = new JArray(items.Select(x => { var c = Card((string?)x["template"]); c["tier"] = x["tier"]; return c; })),
                     ["skills"] = new JArray((a["skills"] as JArray ?? new JArray()).OfType<JObject>().Where(x => (string?)x["owner"] == "Player").Select(x => (string?)x["template"])),
                 };
                 record["bought"] = null;

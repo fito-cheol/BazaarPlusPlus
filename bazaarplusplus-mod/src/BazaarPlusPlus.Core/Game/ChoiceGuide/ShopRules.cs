@@ -17,7 +17,8 @@ public sealed record ShopFacts(
     bool Afford,
     bool Room,
     string Econ,
-    bool Next
+    bool Next,
+    string Merge = "none"
 );
 
 public sealed record ShopRule(string Id, string Name, IReadOnlyDictionary<string, string> When, ShopActionKind Kind, string Basis);
@@ -29,7 +30,7 @@ public sealed record ShopRule(string Id, string Name, IReadOnlyDictionary<string
 /// </summary>
 public sealed class ShopRules
 {
-    public static readonly string[] Columns = { "gold", "sample", "cards", "match", "similar", "share", "hero", "priced", "afford", "room", "econ", "next" };
+    public static readonly string[] Columns = { "gold", "sample", "cards", "match", "similar", "share", "hero", "priced", "afford", "room", "merge", "econ", "next" };
     public static readonly IReadOnlyDictionary<string, string[]> Values = new Dictionary<string, string[]>
     {
         ["gold"] = new[] { "Y", "N" },
@@ -42,6 +43,7 @@ public sealed class ShopRules
         ["priced"] = new[] { "Y", "N" },
         ["afford"] = new[] { "Y", "N" },
         ["room"] = new[] { "Y", "N" },
+        ["merge"] = new[] { "none", "buy", "short" },
         ["econ"] = new[] { "none", "buy", "nofit" },
         ["next"] = new[] { "Y", "N" },
     };
@@ -117,6 +119,7 @@ public sealed class ShopRules
             ["priced"] = B(f.Priced),
             ["afford"] = B(f.Afford),
             ["room"] = B(f.Room),
+            ["merge"] = f.Merge,
             ["econ"] = f.Econ,
             ["next"] = B(f.Next),
         };

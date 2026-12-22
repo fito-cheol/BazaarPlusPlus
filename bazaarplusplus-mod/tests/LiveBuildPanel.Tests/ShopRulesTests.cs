@@ -20,7 +20,8 @@ public sealed class ShopRulesTests
         foreach (var room in yn)
         foreach (var econ in ShopRules.Values["econ"])
         foreach (var next in yn)
-            yield return new ShopFacts(gold, sample, cards, match, similar, share, hero, priced, afford, room, econ, next);
+        foreach (var merge in ShopRules.Values["merge"])
+            yield return new ShopFacts(gold, sample, cards, match, similar, share, hero, priced, afford, room, econ, next, merge);
     }
 
     // The intended decision, written out on facts: the earlier code (ShopActionAdvisor at
@@ -42,6 +43,11 @@ public sealed class ShopRulesTests
             : ShopActionKind.Buy;
         if (passes && normal is ShopActionKind.Buy or ShopActionKind.ShortGold or ShopActionKind.NoRoom)
             return normal;
+        // A merge that passes comes before the economy card (same reason as a new card).
+        if (f.Merge == "buy")
+            return ShopActionKind.Merge;
+        if (f.Merge == "short")
+            return ShopActionKind.MergeShortGold;
         if (f.Econ == "buy")
             return ShopActionKind.EconomyBuy;
         if (!f.Cards)
@@ -54,7 +60,7 @@ public sealed class ShopRulesTests
     // afford and room need a price; a price needs a match; without gold nothing else is read.
     private static bool Possible(ShopFacts f) =>
         (f.Match || !f.Share && !f.Hero) && (f.Cards || !f.Share) && (f.Priced || !f.Afford && !f.Room) && (f.Match || !f.Priced)
-        && (f.Gold || f.Econ == "none" && !f.Afford);
+        && (f.Gold || f.Econ == "none" && !f.Afford && f.Merge == "none");
 
     [Fact]
     public void EmbeddedTableLoads()

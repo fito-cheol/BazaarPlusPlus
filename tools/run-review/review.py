@@ -22,6 +22,8 @@ KIND_KO = {
     "Buy": "사기",
     "EconomyBuy": "경제 카드 사기",
     "SaveGold": "돈 모으기",
+    "Merge": "같은 카드 합치기",
+    "MergeShortGold": "합치기, 골드 부족",
     "ShortGold": "맞는 카드, 골드 부족",
     "NoRoom": "맞는 카드, 칸 부족",
     "Weak": "판단 불가(기준 미달)",
@@ -32,7 +34,7 @@ KIND_KO = {
     "Unknown": "판단 불가(읽기 실패)",
 }
 CANNOT_JUDGE = {"Weak", "HeroFavored", "NoMatch", "NotSimilar", "FewCards", "Unknown"}
-FITTING = {"Buy", "ShortGold", "NoRoom"}
+FITTING = {"Buy", "ShortGold", "NoRoom", "Merge", "MergeShortGold"}
 
 
 def ro(path: str) -> sqlite3.Connection:
@@ -170,6 +172,9 @@ def reason(line: dict, name) -> str:
         if kind == "NoRoom":
             why += ", 칸 부족"
         return why
+    if kind in ("Merge", "MergeShortGold"):
+        m = line.get("merge") or {}
+        return f"같은 카드 {card} {m.get('tier', '?')} → {m.get('next_tier', '?')}, 그 카드를 빼고 찾은 비슷한 빌드 {cp}%(기준 {pct(thr)}, 영웅 전체 {hp}%), 칸 안 씀"
     if kind == "SaveGold":
         nx = line.get("next_shops") or {}
         w = nx.get("within_save_shops")
@@ -234,7 +239,7 @@ def main() -> int:
     for r in rows:
         k = r.get("kind")
         known = not r["did"].startswith("판단 불가")
-        if k == "Buy" and known and r.get("card") not in r["later"] and r.get("card_percent") is not None:
+        if k in ("Buy", "Merge") and known and r.get("card") not in r["later"] and r.get("card_percent") is not None:
             cands.append((0, -(r["card_percent"] - (r.get("threshold_percent") or 0)), "추천한 카드를 사지 않음", r))
         elif k in CANNOT_JUDGE and r["merge"] and r["bought"].lower() in board:
             cands.append((1, 1, "판단 불가였는데 같은 카드 합치기, 끝 보드에 남음", r))

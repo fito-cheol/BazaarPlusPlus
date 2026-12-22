@@ -184,6 +184,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
             walk.Shop.Select(card =>
                     new ShopOffer(card.TemplateId, Price(card, "BuyPrice"), SizeOf(card.Size), economy.Contains(card.TemplateId))
                     {
+                        Tier = card.Tier?.ToString(),
                         Sell = Price(card, "SellPrice"),
                         Gain = economy.Contains(card.TemplateId) ? ShopCardTraits.Gain(card.TemplateId, card.Tier?.ToString()) : null,
                     }
@@ -195,8 +196,15 @@ internal sealed class ShopFitBadges : MonoBehaviour
             ShopActionAdvisor.GoldTarget(walk.Hero?.ToString(), day),
             place,
             day,
-            _next.Result(shopKey)?.Average
+            _next.Result(shopKey)?.Average,
+            ownedTiers: walk.Board.Concat(walk.Stash)
+                .Where(card => card.Tier != null)
+                .GroupBy(card => card.TemplateId)
+                .ToDictionary(g => g.Key, g => (IReadOnlyCollection<string>)g.Select(card => card.Tier!.ToString()!).ToArray())
         );
+        // A shop card that merges with an owned card shows its merge share (the card itself left out).
+        foreach (var merge in action.MergePercents)
+            percent[merge.Key] = merge.Value;
         // Only a shop with nothing to buy needs the next shops; the work runs off the main thread.
         if (ShopActionAdvisor.NeedsNextShops(action))
             _next.Start(shopKey, () => NextInput(library.Select(build => build.TemplateIdSet).ToArray(), owned, walk, gold, day));
@@ -219,8 +227,9 @@ internal sealed class ShopFitBadges : MonoBehaviour
             );
         }
         // The lines, the gold badge and the gold slot all point at the suggested card.
-        var chosen = action.Kind is ShopActionKind.Buy or ShopActionKind.EconomyBuy ? action.Card!.TemplateId : (Guid?)null;
-        var placement = chosen is { } pick ? PlacementFor(pick) : null;
+        var chosen = action.Kind is ShopActionKind.Buy or ShopActionKind.EconomyBuy or ShopActionKind.Merge ? action.Card!.TemplateId : (Guid?)null;
+        // A merge lands on the owned card: no new slot to show.
+        var placement = chosen is { } pick && action.Kind != ShopActionKind.Merge ? PlacementFor(pick) : null;
         if (placement != null)
             (_targetSlot, _slotLogged) = ((placement.Slot, placement.Size), false);
         else if (chosen != null)
@@ -251,6 +260,17 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 ["hero_percent"] = action.HeroPercent,
                 ["threshold_percent"] = action.Threshold,
                 ["owned_kinds"] = action.OwnedKinds,
+                ["merge"] = action.MergeCard is { } mergeCard
+                    ? new Newtonsoft.Json.Linq.JObject
+                    {
+                        ["card"] = mergeCard.Offer.TemplateId.ToString(),
+                        ["tier"] = mergeCard.Tier,
+                        ["next_tier"] = mergeCard.NextTier,
+                        ["percent"] = mergeCard.Fit.Percent,
+                        ["hero_percent"] = mergeCard.HeroPercent,
+                        ["threshold_percent"] = mergeCard.Threshold,
+                    }
+                    : null,
                 ["similar"] = action.Similar,
                 ["samples"] = action.SampleCount,
                 ["next_shops"] = _next.Result(shopKey) is { } next

@@ -8,6 +8,9 @@ namespace BazaarPlusPlus.Game.ChoiceGuide;
 /// <summary>A shop card. Economy = gives items or gold at day start, or keeps gaining value.</summary>
 public sealed record ShopOffer(Guid TemplateId, int? Price, int Size = 1, bool Economy = false)
 {
+    /// <summary>The card's tier name as shown (Bronze, Silver, ...); null: unread.</summary>
+    public string? Tier { get; init; }
+
     /// <summary>Sell price as shown on the card (null: unreadable).</summary>
     public int? Sell { get; init; }
 
@@ -46,6 +49,12 @@ public enum ShopActionKind
     /// <summary>The closest builds share too few owned cards: no similar build to judge by.</summary>
     NotSimilar,
 
+    /// <summary>No new card passes; a shop card merges with an owned card of the same tier (no slot used).</summary>
+    Merge,
+
+    /// <summary>A merge passes but gold is short.</summary>
+    MergeShortGold,
+
     /// <summary>Too few owned card kinds (rule table bands) to find similar builds.</summary>
     FewCards,
 
@@ -61,6 +70,9 @@ public enum ShopActionKind
     /// <summary>Nothing fits here and the next shops are clearly better: keep the gold.</summary>
     SaveGold,
 }
+
+/// <summary>A shop card that merges with an owned card of the same tier.</summary>
+public sealed record MergeOption(ShopOffer Offer, string Tier, string NextTier, TenWinFit Fit, int HeroPercent, double? Threshold, bool Passes);
 
 public sealed record ShopAction(
     ShopActionKind Kind,
@@ -117,6 +129,12 @@ public sealed record ShopAction(
     /// <summary>Owned card kinds that appear in the hero's ten-win builds.</summary>
     public int OwnedKinds { get; init; }
 
+    /// <summary>The best merge that passes the buy rule (same card, same tier owned; Bronze-Gold), or null.</summary>
+    public MergeOption? MergeCard { get; init; }
+
+    /// <summary>Merge share (%) for every shop card that can merge, for the badges: the card itself left out of the owned cards.</summary>
+    public IReadOnlyDictionary<Guid, int> MergePercents { get; init; } = new Dictionary<Guid, int>();
+
     public int Taken =>
         Kind switch
         {
@@ -154,6 +172,47 @@ public static class ShopActionAdvisor
             .ThenByDescending(f => f.MatchCount)
             .ThenBy(f => f.TemplateId)
             .ToArray();
+
+    /// <summary>Tiers a same-tier merge is suggested for: two of these become one of the next tier
+    /// (decision records: Bronze→Silver 18, Silver→Gold 17, Gold→Diamond 10, also with no free slot).
+    /// Diamond and Legendary are unconfirmed.</summary>
+    public static readonly string[] MergeTiers = { "Bronze", "Silver", "Gold" };
+
+    /// <summary>
+    /// Shop cards that merge with an owned card of the same tier, each ranked against the closest
+    /// builds found with the other owned cards (the card itself left out, so its own presence does
+    /// not inflate the share), with the same buy rule as a new card.
+    /// </summary>
+    public static IReadOnlyList<MergeOption> Merges(
+        IReadOnlyList<IReadOnlyCollection<Guid>> heroBuilds,
+        IReadOnlyCollection<Guid> owned,
+        IReadOnlyList<ShopOffer> shop,
+        IReadOnlyDictionary<Guid, IReadOnlyCollection<string>>? ownedTiers,
+        ShopRules? rules = null
+    )
+    {
+        var table = rules ?? ShopRules.Current;
+        if (ownedTiers == null || table == null)
+            return Array.Empty<MergeOption>();
+        var list = new List<MergeOption>();
+        foreach (var offer in shop.GroupBy(o => o.TemplateId).Select(g => g.First()))
+        {
+            if (offer.Tier is not { } tier || Array.IndexOf(MergeTiers, tier) < 0)
+                continue;
+            if (!ownedTiers.TryGetValue(offer.TemplateId, out var have) || !have.Contains(tier))
+                continue;
+            var rest = owned.Where(id => id != offer.TemplateId).ToArray();
+            var fits = Fits(heroBuilds, rest, new[] { offer.TemplateId }, table);
+            var fit = fits.Fits.FirstOrDefault(f => f.TemplateId == offer.TemplateId);
+            if (fit == null)
+                continue;
+            var hero = TenWinFitAdvisor.Rank(heroBuilds, Array.Empty<Guid>(), new[] { offer.TemplateId }).Fits[0].Percent;
+            var threshold = table.BuyThreshold(OwnedKinds(heroBuilds, rest));
+            var passes = fits.Basis == TenWinFitBasis.Nearest && threshold is { } t && fit.Percent >= t && fit.Percent >= hero;
+            list.Add(new MergeOption(offer, tier, MergeTiers.Length > Array.IndexOf(MergeTiers, tier) + 1 ? MergeTiers[Array.IndexOf(MergeTiers, tier) + 1] : "Diamond", fit, hero, threshold, passes));
+        }
+        return list.OrderByDescending(m => m.Passes).ThenByDescending(m => m.Fit.Percent - (m.Threshold ?? 0)).ThenByDescending(m => m.Fit.Percent).ThenBy(m => m.Offer.TemplateId).ToArray();
+    }
 
     /// <summary>Owned card kinds that appear in the hero's ten-win builds (duplicates counted once).</summary>
     public static int OwnedKinds(IReadOnlyList<IReadOnlyCollection<Guid>> heroBuilds, IEnumerable<Guid> owned) =>
@@ -221,11 +280,15 @@ public static class ShopActionAdvisor
         int? place = null,
         int? day = null,
         double? nextShops = null,
-        ShopRules? rules = null
+        ShopRules? rules = null,
+        IReadOnlyDictionary<Guid, IReadOnlyCollection<string>>? ownedTiers = null
     )
     {
         var table = rules ?? ShopRules.Current;
         place ??= free;
+        var merges = Merges(heroBuilds, owned, shop, ownedTiers, table);
+        var merge = merges.FirstOrDefault(m => m.Passes);
+        var mergePercents = merges.ToDictionary(m => m.Offer.TemplateId, m => m.Fit.Percent);
         var candidates = shop.Where(o => !owned.Contains(o.TemplateId))
             .GroupBy(o => o.TemplateId)
             .ToDictionary(g => g.Key, g => g.First());
@@ -250,7 +313,9 @@ public static class ShopActionAdvisor
                 Similar = similar,
                 Threshold = threshold,
                 OwnedKinds = ownedKinds,
-                CardIsEconomy = card != null && candidates[card.TemplateId].Economy,
+                CardIsEconomy = card != null && candidates.TryGetValue(card.TemplateId, out var o) && o.Economy,
+                MergeCard = merge,
+                MergePercents = mergePercents,
             };
 
         if (table == null)
@@ -303,7 +368,8 @@ public static class ShopActionAdvisor
             Afford: afford,
             Room: room,
             Econ: pick == null ? "none" : pickFit == null ? "nofit" : "buy",
-            Next: nextShops is { } nx && WithinShops(nx, (int)table.Threshold("save_shops")) >= table.Threshold("save_chance")
+            Next: nextShops is { } nx && WithinShops(nx, (int)table.Threshold("save_shops")) >= table.Threshold("save_chance"),
+            Merge: gold == null || merge?.Offer.Price is not { } mergePrice ? "none" : mergePrice <= money ? "buy" : "short"
         );
         var rule = table.Pick(facts);
         if (rule == null)
@@ -320,6 +386,16 @@ public static class ShopActionAdvisor
                 Sell = pick.Sell,
             },
             ShopActionKind.FewCards => Make(ShopActionKind.FewCards),
+            ShopActionKind.Merge => Make(ShopActionKind.Merge, merge!.Fit, merge.HeroPercent, merge.Offer.Price, money - merge.Offer.Price!.Value, size: 0) with
+            {
+                SampleCount = merge.Fit.SampleCount,
+                Threshold = merge.Threshold,
+            },
+            ShopActionKind.MergeShortGold => Make(ShopActionKind.MergeShortGold, merge!.Fit, merge.HeroPercent, merge.Offer.Price, money, merge.Offer.Price!.Value - money, size: 0) with
+            {
+                SampleCount = merge.Fit.SampleCount,
+                Threshold = merge.Threshold,
+            },
             ShopActionKind.SaveGold => Make(match ? ShopActionKind.Weak : ShopActionKind.NoMatch, match ? best : null, heroPercent) with
             {
                 Kind = ShopActionKind.SaveGold,
@@ -332,6 +408,9 @@ public static class ShopActionAdvisor
         };
         return action with { Rule = rule.Id };
     }
+
+    private static string MergeText(MergeOption merge, string name) =>
+        F(T("merge {0} · {1} → {2} · no slot used", "{0} 합치기 · {1} → {2} · 칸 안 씀"), name, merge.Tier, merge.NextTier);
 
     private static string T(string en, string ko) => L.Resolve(new LocalizedTextSet(en, en, null, en, en, ko, en));
 
@@ -364,6 +443,13 @@ public static class ShopActionAdvisor
                     T("Suggest", "추천") + ": "
                         + F(T("save gold · chance of a fitting card within the next {0} shops about {1}%", "돈 모으기 · 앞으로 상점 {0}곳 안에 맞는 카드가 나올 확률 약 {1}%"), N(action.SaveShopsCount), N((int)Math.Round(action.SaveChanceValue!.Value * 100)))
                 );
+                break;
+            case ShopActionKind.Merge:
+                first.Add(T("Suggest", "추천") + ": " + MergeText(action.MergeCard!, name));
+                first.Add(F(T("{0} gold, {1} left", "{0}골드, {1}골드 남음"), N(action.Price!.Value), N(action.GoldLeft!.Value)));
+                break;
+            case ShopActionKind.MergeShortGold:
+                first.Add(F(T("{0} merge fits but is {1} gold short ({2} left)", "{0} 합치기가 맞지만 {1}골드 부족 ({2}골드 있음)"), name, N(action.Short!.Value), N(action.GoldLeft!.Value)));
                 break;
             case ShopActionKind.ShortGold:
                 first.Add(F(T("{0} fits but is {1} gold short ({2} left)", "{0}가 맞지만 {1}골드 부족 ({2}골드 있음)"), name, N(action.Short!.Value), N(action.GoldLeft!.Value)));
@@ -401,6 +487,10 @@ public static class ShopActionAdvisor
             first.Add(shares);
 
         var second = new List<string>();
+        // A new card is suggested and a merge also passes: keep the suggestion, note the merge
+        // (no evidence for an order between the two).
+        if (action.MergeCard is { } also && action.Kind is ShopActionKind.Buy or ShopActionKind.ShortGold or ShopActionKind.NoRoom)
+            second.Add(F(T("{0} merge also possible · no slot used", "{0} 합치기도 가능 · 칸 안 씀"), nameOf(also.Offer.TemplateId)));
         foreach (var id in action.Economy)
             second.Add(F(T("{0}: economy card · ten-win stats cannot price it", "{0}: 경제 카드 · 10승 통계로는 값어치를 알 수 없음"), nameOf(id)));
         if (action.Tomorrow is { } items)

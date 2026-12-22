@@ -2,6 +2,7 @@
 // data file and recorded shop inputs. Game data and records stay outside the repo.
 //
 // dotnet run -c Release -- <GameData.db> <cases.json> <lib.json> [--mod-names]
+// dotnet run -c Release -- merge-mask <builds.json> [seeds 201..208]  (see MergeMask.cs)
 // dotnet run -c Release -- shops <GameData.db> <decisions folder> <builds.json> [--all]  (see Shops.cs)
 //   cases.json: [{ "h": hero as the mod names it, "hero": hero as card data names it, "day", "skills",
 //                  "own", "money", "nx": [average, ...] or null (expected, optional) }]
@@ -12,6 +13,8 @@ using BazaarPlusPlus.Game.ChoiceGuide;
 using Microsoft.Data.Sqlite;
 using Newtonsoft.Json.Linq;
 
+if (args.Length > 1 && args[0] == "merge-mask")
+    return MergeMask.Run(args);
 var shopsMode = args.Length > 0 && args[0] == "shops";
 var dbPath = shopsMode ? args[1] : args.Length > 0 ? args[0] : "";
 if (args.Length < 3)
