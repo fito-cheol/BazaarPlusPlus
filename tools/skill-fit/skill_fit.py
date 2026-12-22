@@ -72,8 +72,13 @@ def sources(skill):
             ty = o.get("$type") or ""
             if ty.startswith("TTrigger") and "Subject" in o:
                 target(o["Subject"], "trigger")
-            if ty == "TPrerequisiteCardCount":
+            # "only while you have none" asks for the opposite of the card: not a fit.
+            if ty == "TPrerequisiteCardCount" and not (o.get("Amount") == 0 and o.get("Comparison") in ("Equal", "LessThanOrEqual")):
                 target(o.get("Subject"), "prerequisite")
+            if ty == "TReferenceValueCardCount":
+                # "for each Weapon you have": the counted cards, apart from the cards that gain.
+                target(o.get("Target"), "count")
+                return
             for k, v in o.items():
                 if k == "Target" and isinstance(v, dict) and v.get("$type") in TARGET_TYPES:
                     target(v, where)
@@ -144,6 +149,16 @@ def matches(cond, item, iid) -> bool:
     raise Unreadable(ty or "?")
 
 
+def negative(cond) -> bool:
+    if not isinstance(cond, dict):
+        return False
+    ty = cond.get("$type")
+    if ty in ("TCardConditionalAnd", "TCardConditionalOr"):
+        parts = cond.get("Conditions") or []
+        return bool(parts) and all(negative(c) for c in parts)
+    return bool(cond.get("IsNot")) or cond.get("Operator") in ("None", "NotAny")
+
+
 def generic(cond) -> bool:
     return (
         isinstance(cond, dict)
@@ -163,8 +178,13 @@ def classify(skill, items):
     src = [(where, None if generic(cond) else cond) for where, cond in src]
     # When the skill fires on a kind of item, that kind is what the skill asks for; the effect
     # targets (often other items) would widen the set (hand check: 4 of 30 too wide).
-    if any(where == "trigger" and cond is not None for where, cond in src):
-        src = [(where, cond) for where, cond in src if where == "trigger"]
+    # Same for "for each Weapon you have": the counted kind (shown on screen) comes before the cards that gain.
+    # A trigger on "a non-Burn, non-Poison item" names what the skill does not ask for: dropped.
+    src = [(where, cond) for where, cond in src if not (where == "trigger" and negative(cond))]
+    for first in ("trigger", "count"):
+        if any(where == first and cond is not None for where, cond in src):
+            src = [(where, cond) for where, cond in src if where == first]
+            break
     fitting, unreadable, conditioned = set(), [], False
     for where, cond in src:
         if cond is None:
@@ -219,12 +239,110 @@ def final_states(folder: Path):
         yield f.stem, hero, board, skills
 
 
+def boards(db: str):
+    """(opponent account, hero, day, item ids, skill ids) once per opponent, test runs left out."""
+    c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    seen = set()
+    q = "select b.run_id, b.opponent_account_id, b.opponent_hero, b.day, s.opponent_hand_json, s.opponent_skills_json from battles b join battle_snapshots s using(battle_id) order by b.recorded_at_ms"
+    for run, acc, hero, day, hand, sk in c.execute(q):
+        if any((run or "").startswith(t) for t in TEST_RUNS) or acc in seen:
+            continue
+        hand, sk = json.loads(hand), json.loads(sk)
+        its = [str(x["template_id"]).lower() for x in hand.get("items", []) if x.get("type") == "Item"]
+        sks = [str(x["template_id"]).lower() for x in sk.get("items", [])]
+        if not its or not sks:
+            continue
+        seen.add(acc)
+        yield acc, ("TheDragons" if hero == "Hero8" else hero), day, its, sks
+
+
+def boot(values, n=4000, seed=7):
+    rng = random.Random(seed)
+    means = sorted(statistics.mean(rng.choice(values) for _ in values) for _ in range(n))
+    return means[int(n * 0.025)], means[int(n * 0.975)]
+
+
+def battle_check(db, skills, items, result):
+    w = []
+    bs = list(boards(db))
+    w.append("")
+    w(f"## 상대 보드 검증 (상대 {len(bs)}명, 상대마다 1번, 시험 판 제외)") if False else w.append(f"## 상대 보드 검증 (상대 {len(bs)}명, 상대마다 1번, 시험 판 제외)")
+    w.append("")
+    w.append("가진 스킬과 비교 스킬의 「맞는 아이템 비율」 차이. 비교 A = 같은 영웅·날 ±2인 다른 상대 보드가 가진 스킬, 비교 B = 그 영웅과 공용 스킬 전체(등급은 반영 못 함).")
+    w.append("")
+    w.append("| 상대 | 영웅 | 날 | 아이템 | 조건 스킬 | 가진 스킬 비율 | 비교 A 비율(스킬 수) | 비교 B 비율 |")
+    w.append("|---|---|---|---|---|---|---|---|")
+
+    def share(i, board):
+        return sum(1 for b in board if b in result[i][1]) / len(board)
+
+    da, db_, by_hero = [], [], {}
+    for n, (acc, hero, day, board, sks) in enumerate(bs, 1):
+        mine = [i for i in sks if i in result and result[i][0] == "condition"]
+        if not mine:
+            continue
+        others = [i for (a2, h2, d2, _, s2) in bs if a2 != acc and h2 == hero and abs((d2 or 0) - (day or 0)) <= 2 for i in s2 if i in result and result[i][0] == "condition"]
+        pool = [i for i, s in skills.items() if result[i][0] == "condition" and (hero in (s.get("Heroes") or []) or "Common" in (s.get("Heroes") or []))]
+        m = statistics.mean(share(i, board) for i in mine)
+        a_ = statistics.mean(share(i, board) for i in others) if others else None
+        b_ = statistics.mean(share(i, board) for i in pool)
+        if a_ is not None:
+            da.append(m - a_)
+        db_.append(m - b_)
+        by_hero.setdefault(hero, []).append(m - b_)
+        w.append(f"| {n} | {hero} | {day} | {len(board)} | {len(mine)} | {m:.0%} | {'-' if a_ is None else f'{a_:.0%} ({len(others)})'} | {b_:.0%} |")
+    w.append("")
+    for label, d in (("비교 A(같은 영웅·비슷한 날 다른 보드의 스킬)", da), ("비교 B(영웅·공용 스킬 전체)", db_)):
+        if len(d) >= 2:
+            lo, hi = boot(d)
+            w.append(f"- {label}: 상대 {len(d)}명, 차이 평균 {statistics.mean(d):+.0%}p, 95% 구간 {lo:+.0%}p ~ {hi:+.0%}p")
+    w.append("- 영웅별 방향(비교 B): " + ", ".join(f"{h} {sum(x > 0 for x in v)}/{len(v)} 위" for h, v in sorted(by_hero.items())))
+
+    # Item pairs: board items that another board item asks for (an item's own conditions), days 1-3 apart.
+    icls = {i: classify(it, items) for i, it in items.items()}
+    w.append("")
+    w.append("## 아이템끼리 맞는 쌍 (상대 보드 대 같은 영웅의 무작위 보드)")
+    w.append("")
+    w.append("한 아이템의 조건(예: Beach Ball → Aquatic·Toy)에 맞는 다른 아이템이 보드에 있으면 그 아이템을 「짝 있음」으로 셉니다. 무작위 보드 = 같은 영웅·공용 아이템에서 같은 수를 뽑은 보드 200개.")
+    w.append("")
+    w.append("| 날 | 상대 | 실제 보드: 짝 있는 아이템 비율 | 무작위 보드 | 차이 평균(95% 구간) |")
+    w.append("|---|---|---|---|---|")
+    rng = random.Random(11)
+
+    def paired(board):
+        hits = 0
+        for x in board:
+            k, fit, _ = icls.get(x, ("none", None, []))
+            if k == "condition" and any(y != x and y in fit for y in board):
+                hits += 1
+        return hits / len(board)
+
+    groups = {"1~3일": [b for b in bs if (b[2] or 0) <= 3], "4일 이후": [b for b in bs if (b[2] or 0) > 3]}
+    for label, g in groups.items():
+        diffs, real, rand = [], [], []
+        for acc, hero, day, board, _ in g:
+            pool = [i for i, it in items.items() if hero in (it.get("Heroes") or []) or "Common" in (it.get("Heroes") or [])]
+            r_ = statistics.mean(paired(rng.sample(pool, len(board))) for _ in range(200))
+            p_ = paired(board)
+            real.append(p_)
+            rand.append(r_)
+            diffs.append(p_ - r_)
+        if len(diffs) >= 2:
+            lo, hi = boot(diffs)
+            w.append(f"| {label} | {len(diffs)} | {statistics.mean(real):.0%} | {statistics.mean(rand):.0%} | {statistics.mean(diffs):+.0%}p ({lo:+.0%}p ~ {hi:+.0%}p) |")
+    w.append("")
+    w.append("이 비교는 「사람들이 자기 덱에 맞는 카드·스킬을 고른다」까지만 말합니다. 승패와는 잇지 않습니다.")
+    return w
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("db")
     ap.add_argument("decisions")
     ap.add_argument("--check", type=int, default=30)
     ap.add_argument("--out")
+    ap.add_argument("--seed", type=int, default=23)
+    ap.add_argument("--battles", help="bazaarplusplus.db: opponent boards for the check")
     a = ap.parse_args()
     cards = load(a.db)
     items = {i: c for i, c in cards.items() if c.get("$type") == "TCardItem"}
@@ -279,7 +397,7 @@ def main() -> int:
     w("")
     w(f"## 손 확인용 무작위 스킬 {a.check}개 (설명 대 뽑은 조건)")
     w("")
-    rng = random.Random(23)
+    rng = random.Random(a.seed)
     for i in rng.sample(sorted(skills), a.check):
         s = skills[i]
         k, fit, notes = result[i]
@@ -289,6 +407,8 @@ def main() -> int:
         w(f"  - 뽑은 조건: {conds}" + (f" · 못 읽음: {', '.join(notes)}" if k != 'none' and notes else ""))
         if fit is not None:
             w(f"  - 맞는 아이템 {len(fit)}개, 예: {', '.join(names)}")
+    if a.battles:
+        out.extend(battle_check(a.battles, skills, items, result))
     text_out = "\n".join(out) + "\n"
     if a.out:
         Path(a.out).write_text(text_out, encoding="utf-8")
