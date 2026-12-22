@@ -52,6 +52,9 @@ static class Shops
         string[] testRuns = { "795557ca", "8d016806", "c678065a" };
         var goldCheck = new List<string>();
         var dearestByDay = new Dictionary<int, List<int>>();
+        // First screens by rule id (S24-S26 after the gold check), and what was bought at that shop on any screen.
+        var firstRules = new List<(bool Test, string Shop, string Rule, Guid? Top)>();
+        var boughtAt = new Dictionary<string, HashSet<Guid>>();
         var shops = 0;
         var pairs = new SortedDictionary<(string, string), int>();
         var lostBuys = new List<string>();
@@ -98,6 +101,7 @@ static class Shops
                 var builds40 = library[h];
                 Guid.TryParse((string?)record["encounter"], out var encounter);
                 var state = new MerchantState(NextShopOdds.HeroNames(hero!), day ?? 0, skills, owned);
+                string? checkedRule = null;
                 var results = new Dictionary<string, ShopAction>();
                 foreach (var setting in settings)
                 {
@@ -119,6 +123,7 @@ static class Shops
                         if (setting.Name == "table" && action.Kind == ShopActionKind.SaveGold)
                         {
                             var checkedAction = ShopActionAdvisor.GoldCheck(action, next, gold, setting.Rules);
+                            checkedRule = checkedAction.Rule;
                             goldCheck.Add($"{(testRuns.Any(file.StartsWith) ? "test" : "main")}\t{file}\td{day}\th{(int?)record["hour"]}\tgold {gold}\t{action.Rule}\tavg {next?.Average:P0}\tgold now {next?.GoldNow:P0}\tany gold {next?.AnyGold:P0}\tdearest {next?.MaxWantedPrice}\t-> {checkedAction.Kind}/{checkedAction.Rule}");
                         }
                     }
@@ -169,6 +174,10 @@ static class Shops
                     var shopKey = $"{file}|{day}|{(int?)record["hour"]}|{encounter}";
                     var shownIds = offers.Select(o => o.TemplateId.ToString()).OrderBy(x => x, StringComparer.Ordinal).ToArray();
                     string kind;
+                    if (Guid.TryParse((string?)record["bought"], out var boughtId))
+                        (boughtAt.TryGetValue(shopKey, out var bs) ? bs : boughtAt[shopKey] = new HashSet<Guid>()).Add(boughtId);
+                    if (!lastShown.ContainsKey(shopKey))
+                        firstRules.Add((testRuns.Any(file.StartsWith), shopKey, checkedRule ?? results["table"].Rule ?? "?", results["table"].Card?.TemplateId));
                     if (!lastShown.TryGetValue(shopKey, out var prev))
                         kind = "first";
                     else if (prev.SequenceEqual(shownIds))
@@ -353,6 +362,16 @@ static class Shops
                             var actual = g.Count(x => x.Hit) / (double)g.Count;
                             Console.Error.WriteLine($"   {group} {cut[i]:0.00}-{Math.Min(1, cut[i + 1]):0.00}: shops {g.Count}, runs {byRun.Length}, predicted {mean:P0}, actual {actual:P0} (95% {draws[100]:P0}-{draws[3899]:P0})");
                         }
+                }
+                foreach (var test in new[] { false, true })
+                {
+                    var list = firstRules.Where(f => f.Test == test).ToList();
+                    Console.Error.WriteLine($"first screens by rule ({(test ? "test runs" : "main runs")}, {list.Count}): " + string.Join(", ", list.GroupBy(f => f.Rule).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count()}")));
+                    foreach (var rule in new[] { "S20", "S21", "S09" })
+                    {
+                        var at = list.Where(f => f.Rule == rule && f.Top != null).ToList();
+                        Console.Error.WriteLine($"  {rule} top pick bought at that shop: {at.Count(f => boughtAt.TryGetValue(f.Shop, out var b) && b.Contains(f.Top!.Value))} of {at.Count}, anything bought {list.Count(f => f.Rule == rule && boughtAt.ContainsKey(f.Shop))} of {list.Count(f => f.Rule == rule)}");
+                    }
                 }
                 // Dearest wanted card the next shops can show, by day, over the shops where it was worked out.
                 Console.Error.WriteLine("dearest wanted price by day: " + string.Join(", ", Enumerable.Range(1, 10).Select(d =>
