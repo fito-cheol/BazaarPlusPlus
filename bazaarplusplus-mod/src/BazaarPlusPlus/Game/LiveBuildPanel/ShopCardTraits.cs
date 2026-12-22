@@ -7,7 +7,10 @@ using BazaarGameShared.Domain.Spawning.SpawnFilters.Constraints;
 using BazaarGameShared.Domain.Spawning.SpawningContexts;
 using BazaarGameShared.Domain.Values;
 using BazaarGameShared.Domain.Values.ReferenceValues;
+using BazaarPlusPlus.Game.ChoiceGuide;
 using BazaarPlusPlus.GameInterop.StaticCards;
+using BazaarGameShared.Domain.Cards;
+using BazaarGameShared.Domain.Cards.Interfaces;
 
 namespace BazaarPlusPlus.Game.LiveBuildPanel;
 
@@ -83,6 +86,63 @@ internal static class ShopCardTraits
         var traits = new Traits(economy, spawns, hourly);
         Cache[templateId] = traits;
         return traits;
+    }
+
+    // One fixed money source at the card's tier, read from the card definition (same rule the
+    // economy table was checked with): Spare Change into the wallet at day start, or the card's own
+    // sell price rising at day or hour start. Any other money ability makes it formula-only (null).
+    internal static EconomyGain? Gain(Guid templateId, string? tierName)
+    {
+        var manager = BppStaticDataAccess.TryGetReadyManagerObject();
+        if (
+            BppStaticDataAccess.GetCardTemplate(manager, templateId) is not IHasTierData card
+            || !Enum.TryParse<ETier>(tierName, out var tier)
+        )
+            return null;
+        var gains = new List<EconomyGain>();
+        foreach (var ability in ((TCardBase)card).Abilities.Values)
+        {
+            if (ability == null)
+                continue;
+            var day = Has<TTriggerOnDayStarted>(ability.Trigger);
+            var hour = Has<TTriggerOnHourStarted>(ability.Trigger);
+            foreach (var action in Flatten(ability.Action))
+            {
+                switch (action)
+                {
+                    case TActionCardModifyAttribute { AttributeType: ECardAttributeType.SellPrice } modify when day || hour:
+                        var amount = modify.Value switch
+                        {
+                            TFixedValue fixedValue => (int)fixedValue.Value,
+                            TReferenceValueCardAttribute reference => (int)(card.GetAttributeBaseValueAtTier(reference.AttributeType, tier) ?? 0),
+                            _ => 0,
+                        };
+                        if (amount <= 0)
+                            return null;
+                        gains.Add(new EconomyGain(day ? EconomyEarn.SellPerDay : EconomyEarn.SellPerHour, amount));
+                        break;
+                    case TActionGameSpawnCards spawn when day:
+                        if (
+                            spawn.SpawnContext is not TSpawnContextQuery { Limit: TFixedValue limit } query
+                            || query.Groups.SelectMany(group => group.Filters).OfType<TSpawnFilterIdList>().SelectMany(list => list.Ids).ToArray()
+                                is not { Length: 1 } ids
+                            || BppStaticDataAccess.GetCardTemplate(manager, ids[0]) is not IHasTierData spawned
+                        )
+                            return null;
+                        // Spare Change sells for its sell price, or its buy price where none is set.
+                        var sell = spawned.GetAttributeBaseValueAtTier(ECardAttributeType.SellPrice, tier);
+                        var price = (int)(sell > 0 ? sell : spawned.GetAttributeBaseValueAtTier(ECardAttributeType.BuyPrice, tier) ?? 0);
+                        if (price <= 0)
+                            return null;
+                        gains.Add(new EconomyGain(EconomyEarn.WalletPerDay, (int)limit.Value * price));
+                        break;
+                    case TActionGameSpawnCards:
+                    case TActionPlayerModifyAttribute { AttributeType: EPlayerAttributeType.Gold or EPlayerAttributeType.Income }:
+                        return null; // Another money source: formula only.
+                }
+            }
+        }
+        return gains.Count == 1 ? gains[0] : null;
     }
 
     private static IEnumerable<object> Constraints(TSpawnContextQuery query) =>
