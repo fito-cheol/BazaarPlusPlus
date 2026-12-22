@@ -29,6 +29,33 @@ $script:DllNames = @(
     'BazaarPlusPlus.Storage.dll'
 )
 
+# An official release already downloaded into <data root>\Updates\<version> is swapped in by the
+# BPP Updater at the next game start, over these DLLs. Returns the staged versions newer than the
+# installed one (from BepInEx\plugins\BazaarPlusPlus.managed-manifest.txt).
+function Get-NewerStagedVersions {
+    param([string]$DataRoot, [string]$PluginsDir)
+    $updates = Join-Path $DataRoot 'Updates'
+    if (-not (Test-Path -LiteralPath $updates)) { return @() }
+    $installed = $null
+    $installedManifest = Join-Path $PluginsDir 'BazaarPlusPlus.managed-manifest.txt'
+    if (Test-Path -LiteralPath $installedManifest) {
+        $line = Get-Content -LiteralPath $installedManifest | Where-Object { $_ -like 'version *' } | Select-Object -First 1
+        if ($line) { $installed = $line.Substring(8).Trim() }
+    }
+    $newer = @()
+    foreach ($dir in Get-ChildItem -LiteralPath $updates -Directory -ErrorAction SilentlyContinue) {
+        $manifest = Join-Path $dir.FullName 'manifest.txt'
+        if (-not (Test-Path -LiteralPath $manifest)) { continue }
+        $line = Get-Content -LiteralPath $manifest | Where-Object { $_ -like 'version *' } | Select-Object -First 1
+        if (-not $line) { continue }
+        $staged = $line.Substring(8).Trim()
+        $a = $null; $b = $null
+        $isNewer = if ($installed -and [version]::TryParse($staged, [ref]$a) -and [version]::TryParse($installed, [ref]$b)) { $a -gt $b } else { $staged -ne $installed }
+        if ($isNewer) { $newer += [pscustomobject]@{ version = $staged; installed = $installed; path = $dir.FullName } }
+    }
+    return $newer
+}
+
 function Test-GameRoot {
     param([string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
@@ -126,6 +153,20 @@ foreach ($name in $script:DllNames) {
 Assert-GameNotRunning $gameRoot
 
 $dataRoot = Resolve-DataRoot $gameRoot
+
+# Stop before installing when an official release waits in Updates: the next start would replace
+# this overlay with it. The folder is left as it is (delete or keep it yourself).
+$staged = @(Get-NewerStagedVersions -DataRoot $dataRoot -PluginsDir $pluginsDir)
+if ($staged.Count -gt 0) {
+    $list = ($staged | ForEach-Object { "  $($_.version) (installed $($_.installed)): $($_.path)" }) -join [Environment]::NewLine
+    throw @"
+An official BazaarPlusPlus release is downloaded and waiting:
+$list
+The next game start (BPP Updater) will install it over the personal overlay, so nothing was installed.
+Remove or move that folder yourself if you want to keep the personal build, then run this again.
+"@
+}
+
 $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $backupDir = Join-Path $dataRoot "PersonalOverlayBackup\$timestamp"
 $suffix = 1
@@ -178,3 +219,5 @@ Write-Host "Backup of the previous DLLs: $backupDir"
 Write-Host 'To restore the official DLLs, close the game and run:'
 Write-Host "  powershell -ExecutionPolicy Bypass -File `"$PSScriptRoot\uninstall-overlay.ps1`""
 Write-Host 'Note: an official BazaarPlusPlus self-update can overwrite this overlay; re-run this installer afterwards if the fork features disappear.'
+# For update-from-github.ps1: where it was installed and the installed hashes.
+[pscustomobject]@{ game_path = $gameRoot; data_root = $dataRoot; plugins_dir = $pluginsDir; files = $records }

@@ -60,6 +60,16 @@ public sealed class MainMenuSelfUpdate
             _ => hostStages ? null : MainMenuUpdateStatus.RestartFromApp,
         };
 
+    // Personal (fork) desktop build: never download an official release, because the Updater would
+    // swap it in over the fork's DLLs at the next start. Only say that one is out.
+    public static MainMenuUpdateStatus PersonalStatusFor(SelfUpdateDecision decision) =>
+        decision switch
+        {
+            SelfUpdateDecision.UpToDate => MainMenuUpdateStatus.None,
+            SelfUpdateDecision.Staged => MainMenuUpdateStatus.OfficialStaged,
+            _ => MainMenuUpdateStatus.OfficialAvailable,
+        };
+
     public MainMenuSelfUpdateEvaluation Evaluate(
         string runningVersion,
         ReleaseManifestFetchResult result

@@ -14,13 +14,18 @@
 
     Run it again after any push to the fork, and after an official BPP update
     (which replaces the overlay DLLs and the installer exe).
+
+    -Check changes nothing: it compares the four DLLs in BepInEx\plugins with the hashes
+    recorded at the last install and lists official releases waiting in Updates.
+    Exit code 0: same DLLs, nothing waiting; 1: DLLs differ or a release is waiting; 2: no record.
 #>
 [CmdletBinding()]
 param(
     [string]$GamePath,
     [switch]$Installer,
     [switch]$SkipInstaller,
-    [switch]$SkipPull
+    [switch]$SkipPull,
+    [switch]$Check
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,7 +36,55 @@ $bppDir = Join-Path $env:LOCALAPPDATA 'BazaarPlusPlus'
 $statePath = Join-Path $bppDir 'personal-update.json'
 $installerExe = Join-Path $bppDir 'bppinstaller.exe'
 
+# Same as in install-overlay.ps1 (that file is copied alone into the overlay zip).
+# An official release already downloaded into <data root>\Updates\<version> is swapped in by the
+# BPP Updater at the next game start, over these DLLs. Returns the staged versions newer than the
+# installed one (from BepInEx\plugins\BazaarPlusPlus.managed-manifest.txt).
+function Get-NewerStagedVersions {
+    param([string]$DataRoot, [string]$PluginsDir)
+    $updates = Join-Path $DataRoot 'Updates'
+    if (-not (Test-Path -LiteralPath $updates)) { return @() }
+    $installed = $null
+    $installedManifest = Join-Path $PluginsDir 'BazaarPlusPlus.managed-manifest.txt'
+    if (Test-Path -LiteralPath $installedManifest) {
+        $line = Get-Content -LiteralPath $installedManifest | Where-Object { $_ -like 'version *' } | Select-Object -First 1
+        if ($line) { $installed = $line.Substring(8).Trim() }
+    }
+    $newer = @()
+    foreach ($dir in Get-ChildItem -LiteralPath $updates -Directory -ErrorAction SilentlyContinue) {
+        $manifest = Join-Path $dir.FullName 'manifest.txt'
+        if (-not (Test-Path -LiteralPath $manifest)) { continue }
+        $line = Get-Content -LiteralPath $manifest | Where-Object { $_ -like 'version *' } | Select-Object -First 1
+        if (-not $line) { continue }
+        $staged = $line.Substring(8).Trim()
+        $a = $null; $b = $null
+        $isNewer = if ($installed -and [version]::TryParse($staged, [ref]$a) -and [version]::TryParse($installed, [ref]$b)) { $a -gt $b } else { $staged -ne $installed }
+        if ($isNewer) { $newer += [pscustomobject]@{ version = $staged; installed = $installed; path = $dir.FullName } }
+    }
+    return $newer
+}
+
 function Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan }
+
+if ($Check) {
+    if (-not (Test-Path -LiteralPath $statePath)) { Write-Host "No record at $statePath"; exit 2 }
+    $s = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+    if (-not ($s.PSObject.Properties.Name -contains 'dlls') -or -not $s.dlls) { Write-Host 'The record has no DLL hashes yet: run this script once without -Check.'; exit 2 }
+    $bad = 0
+    Write-Host "Installed commit $($s.commit) at $($s.appliedAt)"
+    foreach ($d in $s.dlls) {
+        $path = Join-Path $s.plugins_dir $d.name
+        $now = if (Test-Path -LiteralPath $path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() } else { 'missing' }
+        $ok = $now -eq $d.sha256
+        if (-not $ok) { $bad++ }
+        Write-Host ("  {0,-28} {1}" -f $d.name, $(if ($ok) { 'same' } else { "CHANGED (now $now)" }))
+    }
+    $waiting = @(Get-NewerStagedVersions -DataRoot $s.data_root -PluginsDir $s.plugins_dir)
+    foreach ($w in $waiting) { Write-Host "  WAITING official $($w.version) (installed $($w.installed)): the next start installs it over the overlay ($($w.path))"; $bad++ }
+    if ($bad) { Write-Host 'Not the personal build anymore, or it will be replaced: see above.'; exit 1 }
+    Write-Host 'Personal build in place, nothing waiting.'
+    exit 0
+}
 
 # The game locks the overlay DLLs, so it must be closed. The installer does not need to be:
 # it is stopped only for the exe swap below and started again afterwards.
@@ -63,7 +116,7 @@ try {
     Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $work 'x')
     $installArgs = @{}
     if ($GamePath) { $installArgs.GamePath = $GamePath }
-    & (Join-Path $work 'x\install-overlay.ps1') @installArgs
+    $installed = & (Join-Path $work 'x\install-overlay.ps1') @installArgs | Select-Object -Last 1
 
     $installerBuilt = $false
     if (-not $SkipInstaller) {
@@ -117,6 +170,10 @@ try {
         commit          = $commit
         installerCommit = $installerCommit
         appliedAt       = (Get-Date).ToString('o')
+        game_path       = $installed.game_path
+        data_root       = $installed.data_root
+        plugins_dir     = $installed.plugins_dir
+        dlls            = @($installed.files | ForEach-Object { [ordered]@{ name = $_.name; sha256 = $_.installed_sha256 } })
     } | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8
     Remove-Item -LiteralPath $work -Recurse -Force
     Step "Done: $($commit.Substring(0, 8)) applied (installer rebuilt: $installerBuilt)"

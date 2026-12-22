@@ -15,7 +15,6 @@ namespace BazaarPlusPlus.Game.Lobby;
 internal sealed class MainMenuVersionCheckController : MonoBehaviour
 {
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(5);
 
     private readonly ReleaseManifestCheckLifecycle _lifecycle = new();
     private MainMenuSelfUpdate? _selfUpdate;
@@ -33,13 +32,8 @@ internal sealed class MainMenuVersionCheckController : MonoBehaviour
             platformKey,
             SelfUpdateHost.Desktop,
             RunLogSchema.LocalDatabaseSchemaVersion,
-            () =>
-                BppHttpClientFactory.Create(
-                    productVersion: BppPluginVersion.Current,
-                    platformKey: platformKey,
-                    userAgentSuffix: "SelfUpdate",
-                    timeout: DownloadTimeout
-                )
+            // Personal build: no download client, nothing is ever staged (see ApplyCheck).
+            downloadClient: null
         );
         var httpClient = BppHttpClientFactory.Create(
             productVersion: BppPluginVersion.Current,
@@ -120,7 +114,16 @@ internal sealed class MainMenuVersionCheckController : MonoBehaviour
             return;
         }
 
-        _selfUpdate!.Apply(check.Evaluation);
+        // Personal build: show that an official release is out, never stage it.
+        var status = MainMenuSelfUpdate.PersonalStatusFor(check.Evaluation.Decision);
+        if (status != MainMenuUpdateStatus.None)
+            BppLog.InfoEvent(
+                new BppLogEvent(BppLogFeatureScope.SelfUpdate, "self_update.personal.not_staged"),
+                ("latest_version", check.Evaluation.LatestVersion),
+                ("decision", check.Evaluation.Decision),
+                ("status", status)
+            );
+        MainMenuVersionUpdateState.SetStatus(status);
     }
 
     private static void ReportDegraded(ReleaseManifestFetchResult result)

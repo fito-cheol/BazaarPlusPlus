@@ -111,4 +111,26 @@ public sealed class MainMenuVersionLabelFormatterTests
             " Version: unknown ",
             MainMenuVersionLabelFormatter.Build(" ", "", MainMenuUpdateStatus.Updating)
         );
+
+    [Fact]
+    public void Personal_build_says_an_official_release_is_out_without_downloading_it() =>
+        Assert.Equal(
+            " Version: 1.0.0 | BPP 6.6.0 | official update available, not downloaded ",
+            MainMenuVersionLabelFormatter.Build("1.0.0", "6.6.0", MainMenuUpdateStatus.OfficialAvailable)
+        );
+
+    [Fact]
+    public void Personal_build_warns_that_a_staged_official_release_replaces_it() =>
+        Assert.Equal(
+            " Version: 1.0.0 | BPP 6.6.0 | restart installs the official build over this one ",
+            MainMenuVersionLabelFormatter.Build("1.0.0", "6.6.0", MainMenuUpdateStatus.OfficialStaged)
+        );
+
+    [Theory]
+    [InlineData(BazaarPlusPlus.Infrastructure.SelfUpdate.SelfUpdateDecision.UpToDate, MainMenuUpdateStatus.None)]
+    [InlineData(BazaarPlusPlus.Infrastructure.SelfUpdate.SelfUpdateDecision.Stage, MainMenuUpdateStatus.OfficialAvailable)]
+    [InlineData(BazaarPlusPlus.Infrastructure.SelfUpdate.SelfUpdateDecision.ManualUpdate, MainMenuUpdateStatus.OfficialAvailable)]
+    [InlineData(BazaarPlusPlus.Infrastructure.SelfUpdate.SelfUpdateDecision.Staged, MainMenuUpdateStatus.OfficialStaged)]
+    public void Personal_build_never_stages(BazaarPlusPlus.Infrastructure.SelfUpdate.SelfUpdateDecision decision, MainMenuUpdateStatus status) =>
+        Assert.Equal(status, MainMenuSelfUpdate.PersonalStatusFor(decision));
 }
