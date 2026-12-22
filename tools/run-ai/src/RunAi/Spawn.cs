@@ -298,7 +298,7 @@ public sealed class Spawner(GameData data)
         return hit != isNot;
     }
 
-    private static bool Compare(int left, string op, int right) => op switch
+    public static bool Compare(int left, string op, int right) => op switch
     {
         "LessThan" => left < right,
         "LessThanOrEqual" => left <= right,

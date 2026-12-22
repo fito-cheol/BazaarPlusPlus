@@ -13,6 +13,9 @@ public sealed class Card
     public List<string> Tags { get; set; } = [];
     public List<string> HiddenTags { get; set; } = [];
 
+    /// <summary>카드 효과로 오른(내린) 판매가. 표준 판매가표 값에 더한다.</summary>
+    public int ValueBonus { get; set; }
+
     public Card Clone() => (Card)MemberwiseClone();
 }
 
@@ -49,6 +52,11 @@ public sealed class RunState
 
     /// <summary>판단 불가로 끝난 판이면 막은 이유. 이런 판은 승패 성적에서 뺀다.</summary>
     public string? Undecided { get; set; }
+
+    /// <summary>판 밖 카드 효과 실행 수, 그중 못 푼 부분이 있던 수(추정 비율), 빈칸이 없어 못 받은 카드 수.</summary>
+    public int EffectsRun { get; set; }
+    public int EffectsEstimated { get; set; }
+    public int LostToFullStash { get; set; }
 
     public void EndUndecided(string? reason)
     {

@@ -54,7 +54,7 @@ public static class ReplayCheck
                             break;
                         var tier = Array.IndexOf(GameData.Tiers, Str(it, "tier"));
                         var size = GameData.SizeOf(Str(it, "size"));
-                        var std = data.Price(Str(it, "type"), size, tier, buy: true);
+                        var std = data.CardPrice(Str(it, "template"), Str(it, "type"), size, tier, buy: true);
                         if (!free && b.GetProperty("state").GetString() == "Encounter")
                         {
                             T("가격: 상점 가격이 표준 가격표와 같음").Add(Int(it, "buy") == std, $"{tag} 실제 {Int(it, "buy")} 표 {std}");
@@ -71,7 +71,7 @@ public static class ReplayCheck
                         var item = Find(b.GetProperty("items"), args.GetProperty("cardId").GetString()!);
                         if (item is not { } it)
                             break;
-                        var std = data.Price("Item", GameData.SizeOf(Str(it, "size")), Array.IndexOf(GameData.Tiers, Str(it, "tier")), buy: false);
+                        var std = data.CardPrice(Str(it, "template"), "Item", GameData.SizeOf(Str(it, "size")), Array.IndexOf(GameData.Tiers, Str(it, "tier")), buy: false);
                         T("골드: 판매 뒤 골드 = 직전 + 표준 판매가").Add(G(a) == G(b) + std, $"{tag} 실제 {G(b)}→{G(a)} 예측 {G(b) + std}");
                         T("합법: 판 카드가 보유 아이템임").Add(Str(it, "type") == "Item", tag);
                         break;

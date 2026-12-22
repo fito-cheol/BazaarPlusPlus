@@ -19,7 +19,7 @@ public interface IFighter
 /// 가상 판 규칙. 근거는 GameData.db(game_modes, day_hours, level_ups, 카드 정의)와 기록 1,742건이다.
 /// 근거가 기록 빈도뿐이거나 없는 값은 Estimates에 적는다.
 /// </summary>
-public sealed class Rules(GameData data, OpponentPool opponents)
+public sealed partial class Rules(GameData data, OpponentPool opponents)
 {
     public const int StartGold = 15, StartIncome = 5, StartXp = 2, StartPrestige = 20, StartHealth = 300;
     public const int VictoriesToWin = 10;
@@ -165,8 +165,11 @@ public sealed class Rules(GameData data, OpponentPool opponents)
                 break;
             case "Sell":
                 var item = s.Items[a.Index];
-                s.Gold += data.Price("Item", item.Size, item.Tier, buy: false);
-                s.Items.RemoveAt(a.Index);
+                // 판매가는 표준표 + 카드 효과로 오른 값. 판매 발동(돼지저금통 등)은 팔기 직전 값으로 실행한다.
+                var price = SellPrice(item);
+                FireOwned(s, CardSold, rng, item);
+                s.Gold += price;
+                s.Items.Remove(item);
                 break;
             case "Stash":
                 Move(s, s.Items[a.Index], "Stash");
@@ -213,14 +216,14 @@ public sealed class Rules(GameData data, OpponentPool opponents)
         }
     }
 
-    /// <summary>아이템을 얻는다: 합칠 수 있으면 합치고, 아니면 손 → 보관함 순서로 빈 칸에 둔다. 칸이 없으면 버린다.</summary>
-    public void Gain(RunState s, string template, int tier)
+    /// <summary>아이템을 얻는다: 합칠 수 있으면 합치고, 아니면 손 → 보관함 순서로 빈 칸에 둔다. 칸이 없으면 버린다(가정, false).</summary>
+    public bool Gain(RunState s, string template, int tier)
     {
         var fuse = FuseTarget(s, new Offer("Item", template, "", tier, 0));
         if (fuse != null)
         {
             fuse.Tier++;
-            return;
+            return true;
         }
         var size = ItemSize(template);
         foreach (var section in new[] { "Hand", "Stash" })
@@ -229,9 +232,10 @@ public sealed class Rules(GameData data, OpponentPool opponents)
             if (start >= 0)
             {
                 s.Items.Add(NewCard(s, template, tier, section, start));
-                return;
+                return true;
             }
         }
+        return false;
     }
 
     private Card NewCard(RunState s, string template, int tier, string section, int socket)
@@ -274,6 +278,8 @@ public sealed class Rules(GameData data, OpponentPool opponents)
 
     private void SelectEncounter(RunState s, Offer o, IFighter fighter, Random rng, List<string>? log)
     {
+        // 가진 카드의 만남 고르기 발동(상인 방문 등). PvP는 만남 카드가 없어 태그 조건이 맞지 않는다.
+        FireOwned(s, EncounterSelected, rng, encounter: o.Template != "pvp" && data.HasCard(o.Template) ? data.Card(o.Template) : default);
         s.Hour++;
         s.Xp += 1;
         if (o.Template == "pvp")
@@ -314,10 +320,13 @@ public sealed class Rules(GameData data, OpponentPool opponents)
             s.Day++;
             s.Hour = 0;
             s.Gold += s.Income;
+            // 근거: 기록에서 날이 바뀌는 응답 50건 모두 「시간 변경」 없이 「날짜 변경」만 온다. 날짜 시작만 발동한다.
+            FireOwned(s, DayStarted, rng);
             CheckLevel(s, rng);
             AfterSelection(s, rng);
             return;
         }
+        FireOwned(s, HourStarted, rng);
         var def = data.Card(o.Template);
         switch (GameData.Str(def, "Type"))
         {
@@ -399,8 +408,8 @@ public sealed class Rules(GameData data, OpponentPool opponents)
         var kind = type switch { "Item" => "Item", "Skill" => "Skill", "EncounterStep" => "Step", _ => "Step" };
         var price = free ? 0 : kind switch
         {
-            "Item" => data.Price("Item", GameData.SizeOf(GameData.Str(def, "Size")), p.Tier, buy: true),
-            "Skill" => data.Price("Skill", 2, p.Tier, buy: true),
+            "Item" => data.CardPrice(p.Template, "Item", GameData.SizeOf(GameData.Str(def, "Size")), p.Tier, buy: true),
+            "Skill" => data.CardPrice(p.Template, "Skill", 2, p.Tier, buy: true),
             // 단계 카드는 자기 BuyPrice를 쓴다. 대부분 이벤트는 SelectionIsFree가 없어 0으로 본다(추정).
             _ => 0,
         };

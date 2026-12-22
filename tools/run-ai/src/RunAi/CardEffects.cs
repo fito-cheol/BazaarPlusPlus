@@ -1,0 +1,301 @@
+using System.Text.Json;
+
+namespace RunAi;
+
+/// <summary>
+/// 전투 밖에서 가진 카드가 일으키는 효과: 시간·날짜 시작, 만남 고르기(상인 방문), 판매.
+/// 근거는 카드 정의(Abilities·Tiers)다. 판매가(SellPrice) 올리기, 카드 주기, 플레이어 속성 바꾸기, 등급 올리기만 실행하고
+/// 나머지는 「못 푼 효과」로 세어 추정 비율에 넣는다.
+/// </summary>
+public sealed partial class Rules
+{
+    public const string HourStarted = "TTriggerOnHourStarted";
+    public const string DayStarted = "TTriggerOnDayStarted";
+    public const string EncounterSelected = "TTriggerOnEncounterSelected";
+    public const string CardSold = "TTriggerOnCardSold";
+
+    /// <summary>카드의 지금 판매가: 기본 판매가(카드 정의 값, 없으면 표준표) + 카드 효과로 오른 값.</summary>
+    public int SellPrice(Card c) => BaseSellPrice(c) + c.ValueBonus;
+
+    private int BaseSellPrice(Card c) => data.CardPrice(c.Template, c.Type == "Skill" ? "Skill" : "Item", c.Size, c.Tier, buy: false);
+
+    /// <summary>가진 카드 중 trigger에 반응하는 능력을 실행한다. subject는 판매처럼 대상 카드가 있는 발동에 쓴다.</summary>
+    public void FireOwned(RunState s, string trigger, Random rng, Card? subject = null, JsonElement encounter = default)
+    {
+        var cards = s.Items.Concat(s.Skills).ToList();
+        if (subject != null && !cards.Contains(subject))
+            cards.Add(subject);
+        foreach (var card in cards)
+        {
+            if (card != subject && !s.Items.Contains(card) && !s.Skills.Contains(card))
+                continue;
+            if (!data.HasCard(card.Template))
+                continue;
+            var def = data.Card(card.Template);
+            if (!def.TryGetProperty("Abilities", out var abilities) || abilities.ValueKind != JsonValueKind.Object)
+                continue;
+            var active = ActiveAbilityIds(def, card.Tier);
+            foreach (var ab in abilities.EnumerateObject())
+            {
+                if (!active.Contains(ab.Name))
+                    continue;
+                var a = ab.Value;
+                if (!Matches(a.GetProperty("Trigger"), trigger, card, subject, encounter))
+                    continue;
+                var where = GameData.Str(a, "ActiveIn");
+                if (where == "HandOnly" && card.Section is not ("Hand" or "Skill"))
+                    continue;
+                if (where == "StashOnly" && card.Section != "Stash")
+                    continue;
+                if (!PlayerPrerequisites(a, s, card))
+                    continue;
+                s.EffectsRun++;
+                RunCardAction(s, card, a.GetProperty("Action"), rng);
+            }
+        }
+    }
+
+    private static HashSet<string> ActiveAbilityIds(JsonElement def, int tier)
+    {
+        var ids = new HashSet<string>();
+        if (!def.TryGetProperty("Tiers", out var tiers) || tiers.ValueKind != JsonValueKind.Object)
+            return ids;
+        // 그 등급(없으면 바로 아래 등급)의 AbilityIds를 쓴다.
+        for (var t = tier; t >= 0 && ids.Count == 0; t--)
+            if (tiers.TryGetProperty(GameData.Tiers[t], out var level) && level.TryGetProperty("AbilityIds", out var list) && list.ValueKind == JsonValueKind.Array)
+                foreach (var x in list.EnumerateArray())
+                    ids.Add(x.GetString()!);
+        return ids;
+    }
+
+    private static bool Matches(JsonElement t, string trigger, Card card, Card? subject, JsonElement encounter)
+    {
+        var type = GameData.Str(t, "$type");
+        if (type == "TTriggerOr")
+            return t.TryGetProperty("Triggers", out var list) && list.ValueKind == JsonValueKind.Array
+                && list.EnumerateArray().Any(x => Matches(x, trigger, card, subject, encounter));
+        if (type != trigger)
+            return false;
+        switch (trigger)
+        {
+            case CardSold:
+                // 판매 발동은 「이 카드를 팔 때」(TTargetCardSelf)만 푼다.
+                return t.TryGetProperty("Subject", out var subj) && GameData.Str(subj, "$type") == "TTargetCardSelf" && card == subject;
+            case EncounterSelected:
+                if (!t.TryGetProperty("Conditions", out var cond) || cond.ValueKind != JsonValueKind.Object)
+                    return true;
+                if (GameData.Str(cond, "$type") != "TCardConditionalTag" || encounter.ValueKind != JsonValueKind.Object)
+                    return false;
+                var tags = GameData.Strs(encounter, "Tags");
+                return GameData.Strs(cond, "Tags").Any(tags.Contains);
+            default:
+                return true;
+        }
+    }
+
+    /// <summary>TPrerequisitePlayer(골드 비교 등)는 카드 값을 알아야 해서 여기서 푼다. 나머지는 Spawner 규칙을 쓴다.</summary>
+    private bool PlayerPrerequisites(JsonElement ability, RunState s, Card card)
+    {
+        if (!ability.TryGetProperty("Prerequisites", out var list) || list.ValueKind != JsonValueKind.Array)
+            return true;
+        foreach (var p in list.EnumerateArray())
+        {
+            if (GameData.Str(p, "$type") != "TPrerequisitePlayer")
+            {
+                s.EffectsEstimated++;
+                continue;
+            }
+            var subject = p.GetProperty("Subject");
+            if (!subject.TryGetProperty("Conditions", out var c) || GameData.Str(c, "$type") != "TPlayerConditionalAttribute")
+            {
+                s.EffectsEstimated++;
+                continue;
+            }
+            var have = GameData.Str(c, "Attribute") switch
+            {
+                "Gold" => s.Gold,
+                "Level" => s.Level,
+                "Income" => s.Income,
+                _ => int.MinValue,
+            };
+            if (have == int.MinValue)
+            {
+                s.EffectsEstimated++;
+                continue;
+            }
+            var want = CardValue(s, card, c.GetProperty("ComparisonValue"));
+            if (want is not { } w || !Spawner.Compare(have, GameData.Str(c, "ComparisonOperator"), w))
+                return false;
+        }
+        return true;
+    }
+
+    private void RunCardAction(RunState s, Card card, JsonElement action, Random rng)
+    {
+        switch (GameData.Str(action, "$type"))
+        {
+            case "TActionAnd":
+                if (action.TryGetProperty("Actions", out var list) && list.ValueKind == JsonValueKind.Array)
+                    foreach (var x in list.EnumerateArray())
+                        RunCardAction(s, card, x, rng);
+                return;
+            case "TActionCardModifyAttribute":
+            {
+                var targets = Targets(s, card, action.GetProperty("Target"));
+                var amount = CardValue(s, card, action.GetProperty("Value"));
+                if (GameData.Str(action, "AttributeType") != "SellPrice" || targets == null || amount == null
+                    || GameData.Str(action, "Operation") is not ("Add" or "Subtract"))
+                {
+                    s.EffectsEstimated++;
+                    return;
+                }
+                var delta = GameData.Str(action, "Operation") == "Subtract" ? -amount.Value : amount.Value;
+                foreach (var t in targets)
+                    t.ValueBonus = Math.Max(-BaseSellPrice(t), t.ValueBonus + delta);
+                return;
+            }
+            case "TActionGameSpawnCards":
+            {
+                var ctx = action.GetProperty("SpawnContext");
+                int? limit = ctx.TryGetProperty("Limit", out var lim) && lim.ValueKind == JsonValueKind.Object && GameData.Str(lim, "$type") != "TFixedValue"
+                    ? CardValue(s, card, lim) : null;
+                if (ctx.TryGetProperty("Limit", out lim) && lim.ValueKind == JsonValueKind.Object && GameData.Str(lim, "$type") != "TFixedValue" && limit == null)
+                {
+                    s.EffectsEstimated++;
+                    return;
+                }
+                var picks = SingleIdCopies(ctx, limit, card) ?? new Spawner(data).Run(ctx, s, rng, limit);
+                foreach (var p in picks)
+                {
+                    var type = GameData.Str(data.Card(p.Template), "Type");
+                    if (type == "Item")
+                    {
+                        if (!Gain(s, p.Template, p.Tier))
+                            s.LostToFullStash++;
+                    }
+                    else if (type == "Skill")
+                        s.Skills.Add(NewCard(s, p.Template, p.Tier, "Skill", -1));
+                }
+                return;
+            }
+            case "TActionPlayerModifyAttribute":
+            {
+                var amount = CardValue(s, card, action.GetProperty("Value"));
+                if (amount is not { } v || GameData.Str(action, "Operation") is not ("Add" or "Subtract"))
+                {
+                    s.EffectsEstimated++;
+                    return;
+                }
+                if (GameData.Str(action, "Operation") == "Subtract")
+                    v = -v;
+                switch (GameData.Str(action, "AttributeType"))
+                {
+                    case "Gold": s.Gold = Math.Max(0, s.Gold + v); break;
+                    case "Income": s.Income += v; break;
+                    case "Experience": s.Xp += v; break;
+                    case "Prestige": s.Prestige = Math.Min(StartPrestige, s.Prestige + v); break;
+                    case "HealthMax": s.HealthMax += v; break;
+                    default: s.EffectsEstimated++; break;
+                }
+                return;
+            }
+            case "TActionCardUpgrade":
+            {
+                var targets = Targets(s, card, action.GetProperty("Target"));
+                if (targets == null)
+                {
+                    s.EffectsEstimated++;
+                    return;
+                }
+                foreach (var t in targets.Where(t => t.Tier < data.TierRange(t.Template).High))
+                    t.Tier++;
+                return;
+            }
+            default:
+                s.EffectsEstimated++;
+                Spawner.Count("card action " + GameData.Str(action, "$type"));
+                return;
+        }
+    }
+
+    /// <summary>IdList 한 장짜리 묶음 + 개수 참조(예: 돼지저금통 → 판매가만큼 잔돈)는 그 카드를 개수만큼 준다.</summary>
+    private List<Spawner.Pick>? SingleIdCopies(JsonElement ctx, int? limit, Card card)
+    {
+        if (limit is not { } n || !ctx.TryGetProperty("Groups", out var groups) || groups.GetArrayLength() != 1)
+            return null;
+        var g = groups[0];
+        if (!g.TryGetProperty("Filters", out var filters) || filters.GetArrayLength() != 1 || GameData.Str(filters[0], "$type") != "TSpawnFilterIdList")
+            return null;
+        var ids = GameData.Strs(filters[0], "Ids");
+        if (ids.Count != 1 || !data.HasCard(ids[0]))
+            return null;
+        var inherit = ctx.TryGetProperty("Behaviors", out var bs) && bs.ValueKind == JsonValueKind.Array
+            && bs.EnumerateArray().Any(b => GameData.Str(b, "$type") == "TSpawnBehaviorInheritTier" && b.TryGetProperty("Inherits", out var i) && i.ValueKind == JsonValueKind.True);
+        var tier = inherit ? Math.Clamp(card.Tier, data.TierRange(ids[0]).Low, data.TierRange(ids[0]).High) : data.TierRange(ids[0]).Low;
+        return Enumerable.Range(0, Math.Max(0, n)).Select(_ => new Spawner.Pick(ids[0].ToLowerInvariant(), tier)).ToList();
+    }
+
+    /// <summary>자기 자신·왼쪽·오른쪽 카드 대상. 그 밖의 대상은 null(못 푼 효과).</summary>
+    private static List<Card>? Targets(RunState s, Card card, JsonElement target)
+    {
+        switch (GameData.Str(target, "$type"))
+        {
+            case "TTargetCardSelf":
+                return [card];
+            case "TTargetCardPositional":
+                var mode = GameData.Str(target, "TargetMode");
+                var row = s.Items.Where(i => i.Section == card.Section && i != card).ToList();
+                Card? pick = mode switch
+                {
+                    "LeftCard" => row.Where(i => i.Socket + i.Size == card.Socket).FirstOrDefault(),
+                    "RightCard" => row.Where(i => i.Socket == card.Socket + card.Size).FirstOrDefault(),
+                    _ => null,
+                };
+                if (mode is not ("LeftCard" or "RightCard"))
+                    return null;
+                var result = pick == null ? new List<Card>() : [pick];
+                if (target.TryGetProperty("IncludeOrigin", out var inc) && inc.ValueKind == JsonValueKind.True)
+                    result.Add(card);
+                return result;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>카드 문맥이 있는 값: 고정·범위·카드 속성 참조(곱하기·더하기 보정). 못 풀면 null.</summary>
+    private int? CardValue(RunState s, Card card, JsonElement v)
+    {
+        switch (GameData.Str(v, "$type"))
+        {
+            case "TFixedValue":
+                return (int)v.GetProperty("Value").GetDouble();
+            case "TReferenceValueCardAttribute":
+            {
+                if (GameData.Str(v.GetProperty("Target"), "$type") != "TTargetCardSelf")
+                    return null;
+                var name = GameData.Str(v, "AttributeType");
+                double baseValue = name == "SellPrice"
+                    ? SellPrice(card)
+                    : data.TierAttributes(card.Template, card.Tier).TryGetValue(name, out var a) ? a
+                    : v.TryGetProperty("DefaultValue", out var d) && d.ValueKind == JsonValueKind.Number ? d.GetDouble() : 0;
+                if (v.TryGetProperty("Modifier", out var m) && m.ValueKind == JsonValueKind.Object)
+                {
+                    var by = m.TryGetProperty("Value", out var mv) && GameData.Str(mv, "$type") == "TFixedValue" ? mv.GetProperty("Value").GetDouble() : double.NaN;
+                    if (double.IsNaN(by))
+                        return null;
+                    baseValue = GameData.Str(m, "ModifyMode") switch
+                    {
+                        "Multiply" => baseValue * by,
+                        "Add" => baseValue + by,
+                        _ => double.NaN,
+                    };
+                    if (double.IsNaN(baseValue))
+                        return null;
+                }
+                return (int)Math.Round(baseValue);
+            }
+            default:
+                return null;
+        }
+    }
+}

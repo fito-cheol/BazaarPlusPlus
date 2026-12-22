@@ -111,6 +111,21 @@ public class GameDataTests
         Assert.Equal(0, r.Victories + r.Defeats);
     }
 
+    [Fact]
+    public void Masterpiece_gains_sell_value_each_hour_even_in_the_stash()
+    {
+        var rules = MakeRules();
+        var s = rules.NewRun("Pygmalien", new Random(1));
+        // 걸작(Masterpiece) 실버: 시간마다 판매가 +2, 보관함에서도 작동(카드 정의 ActiveIn=HandAndStash).
+        var card = new Card { Id = "m", Template = "1e46dbf7-2fe0-4ec1-a657-c3c623eeca6e", Type = "Item", Tier = 1, Size = 2, Section = "Stash", Socket = 0 };
+        s.Items.Add(card);
+        var before = rules.SellPrice(card);
+        rules.FireOwned(s, Rules.HourStarted, new Random(1));
+        rules.FireOwned(s, Rules.HourStarted, new Random(1));
+        Assert.Equal(before + 4, rules.SellPrice(card));
+        Assert.Equal(0, s.EffectsEstimated);
+    }
+
     private sealed class Blocked : IFighter
     {
         public FightOutcome Fight(RunState run, Opponent opponent, Random rng) => new(null, "막힌 효과");

@@ -116,6 +116,14 @@ public sealed class GameData
         return table.TryGetProperty(Tiers[Math.Clamp(tier, 0, 4)], out var v) ? v.GetInt32() : 0;
     }
 
+    /// <summary>카드 한 장의 기본 가격: 카드 정의의 등급별 BuyPrice·SellPrice가 있으면 그 값, 없으면 표준 가격표.</summary>
+    public int CardPrice(string template, string type, int size, int tier, bool buy)
+    {
+        if (HasCard(template) && TierAttributes(template, tier).TryGetValue(buy ? "BuyPrice" : "SellPrice", out var own))
+            return own;
+        return Price(type, size, tier, buy);
+    }
+
     /// <summary>날짜별 아이템·스킬 등급 확률(ItemSkillSpawnTierPercantagesByDay). 20일 뒤는 20일 값.</summary>
     public double[] TierOdds(int day)
     {
