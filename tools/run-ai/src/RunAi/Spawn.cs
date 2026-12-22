@@ -60,12 +60,47 @@ public sealed class Spawner(GameData data)
                 i--;
                 continue;
             }
+            if (TierFirst(candidates, chosen, run, rng, queryBehaviors) is { } tf)
+            {
+                picks.Add(tf);
+                continue;
+            }
             var c = candidates[rng.Next(candidates.Count)];
             picks.Add(new Pick(c, RollTier(c, chosen, run, rng, queryBehaviors)));
         }
         if (limit is { } max && picks.Count > max)
             picks = picks.Take(max).ToList();
         return picks;
+    }
+
+    /// <summary>
+    /// 등급 먼저 뽑기. 근거(관리 세션 집계, 기록 8판·상점 215번·카드 645장): 골드로 나온 206장 중 골드 시작 카드가 111장으로
+    /// 카드를 똑같은 확률로 고를 때 예상(40장)보다 많다. 날짜 등급표로 등급을 먼저 굴리고, 그 등급에 나올 수 있는 카드 중
+    /// 시작 등급이 그 등급과 같은 카드에 가중치 2를 준다(게임의 실제 규칙은 미확인, 기록에 더 잘 맞는 추정).
+    /// 등급 고정 묶음·등급표 무시 묶음·아이템/스킬이 아닌 후보는 예전 방식. RUNAI_SHOP_OLD=1이면 예전 방식(개발용 비교).
+    /// </summary>
+    private Pick? TierFirst(List<string> candidates, JsonElement group, RunState run, Random rng, HashSet<string> queryBehaviors)
+    {
+        if (Environment.GetEnvironmentVariable("RUNAI_SHOP_OLD") == "1" || HasBehavior(group, "TSpawnBehaviorTier")
+            || HasBehavior(group, "TSpawnBehaviorIgnoreTierTable") || queryBehaviors.Contains("TSpawnBehaviorIgnoreTierTable")
+            || candidates.Any(c => GameData.Str(data.Card(c), "Type") is not ("Item" or "Skill")))
+            return null;
+        var odds = data.TierOdds(run.Day);
+        var roll = rng.NextDouble() * odds.Sum();
+        var tier = 0;
+        for (; tier < odds.Length - 1; tier++)
+            if ((roll -= odds[tier]) <= 0)
+                break;
+        var fit = candidates.Where(c => data.TierRange(c) is var r && r.Low <= tier && tier <= r.High).ToList();
+        if (fit.Count == 0)
+            return null;
+        var same = double.TryParse(Environment.GetEnvironmentVariable("RUNAI_TIER_W"), out var w) ? w : 2.0;
+        var weights = fit.Select(c => data.TierRange(c).Low == tier ? same : 1.0).ToList();
+        var x = rng.NextDouble() * weights.Sum();
+        for (var i = 0; i < fit.Count; i++)
+            if ((x -= weights[i]) <= 0)
+                return new Pick(fit[i], tier);
+        return new Pick(fit[^1], tier);
     }
 
     private static bool IsIdList(JsonElement g) =>

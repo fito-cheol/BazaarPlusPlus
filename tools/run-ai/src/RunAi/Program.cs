@@ -62,7 +62,7 @@ switch (args.FirstOrDefault())
         var sw = Stopwatch.StartNew();
         var gate = new object();
         // 판마다 에이전트를 새로 만들고(캐시 분리) 여러 판을 동시에 돌린다. 시드가 같으면 결과도 같다.
-        Parallel.For(from, to + 1, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 4) }, seed =>
+        Parallel.For(from, to + 1, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) }, seed =>
         {
             // 개발용: RUNAI_HERO로 영웅 하나만 돌린다(예: 피그 시작 비교). 시험용은 위에서 RUNAI_*를 막는다.
             var heroes = Environment.GetEnvironmentVariable("RUNAI_HERO") is { Length: > 0 } h ? [h] : Heroes;
@@ -103,10 +103,15 @@ switch (args.FirstOrDefault())
         var dummy = Path.GetFullPath(Path.Combine(local, "..", "..", "combat-sim", "dummy-targets.json"));
         return Review.Run(rules, fighter, agent, Path.Combine(local, "decisions"), Path.Combine(local, "review", DateTime.Now.ToString("yyyyMMdd-HHmm")), dummy);
     }
+    case "shopdist":
+    {
+        var (rules, _, _) = Load(test: false);
+        return ShopDist.Run(rules, Path.Combine(local, "decisions"));
+    }
     case "replay":
         return ReplayCheck.Run(new GameData(Path.Combine(local, "GameData.db")), Path.Combine(local, "decisions"));
     default:
-        Console.Error.WriteLine("사용법: prepare | smoke [agent] [seed] [hero] | play <agent> <dev|test> <from> <to> | replay | review | score <dev|test> <agents...>");
+        Console.Error.WriteLine("사용법: prepare | smoke [agent] [seed] [hero] | play <agent> <dev|test> <from> <to> | replay | review | shopdist | score <dev|test> <agents...>");
         return 2;
 }
 
