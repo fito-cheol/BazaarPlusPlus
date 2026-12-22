@@ -11,20 +11,24 @@ namespace RunAi;
 /// </summary>
 public static class BoardCompare
 {
-    private sealed record Board(string Source, string Hero, int Day, int Level, int HealthMax, List<CardData> Hand, List<CardData> Skills, string? Result);
+    private sealed record Board(string Source, string Hero, int Day, int Level, int HealthMax, List<CardData> Hand, List<CardData> Skills, string? Result, int? Gold = null);
 
     public static int Run(GameData data, OpponentPool fightPool, TenWinStats stats, string historyDb, string aiPlayFile, int[] days)
     {
         var boards = new List<Board>();
         var result = new Dictionary<string, string>();
+        var gold = new Dictionary<string, int>();
         using (var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = historyDb, Mode = SqliteOpenMode.ReadOnly }.ToString()))
         {
             db.Open();
             using var cmd = db.CreateCommand();
-            cmd.CommandText = "select battle_id, coalesce(result,''), coalesce(player_level,1) from battles";
+            cmd.CommandText = "select battle_id, coalesce(result,''), coalesce(player_gold,-1) from battles";
             using var r = cmd.ExecuteReader();
             while (r.Read())
+            {
                 result[r.GetString(0)] = r.GetString(1);
+                gold[r.GetString(0)] = r.GetInt32(2);
+            }
         }
         foreach (var o in OpponentPool.LoadSide(data, historyDb, "player"))
         {
@@ -33,7 +37,8 @@ public static class BoardCompare
             var hand = o.Cards.Where(c => c.Section == "Hand").Select(c => Player(c)).ToList();
             var skills = o.Cards.Where(c => c.Section != "Hand").Select(c => Player(c)).ToList();
             var level = Array.IndexOf(Rules.HealthByLevel, o.Attributes["HealthMax"]);
-            boards.Add(new("사용자", o.Hero, o.Day, level, o.Attributes["HealthMax"], hand, skills, result.GetValueOrDefault(o.BattleId)));
+            boards.Add(new("사용자", o.Hero, o.Day, level, o.Attributes["HealthMax"], hand, skills, result.GetValueOrDefault(o.BattleId),
+                gold.TryGetValue(o.BattleId, out var g) && g >= 0 ? g : null));
         }
         var line = new Regex(@"^D(\d+) PvP 보드 Lv(\d+) 체력(\d+): (.*) \| (.*)$");
         var outcome = new Regex(@"^D(\d+) PvP vs .*: (승|패)");
@@ -51,12 +56,14 @@ public static class BoardCompare
                 List<CardData> Parse(string text, string section) => text.Split(';', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Split(':'))
                     .Select(p => Opponent.MakeCard(data, $"p{n++}", p[0], int.Parse(p[1]), true, section, p.Length > 2 ? int.Parse(p[2]) : -1)).ToList();
                 var res = log.Skip(i + 1).Select(x => outcome.Match(x)).FirstOrDefault(x => x.Success);
+                var goldLine = log.Take(i).Reverse().Select(x => Regex.Match(x, @"^D\d+H\d+ \w+ 금(\d+) ")).FirstOrDefault(x => x.Success);
                 boards.Add(new("AI", hero, int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value),
-                    Parse(m.Groups[4].Value, "Hand"), Parse(m.Groups[5].Value, "Skill"), res == null ? null : res.Groups[2].Value == "승" ? "win" : "loss"));
+                    Parse(m.Groups[4].Value, "Hand"), Parse(m.Groups[5].Value, "Skill"), res == null ? null : res.Groups[2].Value == "승" ? "win" : "loss",
+                    goldLine == null ? null : int.Parse(goldLine.Groups[1].Value)));
             }
         }
-        Console.WriteLine("| 날 | 보드 | 수 | 실제 승 | 가상 전투 승률 | 준 피해(상대 체력 비율) | 받은 피해(내 체력 비율) | 끝난 시간(초) | 찬 칸 | 손 카드 | 평균 등급 | 산 값 합 | 스킬 | 인챈트 | 최대 체력 | 10승 쌍 비율 |");
-        Console.WriteLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+        Console.WriteLine("| 날 | 보드 | 수 | 실제 승 | 가상 전투 승률 | 준 피해(상대 체력 비율) | 받은 피해(내 체력 비율) | 끝난 시간(초) | 찬 칸 | 손 카드 | 평균 등급 | 산 값 합 | 스킬 | 인챈트 | 최대 체력 | 10승 쌍 비율 | 오라 손 카드 |");
+        Console.WriteLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         foreach (var day in days)
             foreach (var src in new[] { "사용자", "AI" })
             {
@@ -78,8 +85,21 @@ public static class BoardCompare
                     + $"{Avg(items.SelectMany(h => h).Select(c => (double)Tr(c.Tier))):F2} | "
                     + $"{Avg(items.Select(h => (double)h.Sum(c => data.CardPrice(c.Template, "Item", Sz(c.Size), Tr(c.Tier), buy: true)))):F0} | "
                     + $"{Avg(bs.Select(b => (double)b.Skills.Count)):F1} | {Avg(items.Select(h => (double)h.Count(c => c.Enchant != null))):F1} | "
-                    + $"{Avg(bs.Select(b => (double)b.HealthMax)):F0} | {Avg(bs.Select(b => Pairs(stats, b))):P0} |");
+                    + $"{Avg(bs.Select(b => (double)b.HealthMax)):F0} | {Avg(bs.Select(b => Pairs(stats, b))):P0} | {Avg(items.Select(h => (double)h.Count(c => HasAura(data, c.Template)))):F1} |");
             }
+        if (Environment.GetEnvironmentVariable("RUNAI_BOARD_LIST") is { Length: > 0 } listDay)
+        {
+            Console.WriteLine();
+            foreach (var src in new[] { "사용자", "AI" })
+                foreach (var b in boards.Where(b => b.Source == src && b.Day == int.Parse(listDay)).Take(5))
+                {
+                    var f = Fight(data, b, fightPool).Where(x => x.Win != null).ToList();
+                    string Card(CardData c) => $"{c.Name}[{c.Tier[0]}]@{c.Socket}";
+                    Console.WriteLine($"- {src} {b.Hero} {b.Day}일 Lv{b.Level} 체력{b.HealthMax} 남은 골드 {b.Gold?.ToString() ?? "?"} 실제 {b.Result ?? "?"} | 가상 승률 {(f.Count == 0 ? double.NaN : f.Count(x => x.Win == true) / (double)f.Count):P0}({f.Count}전), 준 피해 {(f.Count == 0 ? 0 : f.Average(x => x.Dealt)):F2}");
+                    Console.WriteLine($"  손: {string.Join(", ", b.Hand.OrderBy(c => c.Socket).Select(Card))}");
+                    Console.WriteLine($"  스킬: {(b.Skills.Count == 0 ? "없음" : string.Join(", ", b.Skills.Select(c => $"{c.Name}[{c.Tier[0]}]")))}");
+                }
+        }
         if (Environment.GetEnvironmentVariable("RUNAI_BOARD_MODES") == "1")
         {
             Console.WriteLine();
@@ -104,6 +124,12 @@ public static class BoardCompare
         Console.WriteLine("10승 쌍 비율: 손 카드 두 장의 쌍 중 그 영웅 10승 빌드 하나에 함께 들어 있는 쌍의 비율. AI 보드에는 인챈트·버프 속성이 없다(가상 판이 모델링하지 않음).");
         return 0;
     }
+
+    /// <summary>속성을 바꾸는 오라(카드·플레이어)를 하나라도 가진 카드.</summary>
+    private static bool HasAura(GameData data, string template) =>
+        data.Card(template).TryGetProperty("Auras", out var auras) && auras.ValueKind == System.Text.Json.JsonValueKind.Object
+        && auras.EnumerateObject().Any(a => a.Value.TryGetProperty("Action", out var act)
+            && GameData.Str(act, "$type") is "TAuraActionCardModifyAttribute" or "TAuraActionPlayerModifyAttribute");
 
     private static int Sz(string size) => size switch { "Medium" => 2, "Large" => 3, _ => 1 };
     private static int Tr(string tier) => Math.Max(0, Array.IndexOf(GameData.Tiers, tier));
