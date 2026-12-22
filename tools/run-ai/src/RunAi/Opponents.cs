@@ -109,15 +109,27 @@ public sealed class OpponentPool
         return result.Take(count).ToList();
     }
 
+    /// <summary>
+    /// 끝난 판의 PvP 상대 보드. RUNAI_SELF_BOARDS=1이면 사용자 자신의 같은 전투 보드(player_hand_json·player_skills_json,
+    /// 체력은 player_level)도 상대로 더한다. 어느 갈래(연습·앞보기·시험)에 드는지는 상대와 같이 그 판(SourceRun)으로 정한다.
+    /// </summary>
     public static OpponentPool Load(GameData data, string historyDb)
+    {
+        var list = Load(data, historyDb, "opponent");
+        if (Environment.GetEnvironmentVariable("RUNAI_SELF_BOARDS") == "1")
+            list.AddRange(Load(data, historyDb, "player"));
+        return new OpponentPool(list);
+    }
+
+    private static List<Opponent> Load(GameData data, string historyDb, string side)
     {
         using var db = new SqliteConnection(
             new SqliteConnectionStringBuilder { DataSource = historyDb, Mode = SqliteOpenMode.ReadOnly }.ToString());
         db.Open();
         using var command = db.CreateCommand();
-        command.CommandText = """
-            select b.battle_id, coalesce(b.run_id,''), coalesce(b.day,0), coalesce(b.opponent_hero,''), coalesce(b.opponent_level,1),
-                   s.opponent_hand_json, s.opponent_skills_json
+        command.CommandText = $"""
+            select b.battle_id, coalesce(b.run_id,''), coalesce(b.day,0), coalesce(b.{side}_hero,''), coalesce(b.{side}_level,1),
+                   s.{side}_hand_json, s.{side}_skills_json
             from battles b join battle_snapshots s on s.battle_id = b.battle_id
             join runs r on r.run_id = b.run_id
             where b.combat_kind = 'PVPCombat' and r.status in ('completed', 'abandoned')
@@ -132,7 +144,7 @@ public sealed class OpponentPool
             var level = reader.GetInt32(4);
             var o = new Opponent
             {
-                Label = id[..6], Hero = reader.GetString(3), Day = reader.GetInt32(2), SourceRun = run.Length >= 8 ? run[..8] : run,
+                Label = (side == "player" ? "자기" : "") + id[..6], Hero = reader.GetString(3), Day = reader.GetInt32(2), SourceRun = run.Length >= 8 ? run[..8] : run,
             };
             var hp = Rules.HealthByLevel[Math.Clamp(level, 1, Rules.HealthByLevel.Length - 1)];
             o.Attributes = new() { ["Health"] = hp, ["HealthMax"] = hp, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 };
@@ -164,6 +176,6 @@ public sealed class OpponentPool
             }
             list.Add(o);
         }
-        return new OpponentPool(list);
+        return list;
     }
 }
