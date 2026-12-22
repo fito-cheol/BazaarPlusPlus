@@ -525,12 +525,34 @@ public sealed class Compiler(Engine engine)
                 var op = Text(e, "ComparisonOperator");
                 var day = e.GetProperty("CurrentDay").GetInt32();
                 return _ => Compare(op, engine.Day, day);
+            case "TRunConditionalCurrentEncounter":
+            {
+                // 전투 중 「지금 만남」은 그 전투다. 정의에 나오는 조건은 상인(Merchant 태그)과 상인·사건 만남 카드 id뿐이라
+                // 전투 중에는 거짓으로 본다. 다른 모양의 조건은 계산 불가로 둔다.
+                var notCombat = MerchantOnly(e.GetProperty("Conditions"));
+                var negate = !Missing(e, "IsNot", out var n) && n.GetBoolean();
+                return _ => notCombat ? negate : throw new UnsupportedEffectException("판 조건 TRunConditionalCurrentEncounter");
+            }
             case "TRunConditionalPlayerHero":
                 var heroes = Strings(e, "Heroes");
                 return _ => heroes.Contains(engine.Player.Hero);
             case var type:
                 return _ => throw new UnsupportedEffectException($"판 조건 {type}");
         }
+    }
+
+    /// <summary>조건이 「상인 태그」 또는 전투가 아닌 만남 카드 id로만 되어 있고 IsNot이 없으면 true.</summary>
+    private bool MerchantOnly(JsonElement c)
+    {
+        if (!Missing(c, "IsNot", out var n) && n.GetBoolean())
+            return false;
+        return Type(c) switch
+        {
+            "TCardConditionalOr" => c.GetProperty("Conditions").EnumerateArray().All(MerchantOnly),
+            "TCardConditionalTag" => Strings(c, "Tags").All(t => t == "Merchant"),
+            "TCardConditionalId" => !Missing(c, "Id", out var id) && engine.CardType(id.GetString()!) == "EventEncounter",
+            _ => false,
+        };
     }
 
     // ---- 발동 조건 ----
@@ -554,6 +576,7 @@ public sealed class Compiler(Engine engine)
         "CardSlowed", "CardFrozen", "CardCharged", "CardReloaded", "CardStartedFlying", "CardStoppedFlying",
         "CardPerformedDestruction", "CardDisabled", "CardPerformedRepair", "CardRepaired", "BeforeCardDestroyed",
         "FightStarted", "PlayerAttributeChanged", "PlayerEnraged", "PlayerEnrageEnded", "PlayerDied", "Sandstorm",
+        "PlayerDamaged",
     ];
 
     /// <summary>원인이 되는 효과(파괴·변신·강화 등)가 나오면 그 효과에서 먼저 「계산 불가」가 되는 이벤트.</summary>
@@ -593,6 +616,16 @@ public sealed class Compiler(Engine engine)
             return (kinds, (_, _) => throw new UnsupportedEffectException($"발동 {type}"));
         var change = Missing(e, "ChangeType", out var ct) ? "Any" : ct.GetString();
         bool Changed(double delta) => change switch { "Gain" => delta > 0, "Loss" => delta < 0, _ => true };
+        if (kind == "PlayerDamaged")
+        {
+            // 직접 피해(카드 피해·모래폭풍)를 받았을 때. 화상·독 틱은 넣지 않았다(카드 정의만, 미확인).
+            if (!Missing(e, "Source", out _))
+                return (kinds, (_, _) => throw new UnsupportedEffectException($"발동 {type}(피해 출처)"));
+            var damaged = Players(subject);
+            var op = Missing(e, "ComparisonOperator", out var o) ? "GreaterThan" : o.GetString()!;
+            var threshold = Missing(e, "ComparisonAmount", out var t) ? 0 : t.GetDouble();
+            return (kinds, (c, ev) => ev.Player != null && damaged(c).Contains(ev.Player) && Compare(op, ev.Delta, threshold));
+        }
         if (Type(subject).StartsWith("TTargetPlayer"))
         {
             var players = Players(subject);

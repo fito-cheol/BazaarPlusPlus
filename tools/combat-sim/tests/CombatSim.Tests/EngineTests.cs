@@ -206,6 +206,18 @@ public class EngineTests
     }
 
     [Fact]
+    public void 피해를_받으면_피해_시_발동이_나간다()
+    {
+        var damaged = """{"$type":"TTriggerOnPlayerDamaged","Subject":{"$type":"TTargetPlayerRelative","TargetMode":"Self"},"ComparisonAmount":0,"ComparisonOperator":"GreaterThan"}""";
+        var definitions = new Dictionary<string, string> { ["hit"] = Definition(Ability(Fired, Damage)), ["back"] = Definition(Ability(damaged, Damage)) };
+        var opponent = Card("o", "hit", false, attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 5)]);
+        var alone = Run(definitions, [opponent]).Trace.Count(t => t.Type == "TActionPlayerDamage");
+        var both = Run(definitions, [opponent, Card("b", "back", attrs: [("DamageAmount", 3)])]).Trace.Count(t => t.Type == "TActionPlayerDamage");
+        Assert.True(alone > 0);
+        Assert.True(both > alone);
+    }
+
+    [Fact]
     public void 화상_제거는_제거량만큼_줄이고_0_아래로_내리지_않는다()
     {
         var definitions = new Dictionary<string, string>
