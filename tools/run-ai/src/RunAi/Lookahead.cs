@@ -37,6 +37,37 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         UseGoldTable ? GoldTable.Value(s.Day, s.Hour + 1, gold) : gold * GoldWeightAt(s.Day);
 
     /// <summary>
+    /// 목표 빌드에 가까운 정도(RUNAI_BUILD_FIT, 판 가치에 더하는 무게, 기본 0 = 끔). 손과 보관함 카드로 TenWinFitAdvisor.Rank와 같은 방법
+    /// (드문 공유 카드에 큰 점수, 가장 가까운 10승 빌드 40개, 공유 중앙값 2장 미만이면 영웅 전체)으로 빌드를 고르고,
+    /// 카드마다 「그 빌드들에 든 비율 × 크기 × 등급 계수((등급+1)/4, Diamond 이상 1)」를 더해 40(10칸 × Diamond)으로 나눈다(0~1).
+    /// 가진 카드가 0~1종이면 0. 판 가치에 들어가므로 상점·보상·만남·팔기·칸 만들기에 모두 쓰인다.
+    /// 무게 예: Bronze 작은 카드가 빌드 절반에 들면 1×0.25×0.5/40 = 0.0031 → 무게 10이면 0.031, 30이면 0.094(골드 5 = 0.015).
+    /// </summary>
+    public double BuildFitWeight { get; init; } = Knob("RUNAI_BUILD_FIT", 0);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, double> _fitCache = new();
+
+    public double BuildFit(RunState s)
+    {
+        var cards = s.Items.Where(i => i.Section is "Hand" or "Stash").ToList();
+        var owned = cards.Select(i => Guid.TryParse(i.Template, out var g) ? g : Guid.Empty).Where(g => g != Guid.Empty).Distinct().ToList();
+        if (owned.Count < 2)
+            return 0;
+        var key = s.Hero + "|" + string.Join(",", cards.Select(i => $"{i.Template[..8]}{i.Tier}{i.Size}").Order());
+        return _fitCache.GetOrAdd(key, _ =>
+        {
+            var builds = stats.HeroBuilds(s.Hero);
+            if (builds.Count == 0)
+                return 0;
+            var rank = BazaarPlusPlus.Game.ChoiceGuide.TenWinFitAdvisor.Rank(builds, owned, owned);
+            var share = rank.Fits.ToDictionary(f => f.TemplateId, f => f.SampleCount == 0 ? 0 : f.MatchCount / (double)f.SampleCount);
+            var sum = cards.Sum(i => Guid.TryParse(i.Template, out var g) && share.TryGetValue(g, out var p)
+                ? p * i.Size * Math.Min(1.0, (i.Tier + 1) / 4.0) : 0);
+            return Math.Min(1.0, sum / 40.0);
+        });
+    }
+
+    /// <summary>
     /// 수입의 가치(RUNAI_INCOME_VALUE=1, 기본 끔). 켜면 판 가치에 수입 × 남은 날 수 × 골드 1의 가치를 더한다.
     /// 남은 날 수: 새 기준 a(ai-a3, 시드 1~100)에서 그날까지 간 판이 평균 며칠 더 갔는지(마지막 날 − 그날). 9일 이후는 판이 적다(10·5·3·2판).
     /// </summary>
@@ -494,7 +525,8 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             return (null, detail.Reason);
         var stashValue = s.Items.Where(i => i.Section == "Stash").Sum(i => (i.Tier + 1) * i.Size) * 0.002;
         return (score + GoldValue(s, s.Gold) + s.Level * 0.01 + stashValue + s.Pending.Count * 0.02
-            + TiedWeight * Tied(s) + GrowthWeight * Growth(s) + RuleBonus(s) + IncomeWorth(s), null);
+            + TiedWeight * Tied(s) + GrowthWeight * Growth(s) + RuleBonus(s) + IncomeWorth(s)
+            + (BuildFitWeight > 0 ? BuildFitWeight * BuildFit(s) : 0), null);
     }
 
     private int Tied(RunState s) => s.Items.Sum(rules.SellPrice);
