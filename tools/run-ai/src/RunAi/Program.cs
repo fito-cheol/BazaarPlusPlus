@@ -4,13 +4,15 @@ using RunAi;
 
 var root = FindRoot();
 var local = Path.Combine(root, "local");
-// 사용자가 이 PC를 같이 쓴다: 우선순위를 낮추고, 동시에 도는 판 수를 줄인다(RUNAI_CORES, 기본 8, 게임이 켜져 있으면 4).
+// 사용자가 이 PC를 같이 쓴다: 우선순위를 낮추고, 동시에 도는 판 수를 줄인다.
+// RUNAI_CORES가 없으면 낮 8, 23시~07시 12. 판 하나를 시작할 때마다 게임이 켜져 있는지 보고, 켜져 있으면 새로 시작하는 판을 4개까지로 묶는다.
 try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+static bool GameOn() => Process.GetProcesses().Any(p => { try { return p.ProcessName.Contains("Bazaar", StringComparison.OrdinalIgnoreCase); } catch { return false; } });
 static int Cores()
 {
-    var asked = int.TryParse(Environment.GetEnvironmentVariable("RUNAI_CORES"), out var n) && n > 0 ? n : 8;
-    var gameOn = Process.GetProcesses().Any(p => { try { return p.ProcessName.Contains("Bazaar", StringComparison.OrdinalIgnoreCase); } catch { return false; } });
-    return Math.Max(1, gameOn ? Math.Min(asked, 4) : asked);
+    var hour = DateTime.Now.Hour;
+    var asked = int.TryParse(Environment.GetEnvironmentVariable("RUNAI_CORES"), out var n) && n > 0 ? n : (hour >= 23 || hour < 7 ? 12 : 8);
+    return Math.Max(1, GameOn() ? Math.Min(asked, 4) : asked);
 }
 var gameDir = Environment.GetEnvironmentVariable("BAZAAR_GAME_PATH")
     ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Tempo Launcher - Beta", "game");
@@ -69,13 +71,26 @@ switch (args.FirstOrDefault())
         using var w = new StreamWriter(path);
         var sw = Stopwatch.StartNew();
         var gate = new object();
+        var gameGate = new SemaphoreSlim(4);
         // 판마다 에이전트를 새로 만들고(캐시 분리) 여러 판을 동시에 돌린다. 시드가 같으면 결과도 같다.
         Parallel.For(from, to + 1, new ParallelOptions { MaxDegreeOfParallelism = Cores() }, seed =>
         {
             // 개발용: RUNAI_HERO로 영웅 하나만 돌린다(예: 피그 시작 비교). 시험용은 위에서 RUNAI_*를 막는다.
             var heroes = Environment.GetEnvironmentVariable("RUNAI_HERO") is { Length: > 0 } h ? [h] : Heroes;
             var hero = heroes[seed % heroes.Length];
-            var r = Runner.Play(rules, MakeAgent(agentName, rules, fighter), fighter, seed, hero, keepLog: true);
+            var gated = GameOn();
+            if (gated)
+                gameGate.Wait();
+            RunResult r;
+            try
+            {
+                r = Runner.Play(rules, MakeAgent(agentName, rules, fighter), fighter, seed, hero, keepLog: true);
+            }
+            finally
+            {
+                if (gated)
+                    gameGate.Release();
+            }
             lock (gate)
             {
                 w.WriteLine(JsonSerializer.Serialize(r, json));

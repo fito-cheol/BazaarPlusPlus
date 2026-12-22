@@ -23,7 +23,13 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     public int GoldUntil { get; init; } = Knob("RUNAI_GOLD_UNTIL", 0);
 
     /// <summary>골드 가치 표를 쓸지(RUNAI_GOLD_TABLE=1). 켜면 판 가치의 골드 부분 = V(날, 다음 시간, 골드)(data/gold-value.tsv).</summary>
-    public bool UseGoldTable { get; init; } = Knob("RUNAI_GOLD_TABLE", 0) == 1;
+    public bool UseGoldTable { get; init; } = Knob("RUNAI_GOLD_TABLE", 0) == 1 && RequireTable();
+
+    private static bool RequireTable()
+    {
+        GoldTable.RequireFull();
+        return true;
+    }
 
     /// <summary>판 가치에 넣는 골드 가치. 표를 쓰면 이 시간이 지난 뒤 남은 상점에서 그 골드로 얻을 기대 이득, 아니면 골드 × 가중치.</summary>
     private double GoldValue(RunState s, int gold) =>
@@ -163,6 +169,9 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             _shopKey = key;
             _rerolls = 0;
             _room = null;
+            _shopVisit++;
+            _decisionInDraw = 0;
+            _drawSeen = 0;
         }
         // 칸 만들기 계획을 이어서 한다: 남은 카드를 팔고, 다 팔았으면 그 아이템을 산다.
         if (_room is { } roomPlan && roomPlan.Key == key && s.Phase is Phase.Shop or Phase.Pick)
@@ -295,9 +304,20 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     /// 표를 만드는 판은 골드 가치 0(RUNAI_GOLD_PERMILLE=0)으로 돌려 이득에 골드가 섞이지 않게 한다.
     /// </summary>
     public static readonly System.Collections.Concurrent.ConcurrentQueue<string> ShopRecords = new();
+    private static int _nextRun;
+    private readonly int _runId = Interlocked.Increment(ref _nextRun);
+    private int _shopVisit, _decisionInDraw, _drawSeen;
 
     private void RecordShop(RunState s, double bv, int opponents, int seeds)
     {
+        // 상점 번호(_shopVisit), 몇 번째 뽑기인지(새로고침 횟수, draw), 그 뽑기 안에서 몇 번째 결정인지(decision).
+        // 표는 draw=0·decision=0만 「들어간 상점」으로 세고, decision=0인 줄만 새로 뽑힌 카드 묶음으로 쓴다.
+        if (_rerolls != _drawSeen)
+        {
+            _drawSeen = _rerolls;
+            _decisionInDraw = 0;
+        }
+        var decision = _decisionInDraw++;
         var offers = new List<object>();
         for (var i = 0; i < s.Offers.Count; i++)
         {
@@ -318,6 +338,7 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         }
         ShopRecords.Enqueue(System.Text.Json.JsonSerializer.Serialize(new
         {
+            run = _runId, shop = _shopVisit, draw = _rerolls, decision,
             hero = s.Hero, day = s.Day, hour = s.Hour, gold = s.Gold, income = s.Income,
             reroll = s.RerollQuery != null ? s.RerollCost : (int?)null, offers,
         }));

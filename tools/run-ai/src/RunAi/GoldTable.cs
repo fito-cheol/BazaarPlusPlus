@@ -10,6 +10,18 @@ public static class GoldTable
 
     public static string? PathOverride { get; set; }
 
+    /// <summary>표를 만든 판 수(파일의 「#runs」 줄). 판에 쓸 때는 50판 이상으로 만든 표만 받는다(시험용 표로 재는 실수를 막음).</summary>
+    public static int Runs { get; private set; }
+
+    public const int MinRuns = 50;
+
+    public static void RequireFull()
+    {
+        _ = Rows.Value;
+        if (Runs < MinRuns)
+            throw new InvalidOperationException($"골드 가치 표가 {Runs}판으로 만들어져 있습니다({MinRuns}판 미만). 시드 201~300 기록으로 다시 만드세요.");
+    }
+
     public static double Value(int day, int hour, int gold)
     {
         var rows = Rows.Value;
@@ -35,6 +47,8 @@ public static class GoldTable
         var rows = new Dictionary<(int, int), double[]>();
         foreach (var line in File.ReadLines(path))
         {
+            if (line.StartsWith("#runs\t"))
+                Runs = int.Parse(line.Split('\t')[1]);
             if (line.StartsWith('#') || line.StartsWith("day"))
                 continue;
             var f = line.Split('\t');
