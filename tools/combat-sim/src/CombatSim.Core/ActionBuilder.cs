@@ -188,6 +188,18 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
                     Performed(card, id, type, list, "CardPerformedReload", "CardReloaded");
                 };
             }
+            case "TActionCardTransform" when !Compiler.Missing(action, "SpawnContext", out _) && !Compiler.Missing(action, "Target", out _):
+            {
+                var targets = compiler.Cards(action.GetProperty("Target"), _ => Count(card, "TransformTargets"), null, id);
+                var pick = Spawn(action.GetProperty("SpawnContext"), out var inheritTier, out var inheritEnchant);
+                return c =>
+                {
+                    var list = targets(c);
+                    foreach (var target in list)
+                        engine.Transform(target, pick(c), inheritTier, inheritEnchant);
+                    Traced(card, id, type, list.Select(x => x.Id).ToList());
+                };
+            }
             case "TActionCardEnchant":
             {
                 // 정해진 인챈트를 붙인다. 이미 다른 인챈트가 있는 카드에 덮어쓰는 경우는 규칙을 몰라 계산 불가로 둔다.
@@ -398,4 +410,113 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
 
     private void Traced(Card card, string id, string type, IReadOnlyList<string> targets) =>
         engine.Trace?.Invoke(engine.Frame, card, id, type, targets);
+
+    private static readonly HashSet<string> KnownBehaviors =
+    [
+        "TSpawnBehaviorAllowDuplicates", "TSpawnBehaviorAllowPlayerDuplicates", "TSpawnBehaviorIgnoreHero",
+        "TSpawnBehaviorIgnoreTierTable", "TSpawnBehaviorInheritTier", "TSpawnBehaviorInheritEnchantment",
+    ];
+
+    /// <summary>
+    /// 변신으로 생길 카드 정의 id를 고른다. 묶음(Group)은 Sequential이면 전제가 맞는 첫 묶음, Random이면 무게 비율로 하나.
+    /// 조건 검색 후보는 같은 확률로 고른다(카드 정의만, 미확인). 정해지지 않은 동작은 계산 불가다.
+    /// </summary>
+    private Func<Context, IReadOnlyList<string>> Spawn(JsonElement context, out bool? inheritTier, out bool? inheritEnchant)
+    {
+        inheritTier = null;
+        inheritEnchant = null;
+        if (Compiler.Type(context) != "TSpawnContextQuery")
+            return _ => throw new UnsupportedEffectException($"변신 {Compiler.Type(context)}");
+        if (!Compiler.Missing(context, "Behaviors", out var behaviors))
+            foreach (var behavior in behaviors.EnumerateArray())
+            {
+                var kind = Compiler.Type(behavior);
+                if (!KnownBehaviors.Contains(kind))
+                    return _ => throw new UnsupportedEffectException($"변신 동작 {kind}");
+                if (kind == "TSpawnBehaviorInheritTier")
+                    inheritTier = behavior.GetProperty("Inherits").GetBoolean();
+                if (kind == "TSpawnBehaviorInheritEnchantment")
+                    inheritEnchant = behavior.GetProperty("Inherits").GetBoolean();
+            }
+        var limit = Compiler.Missing(context, "Limit", out var l) ? (ValueFunc)(_ => 1) : compiler.Value(l);
+        var sequential = Compiler.Missing(context, "SelectionMethod", out var sm) || sm.GetString() == "Sequential";
+        var groups = context.GetProperty("Groups").EnumerateArray().Select(g =>
+        (
+            Weight: Compiler.Missing(g, "RandomWeight", out var w) ? 1 : w.GetDouble(),
+            Ready: compiler.Prerequisites(g),
+            Candidates: Candidates(g.GetProperty("Filters"))
+        )).ToList();
+        return c =>
+        {
+            var count = (int)limit(c);
+            var picked = new List<string>();
+            for (var n = 0; n < count; n++)
+            {
+                var open = groups.Where(g => g.Ready(c)).ToList();
+                if (open.Count == 0)
+                    break;
+                var group = open[0];
+                if (!sequential)
+                {
+                    var total = open.Sum(g => g.Weight);
+                    var roll = engine.Random.NextDouble() * total;
+                    group = open.First(g => (roll -= g.Weight) < 0 || g == open[^1]);
+                }
+                var candidates = group.Candidates(c);
+                if (candidates.Count == 0)
+                    break;
+                picked.Add(candidates[engine.Random.Next(candidates.Count)]);
+            }
+            return picked;
+        };
+    }
+
+    private Func<Context, List<string>> Candidates(JsonElement filters)
+    {
+        var parts = filters.EnumerateArray().Select(filter => Compiler.Type(filter) switch
+        {
+            "TSpawnFilterIdList" => (Func<Context, List<string>>)(_ => [.. filter.GetProperty("Ids").EnumerateArray().Select(x => x.GetString()!)]),
+            "TSpawnFilterTarget" => Target(compiler.Cards(filter.GetProperty("Target"))),
+            "TSpawnFilterQuery" => Query(filter.GetProperty("Constraints")),
+            var other => _ => throw new UnsupportedEffectException($"변신 후보 {other}"),
+        }).ToList();
+        return c => parts.Count == 1 ? parts[0](c) : [.. parts.Select(p => p(c)).Aggregate((a, b) => [.. a.Intersect(b)])];
+    }
+
+    private static Func<Context, List<string>> Target(CardTarget cards) => c => [.. cards(c).Select(x => x.Data.Template)];
+
+    private Func<Context, List<string>> Query(JsonElement constraint)
+    {
+        var test = Constraint(constraint);
+        List<string>? cache = null;
+        return _ => cache ??= [.. engine.Definitions().Where(d => !d.Definition.GetProperty("InternalName").GetString()!.StartsWith('[') && test(d.Definition)).Select(d => d.Id)];
+    }
+
+    private static Func<JsonElement, bool> Constraint(JsonElement e)
+    {
+        var not = !Compiler.Missing(e, "IsNot", out var n) && n.GetBoolean();
+        Func<JsonElement, bool> test = Compiler.Type(e) switch
+        {
+            "ConstraintAnd" => All(e, all: true),
+            "ConstraintOr" => All(e, all: false),
+            "ConstraintCardType" => d => Compiler.Strings(e, "Types").Contains(d.GetProperty("Type").GetString()!),
+            "ConstraintSize" => d => Compiler.Strings(e, "Sizes").Contains(d.GetProperty("Size").GetString()!),
+            "ConstraintTag" => d => Compiler.Strings(d, "Tags").Overlaps(Compiler.Strings(e, "Tags")),
+            "ConstraintHiddenTag" => d => Compiler.Strings(d, "HiddenTags").Overlaps(Compiler.Strings(e, "Tags")),
+            "ConstraintHero" => d => Compiler.Strings(d, "Heroes").Overlaps(Compiler.Strings(e, "Heroes")),
+            "ConstraintId" => _ => throw new UnsupportedEffectException("변신 검색 조건 ConstraintId"),
+            // 등급 조건은 그 카드의 시작 등급으로 본다(카드 정의만, 미확인).
+            "ConstraintTier" => d => Compiler.Strings(e, "Tiers").Contains(d.GetProperty("StartingTier").GetString()!),
+            "ConstraintEnchantmentEligible" => d => d.TryGetProperty("Enchantments", out var all) && all.ValueKind == JsonValueKind.Object
+                && Compiler.Strings(e, "Enchantments").Any(x => all.TryGetProperty(x, out _)),
+            var other => _ => throw new UnsupportedEffectException($"변신 검색 조건 {other}"),
+        };
+        return not ? d => !test(d) : test;
+    }
+
+    private static Func<JsonElement, bool> All(JsonElement e, bool all)
+    {
+        var parts = e.GetProperty("Constraints").EnumerateArray().Select(Constraint).ToList();
+        return all ? d => parts.All(p => p(d)) : d => parts.Any(p => p(d));
+    }
 }

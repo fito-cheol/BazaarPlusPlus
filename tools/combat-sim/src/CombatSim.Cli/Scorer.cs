@@ -8,8 +8,15 @@ public sealed record Prediction(
     string Id, bool ActualWin, int ActualFrames, double WinRate, int Frames, int Low, int High,
     double UnsupportedRate, List<string> Reasons)
 {
-    /// <summary>반복 계산의 5%를 넘게 막히면 전투 전체를 「계산 불가」로 본다.</summary>
-    public bool Computable => UnsupportedRate <= 0.05;
+    public double MinWinRate { get; init; } = WinRate;
+    public double MaxWinRate { get; init; } = WinRate;
+    public int TransformedRuns { get; init; }
+
+    /// <summary>변신 가정 조합끼리 승패가 갈렸는지.</summary>
+    public bool Split => (MinWinRate > 0.5) != (MaxWinRate > 0.5);
+
+    /// <summary>반복 계산의 5%를 넘게 막히거나 변신 가정 조합끼리 승패가 갈리면 「계산 불가」로 본다.</summary>
+    public bool Computable => UnsupportedRate <= 0.05 && !Split;
     public bool PredictedWin => WinRate > 0.5;
     public bool Correct => Computable && PredictedWin == ActualWin;
 }
@@ -20,8 +27,8 @@ public static class Scorer
 
     public static Prediction Predict(BattleData battle, ActualBattle actual, JsonElement cards)
     {
-        var results = new SimulationResult[Runs];
-        Parallel.For(0, Runs, seed => results[seed] = Engine.Simulate(battle, cards, seed));
+        var range = WinRange.Compute(battle, cards, Runs);
+        var results = range.Results;
         var valid = results.Where(r => r.Outcome != Outcome.Unsupported).ToList();
         var wins = valid.Count(r => r.Outcome == Outcome.PlayerWins);
         var rate = valid.Count == 0 ? 0 : (double)wins / valid.Count;
@@ -31,9 +38,14 @@ public static class Scorer
         int At(double q) => frames.Count == 0 ? 0 : frames[(int)(q * (frames.Count - 1))];
         return new Prediction(
             battle.Id, actual.PlayerWon, actual.FrameCount, rate, At(0.5), At(0.1), At(0.9),
-            1 - ((double)valid.Count / Runs),
-            results.Where(r => r.Outcome == Outcome.Unsupported).GroupBy(r => r.Reason!)
-                .OrderByDescending(g => g.Count()).Select(g => g.Key).ToList());
+            range.UnsupportedRate,
+            [.. results.Where(r => r.Outcome == Outcome.Unsupported).GroupBy(r => r.Reason!)
+                .OrderByDescending(g => g.Count()).Select(g => g.Key), .. (range.Split ? new[] { "변신 가정 조합끼리 승패 갈림" } : [])])
+        {
+            MinWinRate = range.MinWinRate,
+            MaxWinRate = range.MaxWinRate,
+            TransformedRuns = range.TransformedRuns,
+        };
     }
 
     /// <summary>비율의 95% 신뢰구간(윌슨 방식).</summary>

@@ -7,7 +7,7 @@ namespace CombatSim.Cli;
 /// 기록의 무작위 결과(대상, 치명타)만 빌려 엔진을 돌리고, 규칙이 처음 어긋난 프레임을 찾는다.
 /// 예측 점수를 낼 때는 쓰지 않는다.
 /// </summary>
-public sealed class Comparer(BattleData battle, ActualBattle actual, JsonElement cards) : IReplayOracle
+public sealed class Comparer(BattleData battle, ActualBattle actual, JsonElement cards, TransformAssumption? assumption = null) : IReplayOracle
 {
     private static readonly string[] PlayerKeys =
         ["Health", "Shield", "Burn", "Poison", "HealthRegen", "HealthMax", "Rage", "Enraged", "Tempo"];
@@ -35,6 +35,7 @@ public sealed class Comparer(BattleData battle, ActualBattle actual, JsonElement
         {
             engine = new Engine(battle, cards, 1)
             {
+                Assumption = assumption ?? TransformAssumption.Default,
                 Oracle = this,
                 Trace = (frame, card, id, type, targets) =>
                     _trace.Add($"@{frame} {type} {card}/{id} -> {string.Join(",", targets.Select(Name))}"),
