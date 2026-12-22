@@ -470,6 +470,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                     if (board.Count > 0)
                     {
                         var c = board[rng.Next(board.Count)];
+                        log?.Add($"    전리품 후보 {c.Name}[{c.Tier[0]}] {c.Type}");
                         s.Pending.Add(new PendingPick("전리품", [new Offer(c.Type, c.Template, c.Name, Math.Max(0, Array.IndexOf(GameData.Tiers, c.Tier)), 0)], true, true));
                     }
                     else
