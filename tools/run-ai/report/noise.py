@@ -21,9 +21,11 @@ for name in sys.argv[1:]:
     for kind, p in sorted(pairs.items()):
         print(f"| {name} | {kind} | {len(p)} | {st.mean(a for a, _ in p):+.4f} | {st.mean(b for _, b in p):+.4f} | {sum(b <= 0 for _, b in p)} |")
     bad = [r["Undecided"] or "?" for r in runs if not r["Decided"]]
-    und[name] = (len(runs), sum("승패가 갈림" in b for b in bad), sum("승패가 갈림" not in b for b in bad))
+    tier = sum("변신 카드에" in b and "등급 없음" in b for b in bad)
+    split = sum("승패가 갈림" in b for b in bad)
+    und[name] = (len(runs), split, tier, len(bad) - split - tier)
 print()
-print("| 설정 | 판 | 판단 불가: 변신 조합 갈림 | 판단 불가: 막힌 효과 |")
-print("|---|---|---|---|")
-for name, (n, split, blocked) in und.items():
-    print(f"| {name} | {n} | {split} | {blocked} |")
+print("| 설정 | 판 | 판단 불가: 변신 조합 갈림 | 막힌 효과: 변신 카드에 그 등급 없음 | 막힌 효과: 그 밖 |")
+print("|---|---|---|---|---|")
+for name, (n, split, tier, blocked) in und.items():
+    print(f"| {name} | {n} | {split} | {tier} | {blocked} |")
