@@ -563,6 +563,9 @@ public sealed class Compiler(Engine engine)
         if (!Raised.Contains(kind) && !CausedByUnsupported.Contains(kind))
             throw new UnsupportedEffectException($"발동 {type}");
         HashSet<string> kinds = [kind];
+        // 기록한 전투는 모두 플레이어끼리의 전투(battles.combat_kind = PVPCombat)다. 몬스터 전투에서만 나는 발동은 걸지 않는다.
+        if (!Missing(e, "CombatType", out var combat) && combat.GetString() != "PVP")
+            return (kinds, (_, _) => false);
         if (kind == "CardFired")
             return (kinds, (c, ev) => ev.Source == c.Self);
         if (kind is "FightStarted" or "Sandstorm")

@@ -364,6 +364,10 @@ public sealed class Engine
                 card.Base[Attr.CooldownMax] = InferCooldown(card);
         }
         Recompute();
+        // 저장된 남은 쿨다운이 쿨다운 최대값보다 길면 최대값에서 시작한다.
+        // 관찰: Kitchen Scale 저장값 Cooldown=6000, CooldownMax=3000 → 1프레임에 2950.
+        foreach (var card in _all.Where(c => c.V[Attr.CooldownMax] > 0 && c.V[Attr.Cooldown] > c.V[Attr.CooldownMax]))
+            card.V[Attr.Cooldown] = card.V[Attr.CooldownMax];
     }
 
     private static double InferCooldown(Card card)

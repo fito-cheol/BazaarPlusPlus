@@ -304,6 +304,26 @@ public class EngineTests
     }
 
     [Fact]
+    public void 몬스터_전투에서만_나는_효과는_걸지_않는다()
+    {
+        var pve = """{"$type":"TTriggerOnFightStarted","CombatType":"PVE"}""";
+        var pvp = """{"$type":"TTriggerOnFightStarted","CombatType":"PVP"}""";
+        var (_, _, states) = Run(
+            new() { ["t"] = Definition(Ability(pve, Damage), Ability(pvp, Damage)) },
+            [Card("a", "t", attrs: [("DamageAmount", 10)])]);
+        Assert.Equal(990, states[5]["O.Health"]);
+    }
+
+    [Fact]
+    public void 남은_쿨다운이_최대값보다_길면_최대값에서_시작한다()
+    {
+        var (_, trace, _) = Run(
+            new() { ["t"] = Definition(Ability(Fired, Damage)) },
+            [Card("a", "t", attrs: [("CooldownMax", 2000), ("Cooldown", 6000), ("DamageAmount", 10)])]);
+        Assert.Equal(40, trace.First().Frame);
+    }
+
+    [Fact]
     public void Tempo는_21프레임마다_1씩_오른다()
     {
         var (_, _, states) = Run([], [], 3, player: new() { ["TempoGainCooldownMax"] = 1000, ["Tempo"] = 0 });
