@@ -1,0 +1,79 @@
+namespace RunAi;
+
+public sealed class Card
+{
+    public string Id { get; set; } = "";
+    public string Template { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Type { get; set; } = "Item";
+    public int Tier { get; set; }
+    public int Size { get; set; } = 1;
+    public string Section { get; set; } = "Hand";
+    public int Socket { get; set; } = -1;
+    public List<string> Tags { get; set; } = [];
+    public List<string> HiddenTags { get; set; } = [];
+
+    public Card Clone() => (Card)MemberwiseClone();
+}
+
+public enum Phase { Choice, Shop, Pick, Done }
+
+/// <summary>고를 수 있는 것 하나. Kind: Encounter, Item, Skill, Step.</summary>
+public sealed record Offer(string Kind, string Template, string Name, int Tier, int Price);
+
+public sealed record GameAction(string Kind, int Index = -1)
+{
+    public override string ToString() => Index >= 0 ? $"{Kind}({Index})" : Kind;
+}
+
+/// <summary>가상 판 한 판의 상태. 값 복사로 앞보기 탐색에 쓴다.</summary>
+public sealed class RunState
+{
+    public string Hero { get; set; } = "Jules";
+    public int Day { get; set; } = 1;
+    public int Hour { get; set; }
+    public int Gold { get; set; }
+    public int Income { get; set; }
+    public int Xp { get; set; }
+    public int Level { get; set; } = 1;
+    public int Prestige { get; set; }
+    public bool Fated { get; set; }
+    public int Victories { get; set; }
+    public int Defeats { get; set; }
+    public int HealthMax { get; set; }
+    public List<Card> Items { get; set; } = [];
+    public List<Card> Skills { get; set; } = [];
+    public HashSet<string> Excluded { get; set; } = [];
+
+    public Phase Phase { get; set; }
+    public List<Offer> Offers { get; set; } = [];
+    public string? Encounter { get; set; }
+    public bool CanExit { get; set; }
+    public bool Multiple { get; set; }
+    public bool Free { get; set; }
+    public int RerollCost { get; set; }
+    public int RerollsLeft { get; set; }
+    public JsonQuery? RerollQuery { get; set; }
+
+    /// <summary>지금 단계가 끝난 뒤 이어서 열 보상 고르기(레벨업 등).</summary>
+    public List<PendingPick> Pending { get; set; } = [];
+    public int NextId { get; set; }
+
+    public RunState Clone()
+    {
+        var c = (RunState)MemberwiseClone();
+        c.Items = Items.Select(x => x.Clone()).ToList();
+        c.Skills = Skills.Select(x => x.Clone()).ToList();
+        c.Excluded = [.. Excluded];
+        c.Offers = [.. Offers];
+        c.Pending = [.. Pending];
+        return c;
+    }
+
+    public IEnumerable<Card> Hand => Items.Where(i => i.Section == "Hand");
+}
+
+public sealed record PendingPick(string Label, List<Offer> Offers, bool Free, bool CanExit);
+
+/// <summary>새로고침 때 다시 돌릴 구성 질의(카드 정의의 JSON 위치)를 들고 다닌다.</summary>
+public sealed record JsonQuery(string CardId, string Path);

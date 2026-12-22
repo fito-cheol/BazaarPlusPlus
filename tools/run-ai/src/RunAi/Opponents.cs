@@ -1,0 +1,166 @@
+using System.Text.Json;
+using CombatSim.Core;
+using Microsoft.Data.Sqlite;
+
+namespace RunAi;
+
+/// <summary>전투 상대 하나. 이름·계정 정보는 담지 않는다.</summary>
+public sealed class Opponent
+{
+    public string Label { get; set; } = "";
+    public string Hero { get; set; } = "";
+    public int Day { get; set; }
+    public string SourceRun { get; set; } = "";
+    public Dictionary<string, int> Attributes { get; set; } = [];
+    public List<CardData> Cards { get; set; } = [];
+
+    /// <summary>몬스터 만남 카드 → monsters 표의 보드. 근거: TCardEncounterCombat.CombatantType.MonsterTemplateId.</summary>
+    public static Opponent? FromMonster(GameData data, JsonElement encounter)
+    {
+        if (!encounter.TryGetProperty("CombatantType", out var ct) || !ct.TryGetProperty("MonsterTemplateId", out var mid))
+            return null;
+        if (!data.Monsters.TryGetValue(mid.GetString()!.ToLowerInvariant(), out var m))
+            return null;
+        var player = m.GetProperty("Player");
+        var o = new Opponent { Label = GameData.Str(m, "InternalName"), Hero = "Monster" };
+        if (player.TryGetProperty("Attributes", out var attrs))
+            foreach (var a in attrs.EnumerateObject())
+                if (a.Value.ValueKind == JsonValueKind.Number)
+                    o.Attributes[a.Name] = (int)a.Value.GetDouble();
+        if (o.Attributes.TryGetValue("HealthMax", out var hp))
+            o.Attributes["Health"] = hp;
+        var n = 0;
+        foreach (var (section, type) in new[] { ("Hand", "Item"), ("Skills", "Skill") })
+        {
+            if (!player.TryGetProperty(section, out var sec) || sec.ValueKind != JsonValueKind.Object)
+                continue;
+            if (!sec.TryGetProperty(section == "Hand" ? "Items" : "Skills", out var list) || list.ValueKind != JsonValueKind.Array)
+                continue;
+            foreach (var it in list.EnumerateArray())
+            {
+                var template = GameData.Str(it, "TemplateId").ToLowerInvariant();
+                if (!data.HasCard(template))
+                    continue;
+                var tier = Math.Max(0, Array.IndexOf(GameData.Tiers, GameData.Str(it, "Tier")));
+                var socket = GameData.Str(it, "SocketId");
+                o.Cards.Add(MakeCard(data, $"m{n++}", template, tier, false, type == "Item" ? "Hand" : "Skill",
+                    socket.StartsWith("Socket_") ? int.Parse(socket[7..]) : -1));
+            }
+        }
+        return o;
+    }
+
+    public static CardData MakeCard(GameData data, string id, string template, int tier, bool isPlayer, string section, int socket)
+    {
+        var def = data.Card(template);
+        return new CardData
+        {
+            Id = id, Template = template, Name = GameData.Str(def, "InternalName"), Type = GameData.Str(def, "Type"),
+            IsPlayer = isPlayer, Section = section == "Skill" ? "Skills" : section, Socket = section == "Skill" ? -1 : socket,
+            Size = GameData.Str(def, "Size"), Tier = GameData.Tiers[tier], Tags = GameData.Strs(def, "Tags"),
+            HiddenTags = GameData.Strs(def, "HiddenTags"), Heroes = GameData.Strs(def, "Heroes"),
+            Attrs = data.TierAttributes(template, tier),
+        };
+    }
+}
+
+/// <summary>저장된 PvP 전투의 상대 보드를 날짜별로 모은다. 봉인 판·봉인 전투는 읽지 않는다.</summary>
+public sealed class OpponentPool
+{
+    public static readonly HashSet<string> SealedRuns = ["c678065a", "81be19e1"];
+    public static readonly string[] SealedBattlePrefixes = ["14bf70", "62e53b", "b5f584", "f3831b", "faa24b", "fc8954", "6435bc", "2805c0"];
+
+    /// <summary>시험용 상대를 낸 판. 이 판의 상대·결정은 AI를 고치는 데 쓰지 않는다(split.json과 같은 값).</summary>
+    public static readonly HashSet<string> TestRuns = ["795557ca", "8d016806"];
+
+    public List<Opponent> All { get; } = [];
+    private readonly Dictionary<int, List<Opponent>> _byDay = [];
+
+    public OpponentPool(IEnumerable<Opponent> opponents)
+    {
+        All.AddRange(opponents);
+        foreach (var o in All)
+            (_byDay.TryGetValue(o.Day, out var l) ? l : _byDay[o.Day] = []).Add(o);
+    }
+
+    public OpponentPool Where(Func<Opponent, bool> keep) => new(All.Where(keep));
+
+    /// <summary>그날 상대가 없으면 가장 가까운 날의 상대를 쓴다.</summary>
+    public Opponent ForDay(int day, Random rng)
+    {
+        var nearest = _byDay.Keys.OrderBy(d => Math.Abs(d - day)).ThenByDescending(d => d).First();
+        var list = _byDay[nearest];
+        return list[rng.Next(list.Count)];
+    }
+
+    public IReadOnlyList<Opponent> NearDay(int day, int count)
+    {
+        var result = new List<Opponent>();
+        foreach (var d in _byDay.Keys.OrderBy(d => Math.Abs(d - day)).ThenByDescending(d => d))
+        {
+            result.AddRange(_byDay[d]);
+            if (result.Count >= count)
+                break;
+        }
+        return result.Take(count).ToList();
+    }
+
+    public static OpponentPool Load(GameData data, string historyDb)
+    {
+        using var db = new SqliteConnection(
+            new SqliteConnectionStringBuilder { DataSource = historyDb, Mode = SqliteOpenMode.ReadOnly }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = """
+            select b.battle_id, coalesce(b.run_id,''), coalesce(b.day,0), coalesce(b.opponent_hero,''), coalesce(b.opponent_level,1),
+                   s.opponent_hand_json, s.opponent_skills_json
+            from battles b join battle_snapshots s on s.battle_id = b.battle_id
+            where b.combat_kind = 'PVPCombat'
+            order by b.recorded_at_ms
+            """;
+        using var reader = command.ExecuteReader();
+        var list = new List<Opponent>();
+        while (reader.Read())
+        {
+            var id = reader.GetString(0);
+            var run = reader.GetString(1);
+            if (SealedRuns.Contains(run.Length >= 8 ? run[..8] : run) || SealedBattlePrefixes.Any(id.StartsWith))
+                continue;
+            var level = reader.GetInt32(4);
+            var o = new Opponent
+            {
+                Label = id[..6], Hero = reader.GetString(3), Day = reader.GetInt32(2), SourceRun = run.Length >= 8 ? run[..8] : run,
+            };
+            var hp = Rules.HealthByLevel[Math.Clamp(level, 1, Rules.HealthByLevel.Length - 1)];
+            o.Attributes = new() { ["Health"] = hp, ["HealthMax"] = hp, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 };
+            var n = 0;
+            for (var col = 5; col <= 6; col++)
+            {
+                using var doc = JsonDocument.Parse(reader.GetString(col));
+                if (!doc.RootElement.TryGetProperty("items", out var items))
+                    continue;
+                foreach (var it in items.EnumerateArray())
+                {
+                    var template = GameData.Str(it, "template_id").ToLowerInvariant();
+                    if (!data.HasCard(template))
+                        continue;
+                    var tier = Math.Max(0, Array.IndexOf(GameData.Tiers, GameData.Str(it, "tier")));
+                    var type = GameData.Str(it, "type");
+                    var socket = GameData.Str(it, "socket");
+                    var card = Opponent.MakeCard(data, $"o{n++}", template, tier, false, type == "Skill" ? "Skill" : GameData.Str(it, "section") is "" ? "Hand" : GameData.Str(it, "section"),
+                        socket.StartsWith("Socket_") ? int.Parse(socket[7..]) : -1);
+                    // 저장된 실제 속성값(인챈트·버프 반영)이 있으면 그것을 쓴다.
+                    if (it.TryGetProperty("attributes", out var attrs) && attrs.ValueKind == JsonValueKind.Object)
+                        foreach (var a in attrs.EnumerateObject())
+                            if (a.Value.ValueKind == JsonValueKind.Number)
+                                card.Attrs[a.Name] = a.Value.GetInt32();
+                    card.Enchant = GameData.Str(it, "enchant") is { Length: > 0 } e ? e : null;
+                    if (card.Section is "Hand" or "Skills")
+                        o.Cards.Add(card);
+                }
+            }
+            list.Add(o);
+        }
+        return new OpponentPool(list);
+    }
+}

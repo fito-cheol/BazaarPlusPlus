@@ -1,0 +1,536 @@
+using System.Text.Json;
+
+namespace RunAi;
+
+/// <summary>전투 결과를 정하는 쪽. 가상 판은 결과만 받는다.</summary>
+public interface IFighter
+{
+    /// <summary>true 승, false 패. Unsupported 등 계산 불가는 fallback으로 정하고 Computed=false를 돌려준다.</summary>
+    (bool Won, bool Computed) Fight(RunState run, Opponent opponent, Random rng);
+}
+
+/// <summary>
+/// 가상 판 규칙. 근거는 GameData.db(game_modes, day_hours, level_ups, 카드 정의)와 기록 1,742건이다.
+/// 근거가 기록 빈도뿐이거나 없는 값은 Estimates에 적는다.
+/// </summary>
+public sealed class Rules(GameData data, OpponentPool opponents)
+{
+    public const int StartGold = 15, StartIncome = 5, StartXp = 2, StartPrestige = 20, StartHealth = 300;
+    public const int VictoriesToWin = 10;
+
+    /// <summary>레벨업에 필요한 경험치. 근거: game_modes.ExperiencePerLevel=8, 기록에서 레벨마다 경험치 7까지는 레벨이 그대로(재생 대조 85%).</summary>
+    public const int XpPerLevel = 8;
+
+    /// <summary>레벨 → 최대 체력. 근거: 기록에서 레벨이 바뀐 직후 HealthMax의 최솟값(아이템 보너스 없는 값).</summary>
+    public static readonly int[] HealthByLevel =
+        [0, 300, 400, 550, 750, 1000, 1300, 1650, 2100, 2600, 3200, 3900, 4700, 5500, 6400, 7200, 8160, 9280];
+
+    public static readonly string[] Estimates =
+    [
+        "시간이 지날 때 경험치 +1(기록 PlayerExperienceGained Hour 257건)",
+        "이벤트 단계의 효과는 플레이어 속성 바꾸기·카드 주기·등급 올리기만 반영, 나머지(인챈트·태그·변신 등)는 무시",
+        "몬스터 승리 뒤 전리품은 날짜 등급 확률로 뽑은 스킬 1개(기록의 Loot 선택지는 1개)",
+        "받침대(Pedestal) 만남은 아이템 하나의 등급을 1 올리는 것으로 줄임",
+        "일반 시간의 만남 3개는 그날 일반 묶음 하나에서 고르게 뽑음(실제 출현 확률은 모름)",
+        "보관함 칸 10개",
+        "계산 불가 전투는 50% 동전 던지기로 정함",
+        "몬스터에게 지면 보상 없음(명성 손실 0은 game_modes 근거)",
+        "카드에 없는 등급이 나오면 가장 가까운 등급",
+        "상점 새로고침은 횟수 제한 없이 같은 값(기록 105건 중 91건 일치)",
+        "판매가는 표준 판매가표만 씀(실제는 카드 효과로 값이 오르는 아이템이 있어 기록과 52%만 일치)",
+        "아이템 효과로 열리는 추가 칸·가격 할인·인챈트는 반영하지 않음",
+    ];
+
+    public static int[] UnlockedSockets(int level) => level switch
+    {
+        // 근거: GameSimEventSocketsUnlocked(L2 2·7, L3 1·8, L4 0·9), 시작 UnlockedSlots=120(3~6).
+        1 => [3, 4, 5, 6],
+        2 => [2, 3, 4, 5, 6, 7],
+        3 => [1, 2, 3, 4, 5, 6, 7, 8],
+        _ => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    };
+
+    public const int StashSockets = 10;
+
+    public RunState NewRun(string hero, Random rng)
+    {
+        var s = new RunState
+        {
+            Hero = hero, Day = 1, Hour = 0, Gold = StartGold, Income = StartIncome, Xp = StartXp, Level = 1,
+            Prestige = StartPrestige, HealthMax = StartHealth,
+        };
+        foreach (var id in GameData.Strs(data.Mode, "ExclusionSet"))
+            s.Excluded.Add(id.ToLowerInvariant());
+        OpenChoice(s, rng);
+        return s;
+    }
+
+    // ---------------- 합법 행동 ----------------
+
+    public List<GameAction> Legal(RunState s)
+    {
+        var list = new List<GameAction>();
+        switch (s.Phase)
+        {
+            case Phase.Done:
+                return list;
+            case Phase.Choice:
+                for (var i = 0; i < s.Offers.Count; i++)
+                    list.Add(new GameAction("Encounter", i));
+                break;
+            case Phase.Shop:
+            case Phase.Pick:
+                for (var i = 0; i < s.Offers.Count; i++)
+                    if (CanTake(s, s.Offers[i]))
+                        list.Add(new GameAction(s.Phase == Phase.Shop ? "Buy" : "Pick", i));
+                if (s.Phase == Phase.Shop && s.RerollQuery != null && s.RerollsLeft != 0 && s.Gold >= s.RerollCost)
+                    list.Add(new GameAction("Reroll"));
+                // 막힘 방지: 고를 수 있는 것이 없으면 나가기를 허용한다.
+                if (s.CanExit || !list.Any(a => a.Kind is "Buy" or "Pick"))
+                    list.Add(new GameAction("Exit"));
+                break;
+        }
+        for (var i = 0; i < s.Items.Count; i++)
+        {
+            list.Add(new GameAction("Sell", i));
+            if (s.Items[i].Section == "Hand" && FreeSpan(s, "Stash", s.Items[i].Size, s.Items[i]) >= 0)
+                list.Add(new GameAction("Stash", i));
+            if (s.Items[i].Section == "Stash" && FreeSpan(s, "Hand", s.Items[i].Size, s.Items[i]) >= 0)
+                list.Add(new GameAction("Unstash", i));
+        }
+        return list;
+    }
+
+    public bool CanTake(RunState s, Offer o)
+    {
+        var price = s.Free || s.Phase == Phase.Pick ? 0 : o.Price;
+        if (s.Gold < price)
+            return false;
+        return o.Kind switch
+        {
+            "Item" => FuseTarget(s, o) != null || FreeSpan(s, "Hand", ItemSize(o.Template), null) >= 0
+                      || FreeSpan(s, "Stash", ItemSize(o.Template), null) >= 0,
+            _ => true,
+        };
+    }
+
+    public int ItemSize(string template) => GameData.SizeOf(GameData.Str(data.Card(template), "Size"));
+
+    /// <summary>같은 아이템·같은 등급을 사면 합쳐서 한 등급 오른다. 근거: GameSimEventCardFused 47건.</summary>
+    public Card? FuseTarget(RunState s, Offer o) =>
+        s.Items.FirstOrDefault(i => i.Template == o.Template && i.Tier == o.Tier && o.Tier < data.TierRange(o.Template).High);
+
+    public static int FreeSpan(RunState s, string section, int size, Card? ignore)
+    {
+        var sockets = section == "Hand" ? UnlockedSockets(s.Level) : Enumerable.Range(0, StashSockets).ToArray();
+        var used = new HashSet<int>();
+        foreach (var c in s.Items.Where(i => i.Section == section && i != ignore))
+            for (var k = 0; k < c.Size; k++)
+                used.Add(c.Socket + k);
+        foreach (var start in sockets)
+            if (Enumerable.Range(start, size).All(x => sockets.Contains(x) && !used.Contains(x)))
+                return start;
+        return -1;
+    }
+
+    // ---------------- 적용 ----------------
+
+    public void Apply(RunState s, GameAction a, IFighter fighter, Random rng, List<string>? log = null)
+    {
+        switch (a.Kind)
+        {
+            case "Encounter":
+                SelectEncounter(s, s.Offers[a.Index], fighter, rng, log);
+                break;
+            case "Buy":
+            case "Pick":
+                Take(s, a.Index, rng);
+                if (s.Phase == Phase.Pick || !s.Multiple || s.Offers.Count == 0)
+                    EndSelection(s, rng);
+                break;
+            case "Reroll":
+                s.Gold -= s.RerollCost;
+                if (s.RerollsLeft > 0)
+                    s.RerollsLeft--;
+                s.Offers = BuildOffers(s, s.RerollQuery!, rng);
+                break;
+            case "Exit":
+                EndSelection(s, rng);
+                break;
+            case "Sell":
+                var item = s.Items[a.Index];
+                s.Gold += data.Price("Item", item.Size, item.Tier, buy: false);
+                s.Items.RemoveAt(a.Index);
+                break;
+            case "Stash":
+                Move(s, s.Items[a.Index], "Stash");
+                break;
+            case "Unstash":
+                Move(s, s.Items[a.Index], "Hand");
+                break;
+            default:
+                throw new InvalidOperationException("알 수 없는 행동 " + a.Kind);
+        }
+    }
+
+    private static void Move(RunState s, Card c, string section)
+    {
+        var start = FreeSpan(s, section, c.Size, c);
+        if (start < 0)
+            throw new InvalidOperationException("빈 칸 없음");
+        c.Section = section;
+        c.Socket = start;
+    }
+
+    private void Take(RunState s, int index, Random rng)
+    {
+        var o = s.Offers[index];
+        s.Offers.RemoveAt(index);
+        if (s.Phase == Phase.Shop && !s.Free)
+            s.Gold -= o.Price;
+        switch (o.Kind)
+        {
+            case "Item":
+                Gain(s, o.Template, o.Tier);
+                break;
+            case "Skill":
+                s.Skills.Add(NewCard(s, o.Template, o.Tier, "Skill", -1));
+                break;
+            case "Step":
+                RunStep(s, o.Template, rng);
+                break;
+            case "Upgrade":
+                var target = s.Items.FirstOrDefault(i => i.Id == o.Name);
+                if (target != null)
+                    target.Tier = Math.Min(target.Tier + 1, data.TierRange(target.Template).High);
+                break;
+        }
+    }
+
+    /// <summary>아이템을 얻는다: 합칠 수 있으면 합치고, 아니면 손 → 보관함 순서로 빈 칸에 둔다. 칸이 없으면 버린다.</summary>
+    public void Gain(RunState s, string template, int tier)
+    {
+        var fuse = FuseTarget(s, new Offer("Item", template, "", tier, 0));
+        if (fuse != null)
+        {
+            fuse.Tier++;
+            return;
+        }
+        var size = ItemSize(template);
+        foreach (var section in new[] { "Hand", "Stash" })
+        {
+            var start = FreeSpan(s, section, size, null);
+            if (start >= 0)
+            {
+                s.Items.Add(NewCard(s, template, tier, section, start));
+                return;
+            }
+        }
+    }
+
+    private Card NewCard(RunState s, string template, int tier, string section, int socket)
+    {
+        var def = data.Card(template);
+        return new Card
+        {
+            Id = $"v{s.NextId++}", Template = template, Name = GameData.Str(def, "InternalName"),
+            Type = GameData.Str(def, "Type"), Tier = tier, Size = GameData.SizeOf(GameData.Str(def, "Size")),
+            Section = section, Socket = socket, Tags = GameData.Strs(def, "Tags"), HiddenTags = GameData.Strs(def, "HiddenTags"),
+        };
+    }
+
+    // ---------------- 하루 흐름 ----------------
+
+    private void OpenChoice(RunState s, Random rng)
+    {
+        s.Phase = Phase.Choice;
+        s.Encounter = null;
+        s.RerollQuery = null;
+        if (s.Hour >= 5)
+        {
+            s.Offers = [new Offer("Encounter", "pvp", "PvP", 0, 0)];
+            return;
+        }
+        var rows = data.DayRows[Math.Clamp(s.Day, 1, data.DayRows.Keys.Max())];
+        bool IsCombatRow(List<string> r) => r.Any(id => data.HasCard(id) && GameData.Str(data.Card(id), "Type") == "CombatEncounter");
+        bool Usable(string id) => data.HasCard(id) && !s.Excluded.Contains(id)
+            && !GameData.Str(data.Card(id), "InternalName").StartsWith("PvP")
+            && GameData.Str(data.Card(id), "Type") is "EventEncounter" or "CombatEncounter" or "PedestalEncounter";
+        var candidates = s.Hour == 2
+            ? rows.Where(IsCombatRow).SelectMany(r => r)
+            : rows.Where(r => !IsCombatRow(r)).OrderBy(_ => rng.Next()).First();
+        var pool = candidates.Where(Usable).Distinct().OrderBy(_ => rng.Next()).Take(3).ToList();
+        // 막힘 방지: 그 시간 묶음에서 쓸 만남이 없으면 그날 전체 묶음에서 고른다.
+        if (pool.Count == 0)
+            pool = rows.SelectMany(r => r).Where(Usable).Distinct().OrderBy(_ => rng.Next()).Take(3).ToList();
+        s.Offers = pool.Select(id => new Offer("Encounter", id, GameData.Str(data.Card(id), "InternalName"), 0, 0)).ToList();
+    }
+
+    private void SelectEncounter(RunState s, Offer o, IFighter fighter, Random rng, List<string>? log)
+    {
+        s.Hour++;
+        s.Xp += 1;
+        if (o.Template == "pvp")
+        {
+            var opponent = opponents.ForDay(s.Day, rng);
+            var (won, computed) = fighter.Fight(s, opponent, rng);
+            log?.Add($"D{s.Day} PvP vs {opponent.Label}: {(won ? "승" : "패")}{(computed ? "" : "(계산 불가, 동전)")}");
+            if (won)
+                s.Victories++;
+            else
+            {
+                s.Defeats++;
+                // 근거: 기록의 PvP 패배 명성 변화 -Day(20건).
+                s.Prestige -= s.Day;
+                if (s.Prestige <= 0)
+                {
+                    if (s.Fated)
+                    {
+                        s.Phase = Phase.Done;
+                        return;
+                    }
+                    // 근거: game_modes.Fates(0 이하에서 운명 만남, 그 뒤 명성 1).
+                    s.Fated = true;
+                    s.Prestige = 1;
+                }
+            }
+            if (s.Victories >= VictoriesToWin)
+            {
+                s.Phase = Phase.Done;
+                return;
+            }
+            s.Day++;
+            s.Hour = 0;
+            s.Gold += s.Income;
+            CheckLevel(s, rng);
+            AfterSelection(s, rng);
+            return;
+        }
+        var def = data.Card(o.Template);
+        switch (GameData.Str(def, "Type"))
+        {
+            case "CombatEncounter":
+                var monster = Opponent.FromMonster(data, def);
+                var (won, computed) = monster == null ? (false, false) : fighter.Fight(s, monster, rng);
+                log?.Add($"D{s.Day} 몬스터 {o.Name}: {(won ? "승" : "패")}{(computed ? "" : "(계산 불가, 동전)")}");
+                if (won)
+                {
+                    s.Gold += Int(def, "RewardCombatGold");
+                    s.Xp += Int(def, "RewardCombatXp");
+                    var loot = new Spawner(data).Run(SkillQuery, s, rng, 1);
+                    if (loot.Count > 0)
+                        s.Pending.Add(new PendingPick("전리품", loot.Select(p => ToOffer(s, p, true)).ToList(), true, true));
+                }
+                CheckLevel(s, rng);
+                AfterSelection(s, rng);
+                return;
+            case "PedestalEncounter":
+                var upgradable = s.Items.Where(i => i.Tier < data.TierRange(i.Template).High).ToList();
+                if (upgradable.Count > 0)
+                    s.Pending.Add(new PendingPick("받침대", upgradable.Select(i =>
+                        new Offer("Upgrade", i.Template, i.Id, i.Tier + 1, 0)).ToList(), true, true));
+                CheckLevel(s, rng);
+                AfterSelection(s, rng);
+                return;
+        }
+        s.Xp += Int(def, "ExperienceAwardUponSelection");
+        RunAbilities(s, def, "TTriggerOnCardSelected", rng);
+        if (def.TryGetProperty("SelectionContext", out var sc) && sc.ValueKind == JsonValueKind.Object
+            && sc.TryGetProperty("SpawnContext", out var spawn) && spawn.ValueKind == JsonValueKind.Object)
+        {
+            var rules = sc.TryGetProperty("Rules", out var r) && r.ValueKind == JsonValueKind.Object ? r : default;
+            s.Encounter = o.Template;
+            s.Free = Bool(rules, "SelectionIsFree");
+            s.Multiple = Bool(rules, "CanSelectMultiple");
+            s.CanExit = rules.ValueKind != JsonValueKind.Object || Bool(rules, "CanExit");
+            var query = new JsonQuery(o.Template, "SelectionContext.SpawnContext");
+            s.Offers = BuildOffers(s, query, rng);
+            if (rules.ValueKind == JsonValueKind.Object && rules.TryGetProperty("RerollRules", out var rr) && rr.ValueKind == JsonValueKind.Object)
+            {
+                s.RerollQuery = query;
+                s.RerollCost = Int(rr, "StartingCost");
+                s.RerollsLeft = -1;
+            }
+            var anyPaid = s.Offers.Any(x => x.Kind is "Item" or "Skill") && !s.Free;
+            s.Phase = anyPaid || s.Multiple ? Phase.Shop : Phase.Pick;
+            if (s.Offers.Count == 0)
+                EndSelection(s, rng);
+            CheckLevel(s, rng);
+            return;
+        }
+        CheckLevel(s, rng);
+        AfterSelection(s, rng);
+    }
+
+    private static readonly JsonElement SkillQuery = JsonDocument.Parse("""
+        {"Groups":[{"Filters":[{"$type":"TSpawnFilterQuery","Constraints":{"$type":"ConstraintCardType","Types":["Skill"],"IsNot":false}}],"RandomWeight":1}]}
+        """).RootElement;
+
+    private List<Offer> BuildOffers(RunState s, JsonQuery q, Random rng)
+    {
+        var node = data.Card(q.CardId);
+        foreach (var part in q.Path.Split('.'))
+            node = node.GetProperty(part);
+        return new Spawner(data).Run(node, s, rng).Select(p => ToOffer(s, p, s.Free)).ToList();
+    }
+
+    private Offer ToOffer(RunState s, Spawner.Pick p, bool free)
+    {
+        var def = data.Card(p.Template);
+        var type = GameData.Str(def, "Type");
+        var kind = type switch { "Item" => "Item", "Skill" => "Skill", "EncounterStep" => "Step", _ => "Step" };
+        var price = free ? 0 : kind switch
+        {
+            "Item" => data.Price("Item", GameData.SizeOf(GameData.Str(def, "Size")), p.Tier, buy: true),
+            "Skill" => data.Price("Skill", 2, p.Tier, buy: true),
+            // 단계 카드는 자기 BuyPrice를 쓴다. 대부분 이벤트는 SelectionIsFree가 없어 0으로 본다(추정).
+            _ => 0,
+        };
+        return new Offer(kind, p.Template, GameData.Str(def, "InternalName"), p.Tier, price);
+    }
+
+    private void RunStep(RunState s, string stepId, Random rng)
+    {
+        var def = data.Card(stepId);
+        s.Xp += Int(def, "ExperienceAwardUponSelection");
+        RunAbilities(s, def, "TTriggerOnCardSelected", rng);
+        CheckLevel(s, rng);
+    }
+
+    /// <summary>만남·단계 카드의 선택 효과 중 판 상태에 닿는 것만 실행한다.</summary>
+    private void RunAbilities(RunState s, JsonElement def, string trigger, Random rng)
+    {
+        if (!def.TryGetProperty("Abilities", out var abilities) || abilities.ValueKind != JsonValueKind.Object)
+            return;
+        foreach (var ab in abilities.EnumerateObject().Select(x => x.Value))
+        {
+            if (GameData.Str(ab.GetProperty("Trigger"), "$type") != trigger || !Spawner.Prerequisites(ab, s))
+                continue;
+            RunAction(s, ab.GetProperty("Action"), rng);
+        }
+    }
+
+    private void RunAction(RunState s, JsonElement action, Random rng)
+    {
+        switch (GameData.Str(action, "$type"))
+        {
+            case "TActionAnd":
+                if (action.TryGetProperty("Actions", out var list) && list.ValueKind == JsonValueKind.Array)
+                    foreach (var x in list.EnumerateArray())
+                        RunAction(s, x, rng);
+                break;
+            case "TActionPlayerModifyAttribute":
+                var amount = Value(action.GetProperty("Value"), rng);
+                if (GameData.Str(action, "Operation") == "Subtract")
+                    amount = -amount;
+                else if (GameData.Str(action, "Operation") is not ("Add" or ""))
+                {
+                    Spawner.Count("player op " + GameData.Str(action, "Operation"));
+                    break;
+                }
+                switch (GameData.Str(action, "AttributeType"))
+                {
+                    case "Gold": s.Gold = Math.Max(0, s.Gold + amount); break;
+                    case "Income": s.Income += amount; break;
+                    case "Experience": s.Xp += amount; break;
+                    case "Prestige": s.Prestige = Math.Min(StartPrestige, s.Prestige + amount); break;
+                    case "HealthMax": s.HealthMax += amount; break;
+                    default: Spawner.Count("player attr " + GameData.Str(action, "AttributeType")); break;
+                }
+                break;
+            case "TActionGameDealCards":
+                var deal = action.GetProperty("SpawnContext");
+                var picks = new Spawner(data).Run(deal, s, rng);
+                if (picks.Count > 0)
+                    s.Pending.Insert(0, new PendingPick("단계", picks.Select(p => ToOffer(s, p, s.Free)).ToList(), s.Free, true));
+                break;
+            case "TActionGameSpawnCards":
+                foreach (var p in new Spawner(data).Run(action.GetProperty("SpawnContext"), s, rng))
+                {
+                    var type = GameData.Str(data.Card(p.Template), "Type");
+                    if (type == "Item")
+                        Gain(s, p.Template, p.Tier);
+                    else if (type == "Skill")
+                        s.Skills.Add(NewCard(s, p.Template, p.Tier, "Skill", -1));
+                }
+                break;
+            case "TActionCardUpgrade":
+                // 추정: 대상 조건은 무시하고 올릴 수 있는 가장 왼쪽 아이템 하나를 올린다.
+                var target = s.Hand.OrderBy(i => i.Socket).FirstOrDefault(i => i.Tier < data.TierRange(i.Template).High);
+                if (target != null)
+                    target.Tier++;
+                break;
+            default:
+                Spawner.Count("action " + GameData.Str(action, "$type"));
+                break;
+        }
+    }
+
+    private static int Value(JsonElement v, Random rng)
+    {
+        switch (GameData.Str(v, "$type"))
+        {
+            case "TFixedValue":
+                return (int)v.GetProperty("Value").GetDouble();
+            case "TRangeValue":
+                var lo = (int)v.GetProperty("MinValue").GetDouble();
+                var hi = (int)v.GetProperty("MaxValue").GetDouble();
+                return rng.Next(lo, hi + 1);
+            default:
+                Spawner.Count("value " + GameData.Str(v, "$type"));
+                return 0;
+        }
+    }
+
+    private void EndSelection(RunState s, Random rng)
+    {
+        s.Offers = [];
+        s.RerollQuery = null;
+        AfterSelection(s, rng);
+    }
+
+    /// <summary>보류된 보상 고르기가 있으면 열고, 없으면 다음 만남 고르기로 간다.</summary>
+    private void AfterSelection(RunState s, Random rng)
+    {
+        if (s.Phase == Phase.Done)
+            return;
+        while (s.Pending.Count > 0)
+        {
+            var p = s.Pending[0];
+            s.Pending.RemoveAt(0);
+            if (p.Offers.Count == 0)
+                continue;
+            s.Phase = p.Free ? Phase.Pick : Phase.Shop;
+            s.Free = p.Free;
+            s.Multiple = false;
+            s.CanExit = p.CanExit;
+            s.Offers = [.. p.Offers];
+            s.RerollQuery = null;
+            return;
+        }
+        OpenChoice(s, rng);
+    }
+
+    private void CheckLevel(RunState s, Random rng)
+    {
+        while (s.Xp >= XpPerLevel)
+        {
+            s.Xp -= XpPerLevel;
+            s.Level++;
+            s.HealthMax = Math.Max(s.HealthMax, HealthByLevel[Math.Min(s.Level, HealthByLevel.Length - 1)]
+                + (s.Level >= HealthByLevel.Length ? (s.Level - HealthByLevel.Length + 1) * 1000 : 0));
+            if (data.LevelUps.TryGetValue(s.Level, out var lu) && lu.TryGetProperty("Rewards", out var rewards))
+            {
+                var picks = new Spawner(data).Run(rewards, s, rng);
+                if (picks.Count > 0)
+                    s.Pending.Add(new PendingPick($"레벨 {s.Level}", picks.Select(p => ToOffer(s, p, true)).ToList(), true, true));
+            }
+        }
+    }
+
+    private static int Int(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? (int)v.GetDouble() : 0;
+
+    private static bool Bool(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+}

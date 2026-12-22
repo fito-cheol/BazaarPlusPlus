@@ -1,0 +1,76 @@
+namespace RunAi;
+
+public sealed record RunResult(
+    string Agent, int Seed, string Hero, int Victories, int Defeats, int Day, int Steps, bool Finished,
+    int Illegal, long Fights, long Uncomputed, List<string> Log);
+
+/// <summary>에이전트 하나로 가상 판 한 판을 끝까지 진행한다.</summary>
+public static class Runner
+{
+    public const int MaxSteps = 5000;
+
+    /// <summary>같은 시간·단계 안에서 판매·보관·새로고침만 반복하는 것을 막는 상한. 넘으면 그 행동들을 후보에서 뺀다.</summary>
+    public const int MaxSideActions = 12;
+
+    public static RunResult Play(Rules rules, IAgent agent, IFighter fighter, int seed, string hero, bool keepLog = false)
+    {
+        var game = new Random(seed);
+        var mind = new Random(seed * 31 + 7);
+        var s = rules.NewRun(hero, game);
+        var log = new List<string>();
+        int steps = 0, illegal = 0, side = 0;
+        var counting = new CountingFighter(fighter);
+        var phaseKey = "";
+        while (s.Phase != Phase.Done && steps < MaxSteps)
+        {
+            var key = $"{s.Day}/{s.Hour}/{s.Phase}/{s.Encounter}";
+            if (key != phaseKey)
+            {
+                phaseKey = key;
+                side = 0;
+            }
+            var legal = rules.Legal(s);
+            if (side >= MaxSideActions)
+                legal = legal.Where(a => a.Kind is not ("Sell" or "Stash" or "Unstash" or "Reroll")).ToList();
+            if (legal.Count == 0)
+                break;
+            var (action, why) = agent.Choose(s, legal, mind);
+            if (!legal.Contains(action))
+            {
+                illegal++;
+                action = legal[0];
+                why = "불법 선택을 첫 합법 행동으로 바꿈";
+            }
+            if (action.Kind is "Sell" or "Stash" or "Unstash" or "Reroll")
+                side++;
+            if (keepLog)
+                log.Add($"D{s.Day}H{s.Hour} {s.Phase} 금{s.Gold} Lv{s.Level} {Describe(s, action)} — {why}");
+            rules.Apply(s, action, counting, game, keepLog ? log : null);
+            steps++;
+        }
+        return new RunResult(agent.Name, seed, hero, s.Victories, s.Defeats, s.Day, steps, s.Phase == Phase.Done, illegal,
+            counting.Fights, counting.Uncomputed, log);
+    }
+
+    public static string Describe(RunState s, GameAction a) => a.Kind switch
+    {
+        "Encounter" or "Buy" or "Pick" when a.Index < s.Offers.Count =>
+            $"{a.Kind} {s.Offers[a.Index].Name}{(s.Offers[a.Index].Kind is "Item" or "Skill" ? $"[{GameData.Tiers[s.Offers[a.Index].Tier][0]}]" : "")}{(a.Kind == "Buy" && !s.Free ? $" {s.Offers[a.Index].Price}금" : "")}",
+        "Sell" or "Stash" or "Unstash" when a.Index < s.Items.Count => $"{a.Kind} {s.Items[a.Index].Name}",
+        _ => a.ToString(),
+    };
+
+    private sealed class CountingFighter(IFighter inner) : IFighter
+    {
+        public long Fights, Uncomputed;
+
+        public (bool Won, bool Computed) Fight(RunState run, Opponent opponent, Random rng)
+        {
+            var r = inner.Fight(run, opponent, rng);
+            Fights++;
+            if (!r.Computed)
+                Uncomputed++;
+            return r;
+        }
+    }
+}

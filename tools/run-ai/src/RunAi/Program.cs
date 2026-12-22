@@ -1,43 +1,105 @@
-using BazaarGameShared;
-using BazaarGameShared.Infra.Messages;
-using MessagePack;
-using Microsoft.Data.Sqlite;
-using Newtonsoft.Json;
+using System.Diagnostics;
+using System.Text.Json;
+using RunAi;
 
-var p = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Tempo Launcher - Beta", "game", "BazaarPlusPlusV6", "bazaarplusplus.db");
-using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = p, Mode = SqliteOpenMode.ReadOnly }.ToString());
-db.Open();
-var cmd = db.CreateCommand();
-cmd.CommandText = "select run_id, seq, kind, payload_json from run_events where kind in ('stream_message','stream_command') and substr(run_id,1,8) not in ('c678065a','81be19e1') order by run_id, seq";
-using var r = cmd.ExecuteReader();
-var settings = new JsonSerializerSettings { ReferenceLoopHandling = ReferenceLoopHandling.Ignore, NullValueHandling = NullValueHandling.Ignore, TypeNameHandling = TypeNameHandling.Auto, TypeNameAssemblyFormatHandling = TypeNameAssemblyFormatHandling.Simple, Error = (s, e) => e.ErrorContext.Handled = true };
-settings.Converters.Add(new Newtonsoft.Json.Converters.StringEnumConverter());
-Directory.CreateDirectory("local/raw");
-var ok = new Dictionary<string, int>(); var fail = new Dictionary<string, int>();
-StreamWriter? w = null; string? cur = null;
-while (r.Read())
+var root = FindRoot();
+var local = Path.Combine(root, "local");
+var gameDir = Environment.GetEnvironmentVariable("BAZAAR_GAME_PATH")
+    ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Tempo Launcher - Beta", "game");
+var historyDb = Path.Combine(gameDir, "BazaarPlusPlusV6", "bazaarplusplus.db");
+var buildsJson = Path.Combine(gameDir, "BazaarPlusPlusV6", "builds.json");
+var json = new JsonSerializerOptions { WriteIndented = false, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+switch (args.FirstOrDefault())
 {
-    var run = r.GetString(0);
-    if (run != cur) { w?.Dispose(); w = new StreamWriter($"local/raw/{run[..8]}.jsonl"); cur = run; }
-    var payload = Newtonsoft.Json.Linq.JObject.Parse(r.GetString(3));
-    if (r.GetString(2) == "stream_command") { w!.WriteLine(payload.ToString(Formatting.None)); continue; }
-    var bytes = Convert.FromBase64String((string)payload["message"]!);
-    try
+    case "prepare":
+        Directory.CreateDirectory(local);
+        // 게임이 내려받은 최신 카드 자료 캐시를 복사해 쓴다(원본은 그대로).
+        File.Copy(Environment.GetEnvironmentVariable("BAZAAR_GAMEDATA_DB")
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "LocalLow", "Tempo Storm", "The Bazaar", "prod", "cache", "GameData.db"),
+            Path.Combine(local, "GameData.db"), overwrite: true);
+        Decode.Run(historyDb, local);
+        return 0;
+    case "smoke":
     {
-        var m = MessagePackSerializer.Deserialize<INetMessage>(bytes, MessagePackConfig.Options);
-        var tn = m.GetType().Name;
-        ok[tn] = ok.GetValueOrDefault(tn) + 1;
-        payload.Remove("message");
-        payload["type"] = tn;
-        payload["data"] = Newtonsoft.Json.Linq.JToken.FromObject(m, JsonSerializer.Create(settings));
-        w!.WriteLine(payload.ToString(Formatting.None));
+        var (rules, fighter, _) = Load(test: false);
+        var agent = MakeAgent(args.ElementAtOrDefault(1) ?? "random", rules, fighter);
+        var sw = Stopwatch.StartNew();
+        var r = Runner.Play(rules, agent, fighter, int.Parse(args.ElementAtOrDefault(2) ?? "1"), args.ElementAtOrDefault(3) ?? "Jules", keepLog: true);
+        foreach (var line in r.Log)
+            Console.WriteLine(line);
+        Console.WriteLine($"{r.Victories}승 {r.Defeats}패 {r.Day}일 {r.Steps}걸음 끝남={r.Finished} 불법={r.Illegal} 전투 {r.Fights}(계산 불가 {r.Uncomputed}) {sw.Elapsed.TotalSeconds:F1}초");
+        PrintUnknown();
+        return 0;
     }
-    catch (Exception e)
+    case "play":
     {
-        var k = run[..8] + " " + e.GetType().Name + ": " + e.Message[..Math.Min(80, e.Message.Length)];
-        fail[k] = fail.GetValueOrDefault(k) + 1;
+        // play <agent> <split dev|test> <from> <to>
+        var agentName = args[1];
+        var test = args[2] == "test";
+        var (from, to) = (int.Parse(args[3]), int.Parse(args[4]));
+        var (rules, fighter, _) = Load(test);
+        var agent = MakeAgent(agentName, rules, fighter);
+        var dir = Path.Combine(local, "play");
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, $"{agentName}-{args[2]}-{from}-{to}.jsonl");
+        using var w = new StreamWriter(path);
+        var sw = Stopwatch.StartNew();
+        for (var seed = from; seed <= to; seed++)
+        {
+            var hero = Heroes[seed % Heroes.Length];
+            var r = Runner.Play(rules, agent, fighter, seed, hero, keepLog: seed == from);
+            w.WriteLine(JsonSerializer.Serialize(r, json));
+            w.Flush();
+            Console.WriteLine($"{agentName} {args[2]} 시드 {seed} {hero}: {r.Victories}승 {r.Defeats}패 {r.Day}일 걸음 {r.Steps} 끝남={r.Finished} 불법={r.Illegal} 계산 불가 {r.Uncomputed}/{r.Fights} ({sw.Elapsed.TotalSeconds:F0}초)");
+        }
+        return 0;
     }
+    case "replay":
+        return ReplayCheck.Run(new GameData(Path.Combine(local, "GameData.db")), Path.Combine(local, "decisions"));
+    default:
+        Console.Error.WriteLine("사용법: prepare | smoke [agent] [seed] [hero] | play <agent> <dev|test> <from> <to> | replay");
+        return 2;
 }
-w?.Dispose();
-foreach (var kv in ok) Console.WriteLine($"ok {kv.Key} {kv.Value}");
-foreach (var kv in fail) Console.WriteLine($"fail {kv.Key} {kv.Value}");
+
+(Rules, EngineFighter, OpponentPool) Load(bool test)
+{
+    var data = new GameData(Path.Combine(local, "GameData.db"));
+    var all = OpponentPool.Load(data, historyDb);
+    // 실제 전투 상대: 개발용 판은 개발용 상대, 시험용 판은 시험용 상대.
+    var fightPool = all.Where(o => OpponentPool.TestRuns.Contains(o.SourceRun) == test);
+    var fighter = new EngineFighter(data);
+    // AI가 앞보기에 쓰는 상대는 언제나 개발용 상대뿐이다.
+    LookaheadAgent.Pool = all.Where(o => !OpponentPool.TestRuns.Contains(o.SourceRun));
+    return (new Rules(data, fightPool), fighter, all);
+}
+
+IAgent MakeAgent(string name, Rules rules, EngineFighter fighter) => name switch
+{
+    "random" => new RandomAgent(),
+    "tenwin" => new TenWinAgent(new TenWinStats(buildsJson)),
+    "ai" => new LookaheadAgent(rules, fighter, new TenWinStats(buildsJson)),
+    _ => throw new ArgumentException("agent: random | tenwin | ai"),
+};
+
+void PrintUnknown()
+{
+    foreach (var (k, v) in Spawner.Unknown.OrderByDescending(x => x.Value).Take(15))
+        Console.WriteLine($"  해석 못 함 {v,5} {k}");
+    foreach (var (k, v) in EngineFighter.Reasons.OrderByDescending(x => x.Value).Take(10))
+        Console.WriteLine($"  계산 불가 {v,5} {k}");
+}
+
+static string FindRoot()
+{
+    for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+        if (File.Exists(Path.Combine(dir.FullName, "split.json")) && Directory.Exists(Path.Combine(dir.FullName, "decode")))
+            return dir.FullName;
+    throw new DirectoryNotFoundException("tools/run-ai 폴더를 찾지 못했습니다.");
+}
+
+partial class Program
+{
+    /// <summary>가상 판 영웅. 기록과 10승 통계가 모두 있는 영웅만 쓴다.</summary>
+    public static readonly string[] Heroes = ["Jules", "Karnok"];
+}
