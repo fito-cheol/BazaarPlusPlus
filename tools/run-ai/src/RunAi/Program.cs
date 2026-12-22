@@ -193,6 +193,8 @@ void PrintUnknown()
         Console.WriteLine($"  실제 전투 계산 불가 {v,5} {k}");
     foreach (var (k, v) in EngineFighter.Reasons.OrderByDescending(x => x.Value).Take(20))
         Console.WriteLine($"  계산 불가(앞보기 포함) {v,5} {k}");
+    foreach (var (k, v) in EngineFighter.SingleTierFights)
+        Console.WriteLine($"  변신 {k}로 판정한 계산(앞보기 포함) {v,5}");
 }
 
 static string FindRoot()

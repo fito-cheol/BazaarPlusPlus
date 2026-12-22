@@ -23,9 +23,10 @@ for name in sys.argv[1:]:
     bad = [r["Undecided"] or "?" for r in runs if not r["Decided"]]
     tier = sum("변신 카드에" in b and "등급 없음" in b for b in bad)
     split = sum("승패가 갈림" in b for b in bad)
-    und[name] = (len(runs), split, tier, len(bad) - split - tier)
+    single = sum(any("등급 가정 하나" in l for l in r["Log"]) for r in runs)
+    und[name] = (len(runs), split, tier, len(bad) - split - tier, single)
 print()
-print("| 설정 | 판 | 판단 불가: 변신 조합 갈림 | 막힌 효과: 변신 카드에 그 등급 없음 | 막힌 효과: 그 밖 |")
-print("|---|---|---|---|---|")
-for name, (n, split, tier, blocked) in und.items():
-    print(f"| {name} | {n} | {split} | {tier} | {blocked} |")
+print("| 설정 | 판 | 판단 불가: 변신 조합 갈림 | 막힌 효과: 변신 카드에 그 등급 없음 | 막힌 효과: 그 밖 | 판정했지만 변신 등급 가정 하나로 본 전투가 있는 판 |")
+print("|---|---|---|---|---|---|")
+for name, (n, split, tier, blocked, single) in und.items():
+    print(f"| {name} | {n} | {split} | {tier} | {blocked} | {single} |")

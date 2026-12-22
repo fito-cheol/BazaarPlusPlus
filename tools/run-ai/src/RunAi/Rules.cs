@@ -300,7 +300,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 s.EndUndecided(fight.Reason);
                 return;
             }
-            log?.Add($"D{s.Day} PvP vs {opponent.Label}: {(won ? "승" : "패")}");
+            log?.Add($"D{s.Day} PvP vs {opponent.Label}: {(won ? "승" : "패")}{(fight.Reason != null ? $" ({fight.Reason})" : "")}");
             if (won)
                 s.Victories++;
             else
@@ -347,7 +347,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                     s.EndUndecided(mfight.Reason);
                     return;
                 }
-                log?.Add($"D{s.Day} 몬스터 {o.Name}: {(mwon ? "승" : "패")}");
+                log?.Add($"D{s.Day} 몬스터 {o.Name}: {(mwon ? "승" : "패")}{(mfight.Reason != null ? $" ({mfight.Reason})" : "")}");
                 if (mwon)
                 {
                     s.Gold += Int(def, "RewardCombatGold");

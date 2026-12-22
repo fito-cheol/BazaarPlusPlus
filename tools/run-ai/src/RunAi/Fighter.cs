@@ -47,6 +47,7 @@ public sealed class EngineFighter(GameData data) : IFighter
         if (!r.Transformed || r.Outcome == Outcome.Unsupported)
             return r;
         var wins = r.Outcome == Outcome.PlayerWins;
+        var single = false;
         foreach (var a in TransformAssumption.All)
         {
             var x = Engine.Simulate(battle, data.Cards, seed, a);
@@ -54,9 +55,29 @@ public sealed class EngineFighter(GameData data) : IFighter
                 return x;
             if ((x.Outcome == Outcome.PlayerWins) != wins)
                 return new SimulationResult(Outcome.Unsupported, r.Frames, "변신 가정에 따라 승패가 갈림");
+            // 물려받을 등급이 새 카드에 없을 때: 「가장 가까운 등급」(A, 위 결과)과 「그 등급을 가진 후보로 다시 뽑기」(B)를 모두 본다.
+            if (x.TierRedraw)
+            {
+                var y = Engine.Simulate(battle, data.Cards, seed, a with { RedrawMissingTier = true });
+                if (y.Outcome == Outcome.Unsupported)
+                    return y;
+                if ((y.Outcome == Outcome.PlayerWins) != wins)
+                    return new SimulationResult(Outcome.Unsupported, r.Frames, "변신 가정에 따라 승패가 갈림");
+            }
+            else if (x.TierSingle)
+                single = true;
         }
-        return r;
+        // 바뀔 카드가 하나로 정해져 B가 성립하지 않는 경우(Virus·Blender 등)는 A 하나로 판정하고 따로 센다.
+        if (single)
+        {
+            SingleTierFights.AddOrUpdate("등급 가정 하나", 1, (_, n) => n + 1);
+            return r with { TierSingle = true };
+        }
+        return r with { TierSingle = false };
     }
+
+    /// <summary>변신 등급을 가정 하나(A)로만 판정한 계산 수(앞보기 평가와 실제 전투를 합침).</summary>
+    public static readonly ConcurrentDictionary<string, int> SingleTierFights = new();
 
     /// <summary>실제 전투에서 막은 이유(앞보기 평가는 따로 센다).</summary>
     public static readonly ConcurrentDictionary<string, int> FightReasons = new();
@@ -82,7 +103,7 @@ public sealed class EngineFighter(GameData data) : IFighter
             return new(null, why);
         }
         // 시간 초과는 패배로 본다(추정: 실제 게임은 모래폭풍으로 결국 끝남).
-        return new(r.Outcome == Outcome.PlayerWins);
+        return new(r.Outcome == Outcome.PlayerWins, r.Transformed && r.TierSingle ? "등급 가정 하나" : null);
     }
 
     /// <summary>실제 전투. 계산 불가면 승패를 지어내지 않고 판단 불가를 돌려준다.</summary>

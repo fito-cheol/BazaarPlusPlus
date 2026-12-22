@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")
 PLAY = Path(__file__).resolve().parent.parent / "local" / "play"
-PVP = re.compile(r"^D(\d+) PvP vs [^:]+: (승|패)$")
+PVP = re.compile(r"^D(\d+) PvP vs [^:]+: (승|패)( \(등급 가정 하나\))?$")
 
 
 def load(name):
