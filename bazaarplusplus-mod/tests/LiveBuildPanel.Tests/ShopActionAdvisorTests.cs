@@ -92,6 +92,16 @@ public sealed class ShopActionAdvisorTests
     }
 
     [Fact]
+    public void TomorrowCountsSlotsAndNamesUnknownSizes()
+    {
+        // 2 items: one medium (2 slots), one of unknown size (1 slot) → 3 slots; 2 free, buy 1 → clear 2.
+        var items = new TomorrowItems(2, false, 0, Slots: 3, SizeUnknown: 1);
+        var action = ShopActionAdvisor.Recommend(Builds, new[] { A }, new[] { new ShopOffer(Good, 6) }, 10, 2, items, null);
+        Assert.Equal(2, action.ClearForTomorrow);
+        Assert.Contains("clear 2 (1 of unknown size, counted as 1 slot)", Text(action));
+    }
+
+    [Fact]
     public void JulesGoldTargetOnlyWarns()
     {
         Assert.Equal(20, ShopActionAdvisor.GoldTarget("Jules", 4));

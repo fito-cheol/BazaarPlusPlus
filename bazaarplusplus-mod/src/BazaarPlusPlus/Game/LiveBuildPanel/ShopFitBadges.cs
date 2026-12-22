@@ -121,12 +121,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
             ? CountBits(mask) - walk.Board.Sum(card => SizeOf(card.Size))
                 + CountBits(stashOpen) - walk.Stash.Sum(card => SizeOf(card.Size))
             : null;
-        var traits = walk.Board.Concat(walk.Stash).Select(card => ShopCardTraits.Of(card.TemplateId)).ToArray();
-        var tomorrow = new TomorrowItems(
-            traits.Sum(t => t.DaySpawn),
-            traits.Any(t => t.DaySpawnUnknown),
-            traits.Count(t => t.HourSpawn)
-        );
+        var tomorrow = Tomorrow(walk.Board.Concat(walk.Stash));
         var economy = walk.Shop.Where(card => ShopCardTraits.Of(card.TemplateId).Economy).Select(card => card.TemplateId).ToHashSet();
         var day = TheBazaar.Data.Run?.Day is { } runDay ? (int)runDay : (int?)null;
         var action = ShopActionAdvisor.Recommend(
@@ -185,6 +180,34 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 )
             );
         }
+    }
+
+    // Day-start items of the owned cards (all work from the stash too). A count kept in a card
+    // attribute (Pitchfork: Custom_1) is read from the live card.
+    private static TomorrowItems Tomorrow(IEnumerable<LiveCardRead> cards)
+    {
+        int count = 0, slots = 0, sizeUnknown = 0, hourly = 0;
+        var countUnknown = false;
+        foreach (var card in cards)
+        {
+            var traits = ShopCardTraits.Of(card.TemplateId);
+            if (traits.HourSpawn)
+                hourly++;
+            foreach (var spawn in traits.DaySpawns)
+            {
+                var n = spawn.Count ?? (spawn.CountAttribute is { } name ? Price(card, name) : null);
+                if (n is not { } items)
+                {
+                    countUnknown = true;
+                    continue;
+                }
+                count += items;
+                slots += items * (spawn.Slots ?? 1);
+                if (spawn.Slots == null)
+                    sizeUnknown += items;
+            }
+        }
+        return new TomorrowItems(count, countUnknown, hourly, slots, sizeUnknown);
     }
 
     private static int SizeOf(BazaarPlusPlus.Core.Cards.CardSize? size) =>

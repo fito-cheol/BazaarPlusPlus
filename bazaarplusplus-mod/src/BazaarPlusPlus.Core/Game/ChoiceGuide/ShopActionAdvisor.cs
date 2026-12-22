@@ -8,8 +8,14 @@ namespace BazaarPlusPlus.Game.ChoiceGuide;
 /// <summary>A shop card. Economy = gives items or gold at day start, or keeps gaining value.</summary>
 public sealed record ShopOffer(Guid TemplateId, int? Price, int Size = 1, bool Economy = false);
 
-/// <summary>Items the owned cards hand out at the next day start (fixed counts only).</summary>
-public sealed record TomorrowItems(int Count, bool CountUnknown, int HourlyCards);
+/// <summary>
+/// Items the owned cards hand out at the next day start. Slots counts each item at its size;
+/// SizeUnknown items are counted as one slot each. Skills are not counted.
+/// </summary>
+public sealed record TomorrowItems(int Count, bool CountUnknown, int HourlyCards, int? Slots = null, int SizeUnknown = 0)
+{
+    public int SlotsNeeded => Slots ?? Count;
+}
 
 public enum ShopActionKind
 {
@@ -49,7 +55,7 @@ public sealed record ShopAction(
     public int? ClearForTomorrow =>
         Tomorrow is { Count: > 0, CountUnknown: false } items
         && Free is { } free
-        && items.Count - (free - (Kind == ShopActionKind.Buy ? BoughtSize : 0)) is var need and > 0
+        && items.SlotsNeeded - (free - (Kind == ShopActionKind.Buy ? BoughtSize : 0)) is var need and > 0
             ? need
             : null;
 
@@ -152,7 +158,8 @@ public static class ShopActionAdvisor
             else if (action.ClearForTomorrow is { } clear)
             {
                 var freeAfter = action.Free!.Value - (action.Kind == ShopActionKind.Buy ? action.BoughtSize : 0);
-                second.Add(F(T("{0} items tomorrow · {1} free → clear {2}", "내일 물건 {0}개 받음 · 빈칸 {1} → {2}칸 비우기"), N(items.Count), N(Math.Max(0, freeAfter)), N(clear)));
+                second.Add(F(T("{0} items tomorrow · {1} free → clear {2}", "내일 물건 {0}개 받음 · 빈칸 {1} → {2}칸 비우기"), N(items.Count), N(Math.Max(0, freeAfter)), N(clear))
+                    + (items.SizeUnknown > 0 ? F(T(" ({0} of unknown size, counted as 1 slot)", " (크기 모름 {0}개는 1칸으로 셈)"), N(items.SizeUnknown)) : string.Empty));
             }
             if (items.HourlyCards > 0)
                 second.Add(F(T("{0} card(s) also give items each hour", "시간마다 물건 주는 카드 {0}장 따로 있음"), N(items.HourlyCards)));
