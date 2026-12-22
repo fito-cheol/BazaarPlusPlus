@@ -305,7 +305,10 @@ public sealed class Spawner(GameData data)
                     switch (GameData.Str(cond, "$type"))
                     {
                         case "TRunConditionalPlayerHero":
-                            if (!GameData.Strs(cond, "Heroes").Contains(run.Hero))
+                            // Operator: Any = 이 영웅들 중 하나일 때, None = 이 영웅들이 아닐 때.
+                            // 근거: 레벨업 표에서 Jules는 None 묶음(Bronze item·Bronze Loot)을 받지 않고 Any 묶음(Chef Brolin)을 받는다(기록 레벨업 화면).
+                            var listed = GameData.Strs(cond, "Heroes").Contains(OpponentPool.GameHero(run.Hero));
+                            if (GameData.Str(cond, "Operator") == "None" ? listed : !listed)
                                 return false;
                             break;
                         case "TRunConditionalCurrentDay":

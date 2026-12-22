@@ -633,7 +633,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         OpenChoice(s, rng);
     }
 
-    private void CheckLevel(RunState s, Random rng)
+    public void CheckLevel(RunState s, Random rng)
     {
         while (s.Xp >= XpPerLevel)
         {
@@ -641,7 +641,9 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             s.Level++;
             s.HealthMax = Math.Max(s.HealthMax, HealthByLevel[Math.Min(s.Level, HealthByLevel.Length - 1)]
                 + (s.Level >= HealthByLevel.Length ? (s.Level - HealthByLevel.Length + 1) * 1000 : 0));
-            if (data.LevelUps.TryGetValue(s.Level, out var lu) && lu.TryGetProperty("Rewards", out var rewards))
+            // level_ups 표의 N번은 N레벨에서 N+1레벨로 오를 때의 보상이다.
+            // 근거: 기록 레벨업 화면에서 표 2번(Chef Brolin)은 Lv3, 3번(B1&B2·Silver item)은 Lv4, 4번(Argenta)은 Lv5에 나온다.
+            if (data.LevelUps.TryGetValue(s.Level - 1, out var lu) && lu.TryGetProperty("Rewards", out var rewards))
             {
                 var picks = new Spawner(data).Run(rewards, s, rng);
                 if (picks.Count > 0)

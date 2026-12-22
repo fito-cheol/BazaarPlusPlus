@@ -126,6 +126,27 @@ public class GameDataTests
         Assert.True(s.Level >= 2);
     }
 
+    [Theory]
+    // 기록 레벨업 화면: Jules는 Lv3에 Chef Brolin만, Lv4에 B1&B2와 Silver item. 다른 영웅용 Bronze item은 받지 않는다.
+    [InlineData("Jules", 3, "Chef Brolin (Level Up)", "Bronze item (Level Up)")]
+    [InlineData("Jules", 4, "Silver item (Level Up)", "Argenta (Level Up)")]
+    [InlineData("Hero8", 3, "Add a Random Note", "Bronze item (Level Up)")]
+    // Karnok은 None 묶음(Dooley·Jules·Hero8가 아닐 때)인 Bronze item을 Lv3에 받고, Jules 전용 Chef Brolin은 받지 않는다.
+    [InlineData("Karnok", 3, "Bronze item (Level Up)", "Chef Brolin (Level Up)")]
+    public void Level_up_rewards_follow_the_hero_and_the_previous_level_row(string hero, int newLevel, string expected, string absent)
+    {
+        var rules = MakeRules();
+        var s = rules.NewRun(hero, new Random(3));
+        s.Level = newLevel - 1;
+        s.Xp = Rules.XpPerLevel;
+        s.Pending.Clear();
+        rules.CheckLevel(s, new Random(3));
+        Assert.Equal(newLevel, s.Level);
+        var names = s.Pending.SelectMany(p => p.Offers).Select(o => o.Name).ToList();
+        Assert.Contains(names, n => n.StartsWith(expected));
+        Assert.DoesNotContain(absent, names);
+    }
+
     [Fact]
     public void An_uncomputable_fight_ends_the_run_as_undecided()
     {
