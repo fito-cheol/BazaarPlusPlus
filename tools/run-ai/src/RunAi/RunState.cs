@@ -47,6 +47,9 @@ public sealed class RunState
     public int HealthMax { get; set; }
     public List<Card> Items { get; set; } = [];
     public List<Card> Skills { get; set; } = [];
+
+    /// <summary>손의 칸에 붙은 칸 효과(Jules의 화덕·냉장고, TheDragons의 음표). 아이템과 같은 칸에 겹쳐 놓이고 옮기지 않는다.</summary>
+    public List<Card> SocketEffects { get; set; } = [];
     public HashSet<string> Excluded { get; set; } = [];
 
     public Phase Phase { get; set; }
@@ -86,6 +89,7 @@ public sealed class RunState
         var c = (RunState)MemberwiseClone();
         c.Items = Items.Select(x => x.Clone()).ToList();
         c.Skills = Skills.Select(x => x.Clone()).ToList();
+        c.SocketEffects = SocketEffects.Select(x => x.Clone()).ToList();
         c.Excluded = [.. Excluded];
         c.Offers = [.. Offers];
         c.Pending = [.. Pending];

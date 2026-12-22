@@ -24,6 +24,8 @@ public sealed class EngineFighter(GameData data) : IFighter
         };
         foreach (var c in s.Items.Where(i => i.Section == "Hand"))
             battle.Cards.Add(Opponent.MakeCard(data, c.Id, c.Template, c.Tier, true, "Hand", c.Socket));
+        foreach (var c in s.SocketEffects)
+            battle.Cards.Add(Opponent.MakeCard(data, c.Id, c.Template, c.Tier, true, "Hand", c.Socket));
         foreach (var c in s.Skills)
             battle.Cards.Add(Opponent.MakeCard(data, c.Id, c.Template, c.Tier, true, "Skill", -1));
         foreach (var c in o.Cards)

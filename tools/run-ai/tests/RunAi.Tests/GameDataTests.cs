@@ -148,6 +148,101 @@ public class GameDataTests
     }
 
     [Fact]
+    public void Jules_starts_with_one_diamond_stove_or_cooler_on_an_open_socket()
+    {
+        const string stove = "c017c0dd-af3c-47e0-b510-3661d9dcd7f2", cooler = "d5515ae3-b98d-4272-8add-82f441969ffe";
+        var rules = MakeRules();
+        for (var seed = 1; seed <= 20; seed++)
+        {
+            var s = rules.NewRun("Jules", new Random(seed));
+            var e = Assert.Single(s.SocketEffects);
+            Assert.Contains(e.Template, new[] { stove, cooler });
+            Assert.Equal(3, e.Tier);
+            Assert.Contains(e.Socket, Rules.UnlockedSockets(1));
+            Assert.Equal("SocketEffect", e.Type);
+        }
+        Assert.Empty(rules.NewRun("Karnok", new Random(1)).SocketEffects);
+    }
+
+    [Fact]
+    public void Karnok_starts_with_karnoks_rage()
+    {
+        var s = MakeRules().NewRun("Karnok", new Random(1));
+        var rage = Assert.Single(s.Skills);
+        Assert.Equal("Karnok's Rage", rage.Name);
+        Assert.Equal(3, rage.Tier);
+        Assert.Empty(MakeRules().NewRun("Jules", new Random(1)).Skills);
+    }
+
+    [Fact]
+    public void Socket_effects_reach_the_battle_board()
+    {
+        var rules = MakeRules();
+        var s = rules.NewRun("Jules", new Random(1));
+        var battle = new EngineFighter(Data.Value).Build(s, new Opponent { Label = "빈 보드", Day = 1, Attributes = new() { ["Health"] = 1, ["HealthMax"] = 1 } });
+        var card = Assert.Single(battle.Cards, c => c.Type == "SocketEffect");
+        Assert.Equal(s.SocketEffects[0].Socket, card.Socket);
+        Assert.True(card.IsPlayer);
+    }
+
+    [Fact]
+    public void Chef_brolin_add_stove_adds_a_second_socket_effect()
+    {
+        var rules = MakeRules();
+        var fighter = new Always(true);
+        var rng = new Random(5);
+        var s = rules.NewRun("Jules", new Random(5));
+        var steps = 0;
+        var picked = false;
+        var seen = new List<string>();
+        while (s.Phase != Phase.Done && s.Level < 4 && steps++ < 2000)
+        {
+            var legal = rules.Legal(s);
+            if (s.Level >= 3)
+                seen.Add($"{s.Phase}:{string.Join(",", s.Offers.Select(o => o.Name))}");
+            var want = legal.FirstOrDefault(a => a.Kind is "Pick" or "Buy" && a.Index >= 0
+                && s.Offers[a.Index].Name is "Chef Brolin (Level Up)" or "[EncounterStep] Add Stove");
+            if (want != null && s.Offers[want.Index].Name == "[EncounterStep] Add Stove")
+                picked = true;
+            var a = want ?? legal.FirstOrDefault(x => x.Kind is "Encounter" or "Exit") ?? legal[0];
+            if (picked && want != null)
+            {
+                var before = s.SocketEffects.Count;
+                rules.Apply(s, a, fighter, rng);
+                Assert.Equal(before + 1, s.SocketEffects.Count);
+                Assert.Equal("[Stove] Socket Effect", s.SocketEffects[^1].Name);
+                return;
+            }
+            rules.Apply(s, a, fighter, rng);
+        }
+        Assert.Fail($"Add Stove를 고를 기회가 없었다(Lv{s.Level}, 단계 {steps}): {string.Join(" / ", seen)}");
+    }
+
+    [Fact]
+    public void Choosing_argenta_at_level_up_opens_a_skill_pick()
+    {
+        // 기록: Argenta (Level Up)를 고르면 스킬 고르기가 이어진다(SelectionContext가 스킬 질의). 고치기 전에는 아무것도 주지 않았다.
+        var rules = MakeRules();
+        var fighter = new Always(true);
+        var rng = new Random(7);
+        var s = rules.NewRun("Jules", new Random(7));
+        for (var steps = 0; s.Phase != Phase.Done && s.Level < 7 && steps < 3000; steps++)
+        {
+            var legal = rules.Legal(s);
+            var argenta = legal.FirstOrDefault(a => a.Kind == "Pick" && s.Offers[a.Index].Name == "Argenta (Level Up)");
+            if (argenta != null)
+            {
+                rules.Apply(s, argenta, fighter, rng);
+                Assert.NotEmpty(s.Offers);
+                Assert.All(s.Offers, o => Assert.Equal("Skill", o.Kind));
+                return;
+            }
+            rules.Apply(s, legal.FirstOrDefault(x => x.Kind is "Encounter" or "Exit") ?? legal[0], fighter, rng);
+        }
+        Assert.Fail($"Argenta를 고를 기회가 없었다(Lv{s.Level})");
+    }
+
+    [Fact]
     public void An_uncomputable_fight_ends_the_run_as_undecided()
     {
         var r = Runner.Play(MakeRules(), new RandomAgent(), new Blocked(), 3, "Jules");

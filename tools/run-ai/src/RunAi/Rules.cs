@@ -71,8 +71,55 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         };
         foreach (var id in GameData.Strs(data.Mode, "ExclusionSet"))
             s.Excluded.Add(id.ToLowerInvariant());
+        StartingKit(s, rng);
         OpenChoice(s, rng);
         return s;
+    }
+
+    /// <summary>
+    /// 영웅이 판을 시작할 때 받는 것. 누가 주는지는 카드 자료(GameData.db)에 없어 기록으로 정했다.
+    /// Jules: PlayerEffect 「Add random Stove or Cooler」(판 시작 때 화덕·냉장고 중 1개), 기록 1일차 PvP 보드 2/2판에 1개.
+    /// TheDragons(Hero8): PlayerEffect 「Add random music note」(음표 1개), 기록 1일차 PvP 보드 2/2판에 1개.
+    /// Karnok: 스킬 Karnok's Rage(Diamond), 기록 Karnok PvP 보드 10/10에 있음.
+    /// </summary>
+    public static readonly Dictionary<string, (string? Effect, string? Skill)> StartingKits = new()
+    {
+        ["Jules"] = ("15d06ad8-c064-40e4-be83-ffc3be8fc5d9", null),
+        ["Hero8"] = ("1979db9f-4729-413d-b313-9018cf299578", null),
+        ["Karnok"] = (null, "1ac7830c-8506-4e7f-a1b6-8ba302f6a8fe"),
+    };
+
+    /// <summary>RUNAI_NO_SOCKET_EFFECTS=1이면 칸 효과를 만들지 않는다(칸 효과만의 효과를 재는 비교용).</summary>
+    public static readonly bool NoSocketEffects = Environment.GetEnvironmentVariable("RUNAI_NO_SOCKET_EFFECTS") == "1";
+
+    private void StartingKit(RunState s, Random rng)
+    {
+        if (!StartingKits.TryGetValue(OpponentPool.GameHero(s.Hero), out var kit))
+            return;
+        if (kit.Skill != null)
+            s.Skills.Add(NewCard(s, kit.Skill, StartingTier(kit.Skill), "Skill", -1));
+        if (kit.Effect != null && data.Card(kit.Effect).TryGetProperty("Abilities", out var abilities))
+            foreach (var ab in abilities.EnumerateObject().Select(a => a.Value))
+                if (GameData.Str(ab.GetProperty("Trigger"), "$type") == "TTriggerOnRunStarted")
+                    RunAction(s, ab.GetProperty("Action"), rng);
+    }
+
+    private int StartingTier(string template) => Math.Max(0, Array.IndexOf(GameData.Tiers, GameData.Str(data.Card(template), "StartingTier")));
+
+    /// <summary>
+    /// 칸 효과 하나를 손에 붙인다. 등급은 카드의 시작 등급(기록: 화덕·냉장고 Diamond, 음표 Gold, 14/14 일치).
+    /// 자리는 열린 칸 중 칸 효과가 없는 칸에서 무작위(추정: 기록 1일차는 열린 칸 3~6 안의 3·5·5·5번).
+    /// 음표의 자리 조건(TRunConditionalMusicNoteHasValidSocket)은 풀지 않는다.
+    /// </summary>
+    private void AddSocketEffect(RunState s, string template, Random rng)
+    {
+        if (NoSocketEffects)
+            return;
+        var taken = s.SocketEffects.Select(e => e.Socket).ToHashSet();
+        var open = UnlockedSockets(s.Level).Where(x => !taken.Contains(x)).ToList();
+        if (open.Count == 0)
+            return;
+        s.SocketEffects.Add(NewCard(s, template, StartingTier(template), "Hand", open[rng.Next(open.Count)]));
     }
 
     // ---------------- 합법 행동 ----------------
@@ -339,7 +386,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             // 보드 비교(RUNAI_BOARDLOG=1): PvP 때 손·스킬을 남긴다. 결정에는 쓰지 않는다.
             if (log != null && Environment.GetEnvironmentVariable("RUNAI_BOARDLOG") == "1")
                 log.Add($"D{s.Day} PvP 보드 Lv{s.Level} 체력{s.HealthMax}: "
-                    + string.Join(";", s.Items.Where(i => i.Section == "Hand").Select(i => $"{i.Template}:{i.Tier}:{i.Socket}"))
+                    + string.Join(";", s.Items.Where(i => i.Section == "Hand").Concat(s.SocketEffects).Select(i => $"{i.Template}:{i.Tier}:{i.Socket}"))
                     + " | " + string.Join(";", s.Skills.Select(k => $"{k.Template}:{k.Tier}")));
             var fight = fighter.Fight(s, opponent, rng);
             if (fight.Won is not { } won)
@@ -516,7 +563,35 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         var def = data.Card(stepId);
         s.Xp += Int(def, "ExperienceAwardUponSelection");
         RunAbilities(s, def, "TTriggerOnCardSelected", rng);
+        OpenNested(s, stepId, def, rng);
         CheckLevel(s, rng);
+    }
+
+    /// <summary>
+    /// 고르기 안에서 고른 것이 만남이면(레벨업의 Argenta·Chef Brolin·Silver Loot 등) 그 만남의 선택지를 바로 다음 고르기로 연다.
+    /// 근거: 기록 레벨업에서 Chef Brolin을 고르면 「[EncounterStep] Add Stove」와 아이템 고르기가 이어진다(b59051c3·e26c46a0 2일 4시).
+    /// 받침대(Pedestal)형은 만남 고르기와 같이 아이템 하나의 등급을 올리는 고르기로 줄인다(추정, 받침대 만남과 같은 가정).
+    /// 여러 장 고르기(CanSelectMultiple)는 한 장으로 줄인다(추정).
+    /// </summary>
+    private void OpenNested(RunState s, string id, JsonElement def, Random rng)
+    {
+        var type = GameData.Str(def, "Type");
+        if (type == "PedestalEncounter")
+        {
+            var upgradable = s.Items.Where(i => i.Tier < data.TierRange(i.Template).High).ToList();
+            if (upgradable.Count > 0)
+                s.Pending.Insert(0, new PendingPick("받침대", upgradable.Select(i =>
+                    new Offer("Upgrade", i.Template, i.Id, i.Tier + 1, 0)).ToList(), true, true));
+            return;
+        }
+        if (type != "EventEncounter" || !def.TryGetProperty("SelectionContext", out var sc) || sc.ValueKind != JsonValueKind.Object
+            || !sc.TryGetProperty("SpawnContext", out var spawn) || spawn.ValueKind != JsonValueKind.Object)
+            return;
+        var rules = sc.TryGetProperty("Rules", out var r) && r.ValueKind == JsonValueKind.Object ? r : default;
+        var free = rules.ValueKind != JsonValueKind.Object || Bool(rules, "SelectionIsFree");
+        var offers = new Spawner(data).Run(spawn, s, rng).Select(p => ToOffer(s, p, free)).ToList();
+        if (offers.Count > 0)
+            s.Pending.Insert(0, new PendingPick(GameData.Str(def, "InternalName"), offers, free, rules.ValueKind != JsonValueKind.Object || Bool(rules, "CanExit")));
     }
 
     /// <summary>만남·단계 카드의 선택 효과 중 판 상태에 닿는 것만 실행한다.</summary>
@@ -574,6 +649,8 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                         Gain(s, p.Template, p.Tier);
                     else if (type == "Skill")
                         s.Skills.Add(NewCard(s, p.Template, p.Tier, "Skill", -1));
+                    else if (type == "SocketEffect")
+                        AddSocketEffect(s, p.Template, rng);
                 }
                 break;
             case "TActionCardUpgrade":
