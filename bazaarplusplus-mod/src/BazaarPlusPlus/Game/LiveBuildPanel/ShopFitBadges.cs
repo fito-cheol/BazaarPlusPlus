@@ -34,8 +34,47 @@ internal sealed class ShopFitBadges : MonoBehaviour
     private string? _lastDiagnosis;
     private string? _action;
 
-    internal void Initialize(BuildRecommendationRepository recommendations) =>
+    private Func<string?>? _runId;
+    private AdviceLog? _advice;
+
+    internal void Initialize(BuildRecommendationRepository recommendations, Func<string?>? runId = null, string? dataRoot = null)
+    {
         _recommendations = recommendations;
+        _runId = runId;
+        if (!string.IsNullOrWhiteSpace(dataRoot))
+            _advice = new AdviceLog(
+                System.IO.Path.Combine(dataRoot!, AdviceLog.FolderName),
+                error => BppLog.WarnEvent(
+                    new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.advice_log.write_failed"),
+                    ("error", error.GetType().Name + ": " + error.Message)
+                )
+            );
+    }
+
+    // One line per change of what the shop suggestion shows; never stops the suggestion.
+    private void Advise(string? hero, Newtonsoft.Json.Linq.JObject content)
+    {
+        try
+        {
+            if (_advice == null || _runId?.Invoke() is not { Length: > 0 } run)
+                return;
+            var game = TheBazaar.Data.Run;
+            var player = game?.Player;
+            content["mod"] = BppPluginVersion.Current;
+            content["hero"] = hero;
+            content["day"] = game?.Day is { } d ? (int)d : null;
+            content["hour"] = game is { } g ? unchecked((int)g.Hour) : null;
+            content["encounter"] = TheBazaar.Data.CurrentState?.CurrentEncounterId;
+            content["gold"] = player?.GetAttributeValue(EPlayerAttributeType.Gold);
+            content["income"] = player?.GetAttributeValue(EPlayerAttributeType.Income);
+            content["builds_window_end"] = _recommendations?.GetCorpusSummary()?.WindowEndUtc is { } windowEnd ? windowEnd.ToString("o", System.Globalization.CultureInfo.InvariantCulture) : null;
+            _advice.Record(run, content, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        }
+        catch (Exception error)
+        {
+            Diagnose("advice_log_failed:" + error.GetType().Name, hero);
+        }
+    }
 
     private void Update()
     {
@@ -100,6 +139,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
         if (library == null || library.Count == 0)
         {
             Diagnose(library == null ? "corpus_loading" : "hero_library_empty", walk.Hero?.ToString());
+            Advise(walk.Hero?.ToString(), new Newtonsoft.Json.Linq.JObject { ["kind"] = "none", ["reason"] = library == null ? "corpus_loading" : "hero_library_empty" });
             return; // Try again on the next read.
         }
         _key = key;
@@ -112,6 +152,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
         if (result.SampleCount == 0 || result.Fits.Count == 0)
         {
             Diagnose("empty_sample", walk.Hero?.ToString());
+            Advise(walk.Hero?.ToString(), new Newtonsoft.Json.Linq.JObject { ["kind"] = "none", ["reason"] = "empty_sample" });
             return;
         }
         var percent = result.Fits.ToDictionary(fit => fit.TemplateId, fit => fit.Percent);
@@ -182,6 +223,36 @@ internal sealed class ShopFitBadges : MonoBehaviour
         if (TierOutlook(library, owned, result) is { } outlook)
             lines.Insert(1, outlook);
         _action = string.Join("\n", lines);
+        Advise(
+            walk.Hero?.ToString(),
+            new Newtonsoft.Json.Linq.JObject
+            {
+                ["kind"] = action.Kind.ToString(),
+                ["card"] = action.Card?.TemplateId.ToString(),
+                ["card_percent"] = action.Card?.Percent,
+                ["hero_percent"] = action.HeroPercent,
+                ["minimum_percent"] = ShopActionAdvisor.MinimumPercent,
+                ["similar"] = action.Similar,
+                ["samples"] = action.SampleCount,
+                ["next_shops"] = _next.Result(shopKey) is { } next
+                    ? new Newtonsoft.Json.Linq.JObject { ["average"] = next.Average, ["shops"] = next.Shops, ["unknown"] = next.Unknown }
+                    : null,
+                ["free"] = free,
+                ["place"] = place,
+                ["shop"] = new Newtonsoft.Json.Linq.JArray(
+                    walk.Shop.Select(card => new Newtonsoft.Json.Linq.JObject
+                    {
+                        ["instance"] = card.InstanceId,
+                        ["template"] = card.TemplateId.ToString(),
+                        ["tier"] = card.Tier.ToString(),
+                        ["price"] = Price(card, "BuyPrice"),
+                        ["percent"] = percent.TryGetValue(card.TemplateId, out var p) ? p : null,
+                    })
+                ),
+                ["owned"] = new Newtonsoft.Json.Linq.JArray(owned.Select(id => id.ToString())),
+                ["text"] = _action,
+            }
+        );
         foreach (var card in walk.Shop)
         {
             if (card.InstanceId == null || !percent.TryGetValue(card.TemplateId, out var value))

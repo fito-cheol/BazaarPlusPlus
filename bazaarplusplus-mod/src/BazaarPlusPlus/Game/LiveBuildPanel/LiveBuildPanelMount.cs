@@ -6,6 +6,7 @@ using BazaarPlusPlus.Game.OverlayPanels;
 using BazaarPlusPlus.Host;
 using BazaarPlusPlus.Infrastructure;
 using BazaarPlusPlus.Infrastructure.Logging;
+using BazaarPlusPlus.Storage.Paths;
 using UnityEngine;
 
 namespace BazaarPlusPlus.Game.LiveBuildPanel;
@@ -42,7 +43,8 @@ internal sealed class LiveBuildPanelMount : IBppMountable
             overlayHost,
             () => services.RunContext.CurrentServerRunId
         );
-        host.AddComponent<ShopFitBadges>().Initialize(_recommendations);
+        host.AddComponent<ShopFitBadges>()
+            .Initialize(_recommendations, () => services.RunContext.CurrentServerRunId, services.Paths.RequireDataRoot());
     }
 
     public void Unmount(GameObject host)
