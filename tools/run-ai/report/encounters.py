@@ -24,7 +24,8 @@ for cid, data in db.execute("select Id, Data from cards"):
         continue
     rules = ((j.get("SelectionContext") or {}).get("Rules") or {})
     is_shop = isinstance(rules.get("RerollRules"), dict) and not rules.get("SelectionIsFree")
-    title = ((j.get("Localization") or {}).get("Title") or {}).get("Text")
+    # AI 로그는 InternalName을 적는다(화면 이름 Title과 다른 상점이 98개 중 51개, 예: Karnok (Hero Merchant)).
+    title = j.get("InternalName")
     if is_shop:
         shop_ids.add(cid.lower())
     if title:

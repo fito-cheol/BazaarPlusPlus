@@ -157,6 +157,11 @@ switch (args.FirstOrDefault())
         }
         return 0;
     }
+    case "encdist":
+    {
+        var (rules, _, _) = Load(test: false);
+        return EncDist.Run(rules, rules.Data, Path.Combine(local, Environment.GetEnvironmentVariable("RUNAI_DECISIONS") ?? "decisions"));
+    }
     case "shopdist":
     {
         var (rules, _, _) = Load(test: false);

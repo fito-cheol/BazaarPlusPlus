@@ -269,6 +269,17 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
 
     // ---------------- 하루 흐름 ----------------
 
+    /// <summary>만남 묶음을 읽는 마지막 날. 그 뒤 날은 이 날 묶음을 쓴다.</summary>
+    public const int LastDayRow = 10;
+
+    /// <summary>만남 후보 분포 비교(encdist)용: 그 날·시간의 후보를 한 번 뽑는다.</summary>
+    public List<Offer> SampleChoice(RunState s, Random rng)
+    {
+        var c = s.Clone();
+        OpenChoice(c, rng);
+        return c.Offers;
+    }
+
     private void OpenChoice(RunState s, Random rng)
     {
         s.Phase = Phase.Choice;
@@ -279,15 +290,33 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             s.Offers = [new Offer("Encounter", "pvp", "PvP", 0, 0)];
             return;
         }
-        var rows = data.DayRows[Math.Clamp(s.Day, 1, data.DayRows.Keys.Max())];
+        // 11일 이후는 10일 묶음을 쓴다. 근거: 기록 11~13일 만남 고르기 17번의 후보가 모두 10일 묶음에 있고, 11일 묶음에는 일부가 없다.
+        var rows = data.DayRows[Math.Clamp(s.Day, 1, Math.Min(LastDayRow, data.DayRows.Keys.Max()))];
         bool IsCombatRow(List<string> r) => r.Any(id => data.HasCard(id) && GameData.Str(data.Card(id), "Type") == "CombatEncounter");
+        var hero = OpponentPool.GameHero(s.Hero);
+        // 다른 영웅 전용 만남은 나오지 않는다. 근거: 기록 후보 548장 중 다른 영웅 전용 0장(공용 485, 내 영웅 63).
         bool Usable(string id) => data.HasCard(id) && !s.Excluded.Contains(id)
             && !GameData.Str(data.Card(id), "InternalName").Contains("PvP", StringComparison.Ordinal)
-            && GameData.Str(data.Card(id), "Type") is "EventEncounter" or "CombatEncounter" or "PedestalEncounter";
-        var candidates = s.Hour == 2
-            ? rows.Where(IsCombatRow).SelectMany(r => r)
-            : rows.Where(r => !IsCombatRow(r)).OrderBy(_ => rng.Next()).First();
-        var pool = candidates.Where(Usable).Distinct().OrderBy(_ => rng.Next()).Take(3).ToList();
+            && GameData.Str(data.Card(id), "Type") is "EventEncounter" or "CombatEncounter" or "PedestalEncounter"
+            && (GameData.Strs(data.Card(id), "Heroes") is var hs && (hs.Count == 0 || hs.Contains("Common") || hs.Contains(hero)));
+        List<string> pool;
+        if (s.Hour == 2)
+            pool = rows.Where(IsCombatRow).SelectMany(r => r).Where(Usable).Distinct().OrderBy(_ => rng.Next()).Take(3).ToList();
+        else
+        {
+            // 0·1·3·4시: 첫 칸 상인(Merchant 태그), 둘째 칸 상인이 아닌 Always 만남, 셋째 칸 상인이 아닌 GuidOnly 만남(기본 선택지).
+            // 근거(decisions-rewards, 시험 갈래 제외, 후보 2개 이상 136번): 첫 칸 Merchant 136/136, 둘째 칸 Always 125/136, 셋째 칸 GuidOnly 132/136.
+            // 상점 2개(4번)·후보 4개(1번)·둘째 칸 GuidOnly(11번)의 조건은 찾지 못해 넣지 않았다(미확인).
+            var row = rows.Where(r => !IsCombatRow(r)).OrderBy(_ => rng.Next()).First().Where(Usable).Distinct().ToList();
+            bool Merchant(string id) => GameData.Strs(data.Card(id), "Tags").Contains("Merchant");
+            bool Always(string id) => GameData.Str(data.Card(id), "SpawningEligibility") != "GuidOnly";
+            string? Draw(Func<string, bool> ok, List<string> taken) =>
+                row.Where(id => ok(id) && !taken.Contains(id)).OrderBy(_ => rng.Next()).FirstOrDefault();
+            pool = [];
+            foreach (var ok in new Func<string, bool>[] { Merchant, id => !Merchant(id) && Always(id), id => !Merchant(id) && !Always(id) })
+                if ((Draw(ok, pool) ?? Draw(id => !Merchant(id), pool)) is { } pick)
+                    pool.Add(pick);
+        }
         // 막힘 방지: 그 시간 묶음에서 쓸 만남이 없으면 그날 전체 묶음에서 고른다.
         if (pool.Count == 0)
             pool = rows.SelectMany(r => r).Where(Usable).Distinct().OrderBy(_ => rng.Next()).Take(3).ToList();
@@ -341,6 +370,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             // 근거: 기록에서 날이 바뀌는 응답 50건 모두 「시간 변경」 없이 「날짜 변경」만 온다. 날짜 시작만 발동한다.
             FireOwned(s, DayStarted, rng);
             CheckLevel(s, rng);
+            log?.Add($"D{s.Day} 하루 시작: 수입 {s.Income}, 골드 {s.Gold}, Lv{s.Level}, 손 칸 {UnlockedSockets(s.Level).Length}, 최대 체력 {s.HealthMax}");
             AfterSelection(s, rng);
             return;
         }
