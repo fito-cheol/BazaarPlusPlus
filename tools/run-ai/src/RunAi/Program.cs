@@ -86,10 +86,18 @@ switch (args.FirstOrDefault())
     case "score":
         // score <dev|test> ai random tenwin
         return Scoring.Run(Path.Combine(local, "play"), args[1], args.Skip(2).ToArray());
+    case "review":
+    {
+        // 끝난 판 검토: 사용자 선택과 AI 선택. 상대는 앞보기용 연습 상대만 쓴다.
+        var (rules, fighter, _) = Load(test: false);
+        var agent = (LookaheadAgent)MakeAgent("ai", rules, fighter);
+        var dummy = Path.GetFullPath(Path.Combine(local, "..", "..", "combat-sim", "dummy-targets.json"));
+        return Review.Run(rules, fighter, agent, Path.Combine(local, "decisions"), Path.Combine(local, "review"), dummy);
+    }
     case "replay":
         return ReplayCheck.Run(new GameData(Path.Combine(local, "GameData.db")), Path.Combine(local, "decisions"));
     default:
-        Console.Error.WriteLine("사용법: prepare | smoke [agent] [seed] [hero] | play <agent> <dev|test> <from> <to> | replay | score <dev|test> <agents...>");
+        Console.Error.WriteLine("사용법: prepare | smoke [agent] [seed] [hero] | play <agent> <dev|test> <from> <to> | replay | review | score <dev|test> <agents...>");
         return 2;
 }
 

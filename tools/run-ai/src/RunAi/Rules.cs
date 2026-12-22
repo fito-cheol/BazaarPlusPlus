@@ -367,6 +367,21 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 AfterSelection(s, rng);
                 return;
         }
+        s.EventsChosen++;
+        var unsolvedBefore = Spawner.ThreadUnsolved;
+        try
+        {
+            SelectEvent(s, o, def, rng);
+        }
+        finally
+        {
+            if (Spawner.ThreadUnsolved > unsolvedBefore)
+                s.EventsEstimated++;
+        }
+    }
+
+    private void SelectEvent(RunState s, Offer o, JsonElement def, Random rng)
+    {
         s.Xp += Int(def, "ExperienceAwardUponSelection");
         RunAbilities(s, def, "TTriggerOnCardSelected", rng);
         if (def.TryGetProperty("SelectionContext", out var sc) && sc.ValueKind == JsonValueKind.Object

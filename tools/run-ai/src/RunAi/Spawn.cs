@@ -309,8 +309,13 @@ public sealed class Spawner(GameData data)
         _ => true,
     };
 
+    /// <summary>이 스레드에서 지금까지 못 푼 부분 수. 만남 하나가 추정을 포함했는지 앞뒤 차이로 본다.</summary>
+    [ThreadStatic]
+    public static int ThreadUnsolved;
+
     public static void Count(string key)
     {
+        ThreadUnsolved++;
         lock (Unknown)
             Unknown[key] = Unknown.GetValueOrDefault(key) + 1;
     }

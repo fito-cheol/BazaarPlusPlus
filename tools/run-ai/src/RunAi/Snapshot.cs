@@ -1,0 +1,83 @@
+using System.Text.Json;
+
+namespace RunAi;
+
+/// <summary>해독한 기록의 한 시점(before)을 가상 판 상태로 되살린다. 끝난 판 검토에만 쓴다.</summary>
+public sealed partial class Rules
+{
+    public sealed record Restored(RunState State, List<string> OfferIds);
+
+    public Restored? FromSnapshot(JsonElement b, string hero)
+    {
+        if (b.ValueKind != JsonValueKind.Object || !b.TryGetProperty("player", out var p))
+            return null;
+        var s = new RunState
+        {
+            Hero = hero, Day = Int(b, "day"), Hour = Int(b, "hour"), Victories = Int(b, "victories"), Defeats = Int(b, "defeats"),
+            Gold = Int(p, "Gold"), Income = Int(p, "Income"), Xp = Int(p, "Experience"), Level = Math.Max(1, Int(p, "Level")),
+            Prestige = Int(p, "Prestige"), HealthMax = Int(p, "HealthMax"),
+        };
+        foreach (var id in GameData.Strs(data.Mode, "ExclusionSet"))
+            s.Excluded.Add(id.ToLowerInvariant());
+        foreach (var (list, isSkill) in new[] { ("items", false), ("skills", true) })
+        {
+            if (!b.TryGetProperty(list, out var arr) || arr.ValueKind != JsonValueKind.Array)
+                continue;
+            foreach (var it in arr.EnumerateArray())
+            {
+                var template = GameData.Str(it, "template").ToLowerInvariant();
+                if (!data.HasCard(template))
+                    continue;
+                var tier = Math.Max(0, Array.IndexOf(GameData.Tiers, GameData.Str(it, "tier")));
+                var section = isSkill ? "Skill" : GameData.Str(it, "section");
+                if (!isSkill && section is not ("Hand" or "Stash"))
+                    continue;
+                var socket = GameData.Str(it, "socket") is { Length: > 7 } sk && sk.StartsWith("Socket_") ? int.Parse(sk[7..]) : -1;
+                if (!isSkill && socket < 0)
+                    continue;
+                var c = NewCard(s, template, tier, section, socket);
+                c.Id = GameData.Str(it, "id");
+                if (!isSkill && it.TryGetProperty("sell", out var sell) && sell.ValueKind == JsonValueKind.Number)
+                    c.ValueBonus = sell.GetInt32() - SellPrice(c);
+                (isSkill ? s.Skills : s.Items).Add(c);
+            }
+        }
+        var rules = b.TryGetProperty("rules", out var r) && r.ValueKind == JsonValueKind.Object ? r : default;
+        var state = GameData.Str(b, "state");
+        var ids = new List<string>();
+        if (!b.TryGetProperty("selection", out var sel) || sel.ValueKind != JsonValueKind.Array)
+            return new Restored(s, ids);
+        s.Free = Bool(rules, "free");
+        s.Multiple = Bool(rules, "multiple");
+        s.CanExit = Bool(rules, "exit");
+        s.Encounter = GameData.Str(b, "encounter") is { Length: > 0 } enc ? enc.ToLowerInvariant() : null;
+        s.RerollCost = Int(b, "reroll_cost");
+        s.RerollsLeft = b.TryGetProperty("rerolls_remaining", out var rl) && rl.ValueKind == JsonValueKind.Number ? rl.GetInt32() : -1;
+        if (s.Encounter != null && data.HasCard(s.Encounter) && rules.ValueKind == JsonValueKind.Object
+            && rules.TryGetProperty("reroll", out var rr) && rr.ValueKind == JsonValueKind.Object)
+            s.RerollQuery = new JsonQuery(s.Encounter, "SelectionContext.SpawnContext");
+        foreach (var o in sel.EnumerateArray())
+        {
+            var template = GameData.Str(o, "template").ToLowerInvariant();
+            var type = GameData.Str(o, "type");
+            var tier = Math.Max(0, Array.IndexOf(GameData.Tiers, GameData.Str(o, "tier")));
+            Offer? offer = type switch
+            {
+                "PvpEncounter" => new Offer("Encounter", "pvp", "PvP", 0, 0),
+                _ when !data.HasCard(template) => null,
+                "Item" or "Skill" => new Offer(type, template, GameData.Str(data.Card(template), "InternalName"), tier,
+                    s.Free ? 0 : o.TryGetProperty("buy", out var buy) && buy.ValueKind == JsonValueKind.Number ? buy.GetInt32()
+                        : data.CardPrice(template, type, type == "Skill" ? 2 : GameData.SizeOf(GameData.Str(o, "size")), tier, buy: true)),
+                _ when state == "Choice" => new Offer("Encounter", template, GameData.Str(data.Card(template), "InternalName"), 0, 0),
+                _ => new Offer("Step", template, GameData.Str(data.Card(template), "InternalName"), tier, 0),
+            };
+            if (offer == null)
+                continue;
+            s.Offers.Add(offer);
+            ids.Add(GameData.Str(o, "id"));
+        }
+        s.Phase = state == "Choice" ? Phase.Choice
+            : s.Offers.Any(x => x.Kind is "Item" or "Skill") && !s.Free || s.Multiple ? Phase.Shop : Phase.Pick;
+        return new Restored(s, ids);
+    }
+}

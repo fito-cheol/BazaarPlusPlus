@@ -89,6 +89,13 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         };
     }
 
+    /// <summary>검토용: 배치·정리 행동 없이 지금 단계의 본 선택만 고른다.</summary>
+    public (GameAction, string) Recommend(RunState s, IReadOnlyList<GameAction> legal, Random rng) => s.Phase switch
+    {
+        Phase.Choice => ChooseEncounter(s, legal, rng),
+        _ => ChooseTake(s, legal, rng, Opponents, Seeds),
+    };
+
     /// <summary>판 가치. 계산 불가면 Value=null(숫자를 만들지 않음)과 막은 효과. 같은 보드는 캐시한다.</summary>
     public (double? Value, string? Reason) Evaluate(RunState s, int opponents, int seeds)
     {
@@ -250,7 +257,7 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         public FightOutcome Fight(RunState run, Opponent opponent, Random rng) => engine.Once(run, opponent, 12345);
     }
 
-    private sealed class NoFight : IFighter
+    internal sealed class NoFight : IFighter
     {
         public static readonly NoFight Instance = new();
         public FightOutcome Fight(RunState run, Opponent opponent, Random rng) => FightOutcome.Loss;

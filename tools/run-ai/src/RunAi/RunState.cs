@@ -59,6 +59,10 @@ public sealed class RunState
     public int EffectsEstimated { get; set; }
     public int LostToFullStash { get; set; }
 
+    /// <summary>고른 이벤트 만남 수와, 그중 보상·효과에 못 푼 부분이 있던 수.</summary>
+    public int EventsChosen { get; set; }
+    public int EventsEstimated { get; set; }
+
     public void EndUndecided(string? reason)
     {
         Undecided = reason ?? "?";
