@@ -6,7 +6,14 @@ using BazaarPlusPlus.Localization;
 namespace BazaarPlusPlus.Game.ChoiceGuide;
 
 /// <summary>A shop card. Economy = gives items or gold at day start, or keeps gaining value.</summary>
-public sealed record ShopOffer(Guid TemplateId, int? Price, int Size = 1, bool Economy = false);
+public sealed record ShopOffer(Guid TemplateId, int? Price, int Size = 1, bool Economy = false)
+{
+    /// <summary>Sell price as shown on the card (null: unreadable).</summary>
+    public int? Sell { get; init; }
+
+    /// <summary>A fixed daily gain read from card data (null: formula only or not economy).</summary>
+    public EconomyGain? Gain { get; init; }
+}
 
 /// <summary>
 /// Items the owned cards hand out at the next day start. Slots counts each item at its size;
@@ -38,6 +45,9 @@ public enum ShopActionKind
 
     /// <summary>Gold, prices or free slots could not be read.</summary>
     Unknown,
+
+    /// <summary>No ten-win buy; an economy card with a fixed gain is affordable and has room.</summary>
+    EconomyBuy,
 }
 
 public sealed record ShopAction(
@@ -64,12 +74,26 @@ public sealed record ShopAction(
     public int? ClearForTomorrow =>
         Tomorrow is { Count: > 0, CountUnknown: false } items
         && Free is { } free
-        && items.SlotsNeeded - (free - (Kind == ShopActionKind.Buy ? BoughtSize : 0)) is var need and > 0
+        && items.SlotsNeeded - (free - Taken) is var need and > 0
             ? need
             : null;
 
     /// <summary>Size of the bought card (1 when not buying).</summary>
     public int BoughtSize { get; init; } = 1;
+
+    /// <summary>The economy card's daily gain and sell price (EconomyBuy only).</summary>
+    public EconomyGain? Gain { get; init; }
+
+    public int? Sell { get; init; }
+
+    /// <summary>Slots the suggestion uses: the card, plus its daily items for an economy buy.</summary>
+    public int Taken =>
+        Kind switch
+        {
+            ShopActionKind.Buy => BoughtSize,
+            ShopActionKind.EconomyBuy => BoughtSize + (Gain?.Items ?? 0),
+            _ => 0,
+        };
 }
 
 /// <summary>
@@ -115,25 +139,64 @@ public static class ShopActionAdvisor
                 CardIsEconomy = card != null && candidates[card.TemplateId].Economy,
             };
 
-        if (gold is not { } money || fits.SampleCount == 0)
+        ShopAction Normal(int money)
+        {
+            if (fits.SampleCount == 0)
+                return Make(ShopActionKind.Unknown);
+            var best = fits.Fits.FirstOrDefault();
+            if (best == null || best.MatchCount == 0)
+                return Make(ShopActionKind.NoMatch);
+            var heroPercent = HeroPercent(best.TemplateId);
+            if (!similar)
+                return Make(ShopActionKind.NotSimilar, best, heroPercent);
+            if (!Passes(best))
+                return Make(ShopActionKind.Weak, best, heroPercent);
+            var offer = candidates[best.TemplateId];
+            if (offer.Price is not { } price || place is not { } open)
+                return Make(ShopActionKind.Unknown, best, heroPercent);
+            if (price > money)
+                return Make(ShopActionKind.ShortGold, best, heroPercent, price, money, price - money);
+            if (open < offer.Size)
+                return Make(ShopActionKind.NoRoom, best, heroPercent, price, money, offer.Size - open);
+            return Make(ShopActionKind.Buy, best, heroPercent, price, money - price, size: offer.Size);
+        }
+
+        if (gold is not { } money)
             return Make(ShopActionKind.Unknown);
-        var best = fits.Fits.FirstOrDefault();
-        if (best == null || best.MatchCount == 0)
-            return Make(ShopActionKind.NoMatch);
-        var heroPercent = HeroPercent(best.TemplateId);
-        if (!similar)
-            return Make(ShopActionKind.NotSimilar, best, heroPercent);
-        if (!Passes(best))
-            return Make(ShopActionKind.Weak, best, heroPercent);
-        var offer = candidates[best.TemplateId];
-        if (offer.Price is not { } price || place is not { } open)
-            return Make(ShopActionKind.Unknown, best, heroPercent);
-        if (price > money)
-            return Make(ShopActionKind.ShortGold, best, heroPercent, price, money, price - money);
-        if (open < offer.Size)
-            return Make(ShopActionKind.NoRoom, best, heroPercent, price, money, offer.Size - open);
-        return Make(ShopActionKind.Buy, best, heroPercent, price, money - price, size: offer.Size);
+        var normal = Normal(money);
+        if (normal.Kind == ShopActionKind.Buy)
+            return normal;
+        // Economy buy: only with a fixed gain from card data, enough gold, a place for the card, and
+        // room left for its daily items next to the items already due tomorrow.
+        var due = tomorrow is { CountUnknown: false } known ? known.SlotsNeeded : (int?)null;
+        var pick = candidates
+            .Values.Where(o =>
+                o.Gain is { } g
+                && o.Price is { } p
+                && o.Sell is { } sl
+                && p <= money
+                && place is { } at
+                && at >= o.Size
+                && free is { } f
+                && due is { } d
+                && f - o.Size - g.Items - d >= 0
+                && EconomyValue.Breakeven(p, sl, g) is not null
+            )
+            .OrderBy(o => EconomyValue.Breakeven(o.Price!.Value, o.Sell!.Value, o.Gain))
+            .ThenBy(o => o.TemplateId)
+            .FirstOrDefault();
+        if (pick == null)
+            return normal;
+        if (fits.Fits.FirstOrDefault(x => x.TemplateId == pick.TemplateId) is not { } fit)
+            return normal;
+        return Make(ShopActionKind.EconomyBuy, fit, HeroPercent(fit.TemplateId), pick.Price, money - pick.Price!.Value, size: pick.Size) with
+        {
+            Economy = economy.Where(id => id != pick.TemplateId).ToArray(),
+            Gain = pick.Gain,
+            Sell = pick.Sell,
+        };
     }
+
 
     private static string T(string en, string ko) => L.Resolve(new LocalizedTextSet(en, en, null, en, en, ko, en));
 
@@ -157,6 +220,10 @@ public static class ShopActionAdvisor
                 first.Add(T("Suggest", "추천") + ": " + F(T("buy {0}", "{0} 사기"), name) + (slot == null ? string.Empty : " → " + F(T("slot {0}", "{0}번 칸"), slot)));
                 first.Add(F(T("{0} gold, {1} left", "{0}골드, {1}골드 남음"), N(action.Price!.Value), N(action.GoldLeft!.Value)));
                 break;
+            case ShopActionKind.EconomyBuy:
+                first.Add(T("Suggest", "추천") + ": " + EconomyValue.Describe(name, action.Price!.Value, action.Sell!.Value, action.Gain) + (slot == null ? string.Empty : " → " + F(T("slot {0}", "{0}번 칸"), slot)));
+                first.Add(F(T("{0} gold, {1} left", "{0}골드, {1}골드 남음"), N(action.Price!.Value), N(action.GoldLeft!.Value)));
+                break;
             case ShopActionKind.ShortGold:
                 first.Add(F(T("{0} fits but is {1} gold short ({2} left)", "{0}가 맞지만 {1}골드 부족 ({2}골드 있음)"), name, N(action.Short!.Value), N(action.GoldLeft!.Value)));
                 break;
@@ -178,7 +245,7 @@ public static class ShopActionAdvisor
         }
         if (action.CardIsEconomy && action.Kind is ShopActionKind.Buy or ShopActionKind.ShortGold or ShopActionKind.NoRoom)
             first.Add(T("economy card", "경제 카드"));
-        if (shares != null)
+        if (shares != null && action.Kind != ShopActionKind.EconomyBuy)
             first.Add(shares);
 
         var second = new List<string>();
@@ -190,7 +257,7 @@ public static class ShopActionAdvisor
                 second.Add(T("tomorrow's item count unknown", "내일 받을 물건 개수 모름"));
             else if (action.ClearForTomorrow is { } clear)
             {
-                var freeAfter = action.Free!.Value - (action.Kind == ShopActionKind.Buy ? action.BoughtSize : 0);
+                var freeAfter = action.Free!.Value - action.Taken;
                 second.Add(F(T("{0} items tomorrow · {1} free → clear {2}", "내일 물건 {0}개 받음 · 빈칸 {1} → {2}칸 비우기"), N(items.Count), N(Math.Max(0, freeAfter)), N(clear))
                     + (items.SizeUnknown > 0 ? F(T(" ({0} of unknown size, counted as 1 slot)", " (크기 모름 {0}개는 1칸으로 셈)"), N(items.SizeUnknown)) : string.Empty));
             }

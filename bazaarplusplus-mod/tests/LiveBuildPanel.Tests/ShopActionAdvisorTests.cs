@@ -218,4 +218,40 @@ public sealed class ShopActionAdvisorTests
         var text = ShopActionAdvisor.TierOutlook(fits, fits.Fits[0], "Good", 2, 11, Table);
         Assert.Equal("often used Good starts at Gold · today (day 11) Gold+ 60% · regular shop tier table", text);
     }
+
+    // Economy buy: Coin is not in the ten-win builds; Cash Register-like gain 3 gold a day, 3 items.
+    private static ShopOffer Register(int price = 4) =>
+        new(Coin, price, 2, Economy: true) { Sell = 2, Gain = new EconomyGain(EconomyEarn.WalletPerDay, 3) { Items = 3 } };
+
+    private static ShopAction RunEconomy(int gold, int free, int due, params ShopOffer[] shop) =>
+        ShopActionAdvisor.Recommend(Builds, Owned, shop, gold, free, new TomorrowItems(due, false, 0), null);
+
+    [Fact]
+    public void EconomyBuyWhenNoTenWinBuyAndRoomForItsItems()
+    {
+        var action = RunEconomy(10, 6, 1, new ShopOffer(Weak, 3), Register());
+        Assert.Equal(ShopActionKind.EconomyBuy, action.Kind);
+        Assert.Equal("Suggest: buy Coin · breaks even in 1 day(s) · 4 gold, 6 left", Text(action).Split('\n')[0]);
+        Assert.Empty(action.Economy);
+    }
+
+    [Fact]
+    public void NoEconomyBuyWhenShortOfGoldOrRoom()
+    {
+        Assert.NotEqual(ShopActionKind.EconomyBuy, RunEconomy(3, 6, 1, Register()).Kind);
+        // 2 for the card + 3 change + 1 due tomorrow = 6 > 5 free.
+        Assert.NotEqual(ShopActionKind.EconomyBuy, RunEconomy(10, 5, 1, Register()).Kind);
+        Assert.Equal(ShopActionKind.EconomyBuy, RunEconomy(10, 6, 1, Register()).Kind);
+        // Unknown count of tomorrow's items: room cannot be checked.
+        var unknown = ShopActionAdvisor.Recommend(Builds, Owned, new[] { Register() }, 10, 9, new TomorrowItems(0, true, 0), null);
+        Assert.NotEqual(ShopActionKind.EconomyBuy, unknown.Kind);
+    }
+
+    [Fact]
+    public void TenWinBuyComesFirstAndFormulaOnlyCardsAreNotSuggested()
+    {
+        Assert.Equal(ShopActionKind.Buy, RunEconomy(20, 9, 0, new ShopOffer(Good, 6), Register()).Kind);
+        var formulaOnly = new ShopOffer(Coin, 4, 1, Economy: true) { Sell = 2 };
+        Assert.NotEqual(ShopActionKind.EconomyBuy, RunEconomy(20, 9, 0, formulaOnly).Kind);
+    }
 }

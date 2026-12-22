@@ -707,22 +707,44 @@ public sealed class Engine
             return;
         if (++_eventDepth > 64)
             throw new UnsupportedEffectException("효과가 서로를 끝없이 부름");
-        // 조건은 이벤트가 난 순간에 모두 판정한다. 즉시 효과가 값을 바꿔도 나머지 효과의 조건은 그대로다.
-        var matched = listeners.Where(ability =>
+        // 스킬의 효과는 정의의 순서(AbilityIds)대로 조건을 본다. 앞의 즉시 효과가 바꾼 값을 뒤 효과의 조건이 본다
+        // (관찰: Sick Burn [+1, 충전, 초기화]는 +1 뒤에 판정, Rigged [가속, +1]은 +1 전에 판정).
+        // 아이템과 다른 카드의 조건은 이벤트가 난 순간 값으로 본다(관찰: Darts [+1, …, 초기화]·Bubble Gum은 +1 전 값으로 판정).
+        var snapshot = listeners.ToDictionary(a => a, a => a.Card.Alive && a.Matches(new Context(a.Card, ev), ev));
+        var matched = new List<Ability>();
+        var done = new HashSet<Ability>();
+        foreach (var group in listeners.GroupBy(a => a.Card))
         {
-            var context = new Context(ability.Card, ev);
-            return ability.Card.Alive && ability.Matches(context, ev) && ability.Prerequisite(context);
-        }).ToList();
+            var ready = group.Where(a => snapshot[a]).ToList();
+            var first = ready.Where(a => a.Prerequisite(new Context(a.Card, ev))).ToList();
+            if (group.Key.Data.Type != "Skill" || !ready.Any(a => a.Priority == Ability.Immediate))
+            {
+                matched.AddRange(first);
+                continue;
+            }
+            foreach (var ability in ready)
+                if (ability.Prerequisite(new Context(ability.Card, ev)))
+                {
+                    if (ability.Priority == Ability.Immediate)
+                    {
+                        ability.Execute(new Context(ability.Card, ev));
+                        done.Add(ability);
+                    }
+                    matched.Add(ability);
+                }
+        }
         if (ev.Kind == "CardFired")
             ev.Last = matched.Where(a => a.Priority != Ability.Immediate)
                 .OrderBy(a => a.Card.Abilities.IndexOf(a)).LastOrDefault();
         foreach (var ability in matched)
         {
-            var context = new Context(ability.Card, ev);
             if (ability.Priority == Ability.Immediate)
-                ability.Execute(context);
-            else
-                _pending.Add(new PendingEffect(ev.Kind == "FightStarted" ? Frame : Frame + 1, ability, ev));
+            {
+                if (!done.Contains(ability))
+                    ability.Execute(new Context(ability.Card, ev));
+                continue;
+            }
+            _pending.Add(new PendingEffect(ev.Kind == "FightStarted" ? Frame : Frame + 1, ability, ev));
         }
         _eventDepth--;
     }

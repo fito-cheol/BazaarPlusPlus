@@ -167,8 +167,9 @@ public sealed class Compiler(Engine engine)
                 source = c => c.Event?.TargetCards.Where(t => t.Alive).ToList() ?? [];
                 break;
             case "TTargetCardOccupying":
+                // 소켓 효과는 그 자리 카드가 파괴된 뒤에도 그 카드에 계속 붙는다(관찰: d7ec Micro Mach 파괴 뒤 소켓의 쿨다운 감소 10% 유지).
                 source = c => c.Self.Owner.Hand
-                    .Where(h => h.Alive && h.Left <= c.Self.Left && c.Self.Left <= h.Right).ToList();
+                    .Where(h => h.Left <= c.Self.Left && c.Self.Left <= h.Right).ToList();
                 break;
             case "TTargetCardSection" or "TTargetCardRandom" or "TTargetCardXMost":
                 source = Section(Text(e, "TargetSection"));

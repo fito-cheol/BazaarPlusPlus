@@ -7,7 +7,12 @@ using BazaarGameShared.Domain.Spawning.SpawnFilters.Constraints;
 using BazaarGameShared.Domain.Spawning.SpawningContexts;
 using BazaarGameShared.Domain.Values;
 using BazaarGameShared.Domain.Values.ReferenceValues;
+using BazaarPlusPlus.Game.ChoiceGuide;
 using BazaarPlusPlus.GameInterop.StaticCards;
+using BazaarGameShared.Domain.Cards;
+using BazaarGameShared.Domain.Cards.Interfaces;
+using BazaarGameShared.Domain.Prerequisites.Conditionals;
+using BazaarGameShared.Domain.Targeting;
 
 namespace BazaarPlusPlus.Game.LiveBuildPanel;
 
@@ -83,6 +88,78 @@ internal static class ShopCardTraits
         var traits = new Traits(economy, spawns, hourly);
         Cache[templateId] = traits;
         return traits;
+    }
+
+    // One fixed money source at the card's tier, read from the card definition (same rule the
+    // economy table was checked with): Spare Change into the wallet at day start, or the card's own
+    // sell price rising at day or hour start. Any other money ability makes it formula-only (null).
+    internal static EconomyGain? Gain(Guid templateId, string? tierName)
+    {
+        var manager = BppStaticDataAccess.TryGetReadyManagerObject();
+        if (
+            BppStaticDataAccess.GetCardTemplate(manager, templateId) is not IHasTierData card
+            || !Enum.TryParse<ETier>(tierName, out var tier)
+        )
+            return null;
+        var effects = new List<EconomyEffect>();
+        int Amount(TActionCardModifyAttribute modify) =>
+            modify.Value switch
+            {
+                TFixedValue fixedValue => (int)fixedValue.Value,
+                TReferenceValueCardAttribute reference => (int)(card.GetAttributeBaseValueAtTier(reference.AttributeType, tier) ?? 0),
+                _ => 0,
+            };
+        // Only a raise of the card's own sell price counts.
+        static bool OwnRaise(TActionCardModifyAttribute modify) =>
+            modify.AttributeType == ECardAttributeType.SellPrice && modify.Target is TTargetCardSelf && modify.Operation.ToString() == "Add";
+        foreach (var ability in ((TCardBase)card).Abilities.Values)
+        {
+            if (ability == null)
+                continue;
+            var day = Has<TTriggerOnDayStarted>(ability.Trigger);
+            var hour = Has<TTriggerOnHourStarted>(ability.Trigger);
+            var soldItem = ability.Trigger is TTriggerOnCardSold { Subject: TTargetCardTriggerSource { Conditions: TCardConditionalId { IsNot: false, Id: var soldId } } }
+                ? soldId
+                : (Guid?)null;
+            foreach (var action in Flatten(ability.Action))
+            {
+                switch (action)
+                {
+                    case TActionCardModifyAttribute { AttributeType: ECardAttributeType.SellPrice } modify when day || hour || soldItem != null:
+                        effects.Add(
+                            !OwnRaise(modify) ? new EconomyEffect(EconomyEffectKind.Unknown)
+                            : soldItem is { } item ? new EconomyEffect(EconomyEffectKind.SellBonusWhenSold, Amount(modify), Item: item)
+                            : new EconomyEffect(day ? EconomyEffectKind.SellPriceAtDay : EconomyEffectKind.SellPriceAtHour, Amount(modify))
+                        );
+                        break;
+                    case TActionGameSpawnCards spawn when day:
+                        if (
+                            spawn.SpawnContext is TSpawnContextQuery { Limit: TFixedValue limit } query
+                            && query.Groups.SelectMany(group => group.Filters).OfType<TSpawnFilterIdList>().SelectMany(list => list.Ids).ToArray()
+                                is { Length: 1 } ids
+                            && BppStaticDataAccess.GetCardTemplate(manager, ids[0]) is IHasTierData spawned
+                        )
+                        {
+                            // Spare Change sells for its sell price, or its buy price where none is set.
+                            var sell = spawned.GetAttributeBaseValueAtTier(ECardAttributeType.SellPrice, tier);
+                            var price = (int)(sell > 0 ? sell : spawned.GetAttributeBaseValueAtTier(ECardAttributeType.BuyPrice, tier) ?? 0);
+                            effects.Add(new EconomyEffect(EconomyEffectKind.ItemsAtDay, price, (int)limit.Value, ids[0]));
+                        }
+                        else
+                            effects.Add(new EconomyEffect(EconomyEffectKind.Unknown));
+                        break;
+                    case TActionGameSpawnCards when hour:
+                    case TActionPlayerModifyAttribute { AttributeType: EPlayerAttributeType.Gold or EPlayerAttributeType.Income }:
+                        effects.Add(new EconomyEffect(EconomyEffectKind.Unknown));
+                        break;
+                    case TActionGameSpawnCards:
+                        // Items on sale, level-up and the like: left out (a lower bound of the gain).
+                        effects.Add(new EconomyEffect(EconomyEffectKind.Ignored));
+                        break;
+                }
+            }
+        }
+        return EconomyValue.GainOf(effects);
     }
 
     private static IEnumerable<object> Constraints(TSpawnContextQuery query) =>
