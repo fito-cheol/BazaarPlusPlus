@@ -149,6 +149,20 @@ public class EngineTests
     }
 
     [Fact]
+    public void 화상_제거는_제거량만큼_줄이고_0_아래로_내리지_않는다()
+    {
+        var definitions = new Dictionary<string, string>
+        {
+            ["r"] = Definition(Ability(Fired, Act("TActionPlayerBurnRemove", Self)), Ability(Fired, Act("TActionPlayerPoisonRemove", Self))),
+        };
+        var card = Card("a", "r", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("BurnRemoveAmount", 20), ("PoisonRemoveAmount", 50)]);
+        var (_, _, states) = Run(definitions, [card], player: new() { ["Burn"] = 30, ["Poison"] = 30, ["Health"] = 900 });
+        var (_, _, baseline) = Run([], [], player: new() { ["Burn"] = 30, ["Poison"] = 30, ["Health"] = 900 });
+        Assert.Equal(baseline[45]["P.Burn"] - 20, states[45]["P.Burn"]);
+        Assert.Equal(0, states[45]["P.Poison"]);
+    }
+
+    [Fact]
     public void 작은_회복도_화상을_적어도_1_줄인다()
     {
         // 화상 8에 회복 5: 5%는 0.25라 반올림하면 0이지만, 실제로는 8 → 7(62e5 82프레임).

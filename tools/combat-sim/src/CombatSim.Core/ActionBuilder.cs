@@ -62,6 +62,28 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
             return PlayerEffect(card, id, action, type);
         switch (type)
         {
+            // 화상·독 제거: 대상의 화상(독)을 BurnRemoveAmount(PoisonRemoveAmount)만큼 줄이고 0 아래로는 내리지 않는다.
+            // 저장된 전투에 발동 기록이 없어 카드 정의(Healthy Heart)만 보고 만들었다. 뒤이어 나는 이벤트는 모르므로 내지 않는다.
+            case "TActionPlayerBurnRemove":
+            case "TActionPlayerPoisonRemove":
+            {
+                var status = type == "TActionPlayerBurnRemove" ? Attr.Burn : Attr.Poison;
+                var amountAttribute = Attr.Id(type == "TActionPlayerBurnRemove" ? "BurnRemoveAmount" : "PoisonRemoveAmount");
+                if (!Compiler.Missing(action, "ReferenceValue", out _))
+                    return _ => throw new UnsupportedEffectException($"{type} 참조값");
+                var targets = compiler.Players(action.GetProperty("Target"));
+                return c =>
+                {
+                    foreach (var target in targets(c))
+                    {
+                        var removed = Math.Min(target.V[status], card.V[amountAttribute]);
+                        if (removed <= 0)
+                            continue;
+                        engine.ChangePlayer(target, status, target.Base[status] - removed, card);
+                        Traced(card, id, type, [target.Side]);
+                    }
+                };
+            }
             case "TActionPlayerModifyAttribute":
             {
                 var targets = compiler.Players(action.GetProperty("Target"));

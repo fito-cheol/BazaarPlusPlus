@@ -270,7 +270,7 @@ void DummyTargets()
     File.WriteAllText(Path.Combine(local, "dummy-boards.json"), JsonSerializer.Serialize(boards, camel));
     File.WriteAllText(Path.Combine(root, "dummy-targets.json"), JsonSerializer.Serialize(new Dictionary<string, object>
     {
-        ["note"] = "허수아비(행동 없음, 체력 매우 큼) 상대로 잰 상대 보드의 누적 피해·방어(회복+방어막). 모래폭풍 피해 제외. 상대 방해(감속·빙결·파괴) 미반영. 5건 미만은 insufficient=true.",
+        ["note"] = "허수아비(행동 없음, 쓰러지지 않음, 최대 체력은 그 전투의 실제 상대 최대 체력) 상대로 잰 상대 보드의 누적 피해·방어(회복+방어막). 모래폭풍 피해 제외. 상대 방해(감속·빙결·파괴) 미반영. 5건 미만은 insufficient=true.",
         ["seconds"] = seconds,
         ["runs"] = 50,
         ["days"] = targets,
