@@ -36,9 +36,9 @@ public class GameDataTests
         throw new DirectoryNotFoundException();
     }
 
-    private static Rules MakeRules() => new(Data.Value, new OpponentPool([new Opponent { Label = "빈 보드", Day = 1, Attributes = new() { ["Health"] = 1, ["HealthMax"] = 1 } }]));
+    internal static Rules MakeRules() => new(Data.Value, new OpponentPool([new Opponent { Label = "빈 보드", Day = 1, Attributes = new() { ["Health"] = 1, ["HealthMax"] = 1 } }]));
 
-    private sealed class Always(bool win) : IFighter
+    internal sealed class Always(bool win) : IFighter
     {
         public int Count;
         public FightOutcome Fight(RunState run, Opponent opponent, Random rng)

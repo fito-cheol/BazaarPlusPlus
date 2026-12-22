@@ -233,6 +233,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 break;
             case "Reroll":
                 s.Gold -= s.RerollCost;
+                s.RerollCost += s.RerollIncrease;
                 if (s.RerollsLeft > 0)
                     s.RerollsLeft--;
                 s.Offers = Discount(s, BuildOffers(s, s.RerollQuery!, rng, !s.Free), rng);
@@ -529,7 +530,9 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             {
                 s.RerollQuery = query;
                 s.RerollCost = Int(rr, "StartingCost");
-                s.RerollsLeft = -1;
+                s.RerollIncrease = Int(rr, "CostIncrease");
+                // 자료 TotalAllowedRerolls(0·1·50)를 그대로 쓰고, null만 제한 없음(-1). 근거: 사용자 기록 1회 상점 116곳 중 2번 이상 0곳, null인 1곳은 3번.
+                s.RerollsLeft = rr.TryGetProperty("TotalAllowedRerolls", out var total) && total.ValueKind == JsonValueKind.Number ? (int)total.GetDouble() : -1;
             }
             var anyPaid = s.Offers.Any(x => x.Kind is "Item" or "Skill") && !s.Free;
             s.Phase = anyPaid || s.Multiple ? Phase.Shop : Phase.Pick;

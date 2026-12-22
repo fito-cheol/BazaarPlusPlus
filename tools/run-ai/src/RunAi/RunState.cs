@@ -81,6 +81,8 @@ public sealed class RunState
     public bool Free { get; set; }
     public int RerollCost { get; set; }
     public int RerollsLeft { get; set; }
+    /// <summary>새로고침할 때마다 비용에 더하는 값(자료 RerollRules.CostIncrease).</summary>
+    public int RerollIncrease { get; set; }
     public JsonQuery? RerollQuery { get; set; }
 
     /// <summary>지금 단계가 끝난 뒤 이어서 열 보상 고르기(레벨업 등).</summary>
