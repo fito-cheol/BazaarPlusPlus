@@ -102,6 +102,18 @@ visits = collections.defaultdict(list)
 for line in open(shoplog, encoding='utf-8'):
     x = json.loads(line)
     visits[(x.get('run'), x.get('shop', (x['day'], x['hour'])))].append(x)
+# run은 AI 인스턴스 번호라 시드가 아니다. (영웅, 날, 시간, 골드)가 로그에 가장 많이 맞는 시드를 그 run의 시드로 본다.
+run_seed = {}
+for run in {k[0] for k in visits}:
+    votes = collections.Counter()
+    for k, recs in visits.items():
+        if k[0] != run:
+            continue
+        f = recs[0]
+        for seed in {sd for sd, _ in where.get((f['hero'], f['day'], f['hour'], f['gold']), [])}:
+            votes[seed] += 1
+    if votes:
+        run_seed[run] = votes.most_common(1)[0][0]
 reasons = collections.Counter()
 examples = collections.defaultdict(list)
 unmatched = 0
@@ -116,7 +128,10 @@ for key, recs in visits.items():
             vir[day]['본 카드'] += len(x['offers'])
             vir[day]['살 돈이 있던 카드'] += sum(o['price'] <= x['gold'] for o in x['offers'])
     # 이 방문에서 샀나: 같은 영웅·날·시간·골드의 로그 줄을 찾아 그 시각 Shop 줄 중 Buy(돈 냄)가 있는지 본다.
-    hits = where.get((first['hero'], day, first['hour'], first['gold']), [])
+    hits = [h for h in where.get((first['hero'], day, first['hour'], first['gold']), []) if h[0] == run_seed.get(key[0])]
+    if hits:
+        log0 = next(r['Log'] for r in results if r['Seed'] == hits[0][0])
+        hits = [h for h in hits if ' Shop ' in log0[h[1]]][:1]
     if len(hits) != 1:
         unmatched += 1
         continue
