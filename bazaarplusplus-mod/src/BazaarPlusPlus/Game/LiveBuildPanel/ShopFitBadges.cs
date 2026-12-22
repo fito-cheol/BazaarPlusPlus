@@ -267,6 +267,16 @@ internal sealed class ShopFitBadges : MonoBehaviour
         Phase("placement");
         if (TierOutlook(library, owned, result) is { } outlook)
             lines.Insert(1, outlook);
+        // 0-1 owned kinds: no pick, but the facts the player decides with (whole-hero shares, slots, gold).
+        if (action.Kind == ShopActionKind.FewCards)
+            lines.Insert(
+                1,
+                FirstShopFacts.Describe(
+                    walk.Shop.Select(card => new FirstShopCard(LiveBuildPanel.ItemName(card.TemplateId), percent.TryGetValue(card.TemplateId, out var share) ? share : 0, Price(card, "BuyPrice"), SizeOf(card.Size))).ToArray(),
+                    gold,
+                    boardFree
+                )
+            );
         _action = string.Join("\n", lines);
         Phase("outlook");
         Advise(
