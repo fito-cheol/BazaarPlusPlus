@@ -36,6 +36,28 @@ public sealed class EngineFighter(GameData data) : IFighter
         return battle;
     }
 
+    /// <summary>
+    /// 엔진 한 번 + 변신 처리. 변신이 일어난 시드는 모르는 가정 8조합(TransformAssumption.All)을 같은 시드로 모두 돌린다.
+    /// 조합끼리 승패가 갈리거나 하나라도 막히면 그 전투는 계산 불가로 본다(시드 단위, 엔진의 WinRange보다 엄격함).
+    /// 갈리지 않으면 기본 조합 결과를 쓴다.
+    /// </summary>
+    private SimulationResult Sim(BattleData battle, int seed)
+    {
+        var r = Engine.Simulate(battle, data.Cards, seed);
+        if (!r.Transformed || r.Outcome == Outcome.Unsupported)
+            return r;
+        var wins = r.Outcome == Outcome.PlayerWins;
+        foreach (var a in TransformAssumption.All)
+        {
+            var x = Engine.Simulate(battle, data.Cards, seed, a);
+            if (x.Outcome == Outcome.Unsupported)
+                return x;
+            if ((x.Outcome == Outcome.PlayerWins) != wins)
+                return new SimulationResult(Outcome.Unsupported, r.Frames, "변신 가정에 따라 승패가 갈림");
+        }
+        return r;
+    }
+
     /// <summary>실제 전투에서 막은 이유(앞보기 평가는 따로 센다).</summary>
     public static readonly ConcurrentDictionary<string, int> FightReasons = new();
 
@@ -45,7 +67,7 @@ public sealed class EngineFighter(GameData data) : IFighter
         SimulationResult r;
         try
         {
-            r = Engine.Simulate(Build(s, o), data.Cards, seed);
+            r = Sim(Build(s, o), seed);
         }
         catch (Exception e)
         {
@@ -90,7 +112,7 @@ public sealed class EngineFighter(GameData data) : IFighter
                 SimulationResult r;
                 try
                 {
-                    r = Engine.Simulate(Build(s, opponents[i]), data.Cards, baseSeed + i * 7919 + k);
+                    r = Sim(Build(s, opponents[i]), baseSeed + i * 7919 + k);
                 }
                 catch (Exception e)
                 {
