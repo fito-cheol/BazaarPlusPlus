@@ -104,7 +104,8 @@ internal sealed class ShopFitBadges : MonoBehaviour
                     library,
                     owned,
                     top.TemplateId,
-                    BoardSlots(walk.Board)
+                    BoardSlots(walk.Board),
+                    UnlockedBoardSockets()
                 )
                 : null;
         if (placement != null)
@@ -190,16 +191,22 @@ internal sealed class ShopFitBadges : MonoBehaviour
         }
     }
 
-    private static Dictionary<Guid, int> BoardSlots(
+    private static Dictionary<Guid, IReadOnlyCollection<int>> BoardSlots(
         IReadOnlyList<Core.Cards.LiveCards.LiveCardRead> board
-    )
-    {
-        var slots = new Dictionary<Guid, int>();
-        foreach (var card in board)
-            if (card.Socket is { } socket && !slots.ContainsKey(card.TemplateId))
-                slots[card.TemplateId] = socket;
-        return slots;
-    }
+    ) =>
+        board
+            .Where(card => card.Socket != null)
+            .GroupBy(card => card.TemplateId)
+            .ToDictionary(
+                group => group.Key,
+                group => (IReadOnlyCollection<int>)group.Select(card => card.Socket!.Value).ToArray()
+            );
+
+    /// <summary>Bit i = 0-based board slot i is open; null when the board is unreadable.</summary>
+    internal static int? UnlockedBoardSockets() =>
+        TheBazaar.Data.Run?.Player?.Hand?.Container is { } container
+            ? (int)(container.UnlockedSockets & TenWinPlacementAdvisor.AllUnlocked)
+            : null;
 
     // Screen rect over the player's board sockets slot..slot+size-1, from each socket's hit box.
     private static bool TrySlotRect(Camera camera, int slot, int size, out Rect rect)
