@@ -532,7 +532,13 @@ public sealed class Engine
             SetVital(target, Attr.Shield, target.V[Attr.Shield] - absorbed, source);
         if (amount > absorbed)
             SetVital(target, Attr.Health, target.V[Attr.Health] - (amount - absorbed), source);
+        if (amount > 0)
+            Raise(new GameEvent { Kind = "PlayerDamaged", Player = target, Source = source, Delta = amount });
     }
+
+    /// <summary>카드 자료에서 그 id의 종류(Item, Skill, EventEncounter …). 없으면 null.</summary>
+    public string? CardType(string id) =>
+        _cards.TryGetProperty(id, out var d) && d.TryGetProperty("Type", out var t) ? t.GetString() : null;
 
     public void AddStatus(Player target, int attribute, int amount, Card source) =>
         ChangePlayer(target, attribute, target.Base[attribute] + amount, source);

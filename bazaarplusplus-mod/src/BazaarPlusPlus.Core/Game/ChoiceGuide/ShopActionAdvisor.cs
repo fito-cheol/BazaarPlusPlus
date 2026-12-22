@@ -8,8 +8,14 @@ namespace BazaarPlusPlus.Game.ChoiceGuide;
 /// <summary>A shop card. Economy = gives items or gold at day start, or keeps gaining value.</summary>
 public sealed record ShopOffer(Guid TemplateId, int? Price, int Size = 1, bool Economy = false);
 
-/// <summary>Items the owned cards hand out at the next day start (fixed counts only).</summary>
-public sealed record TomorrowItems(int Count, bool CountUnknown, int HourlyCards);
+/// <summary>
+/// Items the owned cards hand out at the next day start. Slots counts each item at its size;
+/// SizeUnknown items are counted as one slot each. Skills are not counted.
+/// </summary>
+public sealed record TomorrowItems(int Count, bool CountUnknown, int HourlyCards, int? Slots = null, int SizeUnknown = 0)
+{
+    public int SlotsNeeded => Slots ?? Count;
+}
 
 public enum ShopActionKind
 {
@@ -26,6 +32,9 @@ public enum ShopActionKind
 
     /// <summary>No shop card appears in the similar ten-win builds.</summary>
     NoMatch,
+
+    /// <summary>The closest builds share too few owned cards: no similar build to judge by.</summary>
+    NotSimilar,
 
     /// <summary>Gold, prices or free slots could not be read.</summary>
     Unknown,
@@ -45,11 +54,17 @@ public sealed record ShopAction(
     int? GoldTarget
 )
 {
+    /// <summary>The sample is the closest builds to the owned cards (false: whole hero).</summary>
+    public bool Similar { get; init; }
+
+    /// <summary>The suggested card is an economy card.</summary>
+    public bool CardIsEconomy { get; init; }
+
     /// <summary>Slots to clear before tomorrow's items arrive (null: no warning).</summary>
     public int? ClearForTomorrow =>
         Tomorrow is { Count: > 0, CountUnknown: false } items
         && Free is { } free
-        && items.Count - (free - (Kind == ShopActionKind.Buy ? BoughtSize : 0)) is var need and > 0
+        && items.SlotsNeeded - (free - (Kind == ShopActionKind.Buy ? BoughtSize : 0)) is var need and > 0
             ? need
             : null;
 
@@ -67,6 +82,8 @@ public static class ShopActionAdvisor
     /// <summary>Minimum fit for a buy; the card must also beat its hero-wide share.</summary>
     public const int MinimumPercent = 10;
 
+    // free: board + stash free slots (tomorrow's small items); place: the larger of the board's and
+    // the stash's free slots, since one card sits in one of them.
     public static ShopAction Recommend(
         IReadOnlyList<IReadOnlyCollection<Guid>> heroBuilds,
         IReadOnlyCollection<Guid> owned,
@@ -74,27 +91,42 @@ public static class ShopActionAdvisor
         int? gold,
         int? free,
         TomorrowItems? tomorrow,
-        int? goldTarget
+        int? goldTarget,
+        int? place = null
     )
     {
-        var economy = shop.Where(o => o.Economy).Select(o => o.TemplateId).Distinct().ToArray();
-        var candidates = shop.Where(o => !o.Economy && !owned.Contains(o.TemplateId))
+        place ??= free;
+        var candidates = shop.Where(o => !owned.Contains(o.TemplateId))
             .GroupBy(o => o.TemplateId)
             .ToDictionary(g => g.Key, g => g.First());
         var fits = TenWinFitAdvisor.Rank(heroBuilds, owned, candidates.Keys);
+        var similar = fits.Basis == TenWinFitBasis.Nearest;
+        int HeroPercent(Guid id) =>
+            TenWinFitAdvisor.Rank(heroBuilds, Array.Empty<Guid>(), new[] { id }).Fits[0].Percent;
+        bool Passes(TenWinFit fit) =>
+            similar && fit.Percent >= MinimumPercent && fit.Percent >= HeroPercent(fit.TemplateId);
+        // Economy cards below the threshold: ten-win stats cannot price them.
+        var economy = fits.Fits.Where(fit => candidates[fit.TemplateId].Economy && !Passes(fit)).Select(fit => fit.TemplateId).ToArray();
         ShopAction Make(ShopActionKind kind, TenWinFit? card = null, int hero = 0, int? price = null, int? left = null, int? shortBy = null, int size = 1) =>
-            new(kind, card, hero, price, left, shortBy, fits.SampleCount, economy, free, tomorrow, goldTarget) { BoughtSize = size };
+            new(kind, card, hero, price, left, shortBy, fits.SampleCount, economy, free, tomorrow, goldTarget)
+            {
+                BoughtSize = size,
+                Similar = similar,
+                CardIsEconomy = card != null && candidates[card.TemplateId].Economy,
+            };
 
         if (gold is not { } money || fits.SampleCount == 0)
             return Make(ShopActionKind.Unknown);
         var best = fits.Fits.FirstOrDefault();
         if (best == null || best.MatchCount == 0)
             return Make(ShopActionKind.NoMatch);
-        var heroPercent = TenWinFitAdvisor.Rank(heroBuilds, Array.Empty<Guid>(), new[] { best.TemplateId }).Fits[0].Percent;
-        if (best.Percent < MinimumPercent || best.Percent < heroPercent)
+        var heroPercent = HeroPercent(best.TemplateId);
+        if (!similar)
+            return Make(ShopActionKind.NotSimilar, best, heroPercent);
+        if (!Passes(best))
             return Make(ShopActionKind.Weak, best, heroPercent);
         var offer = candidates[best.TemplateId];
-        if (offer.Price is not { } price || free is not { } open)
+        if (offer.Price is not { } price || place is not { } open)
             return Make(ShopActionKind.Unknown, best, heroPercent);
         if (price > money)
             return Make(ShopActionKind.ShortGold, best, heroPercent, price, money, price - money);
@@ -115,7 +147,9 @@ public static class ShopActionAdvisor
         var first = new List<string>();
         var name = action.Card is { } c ? nameOf(c.TemplateId) : string.Empty;
         var shares = action.Card is { } card
-            ? F(T("this build {0}% · whole hero {1}% (n={2})", "지금 빌드 {0}% · 영웅 전체 {1}% (n={2})"), N(card.Percent), N(action.HeroPercent), N(action.SampleCount))
+            ? action.Similar
+                ? F(T("used by {0} of the {1} ten-win builds closest to mine · whole hero {2}%", "내 카드와 가장 비슷한 10승 빌드 {1}개 중 {0}개가 씀 · 영웅 전체 {2}%"), N(card.MatchCount), N(action.SampleCount), N(action.HeroPercent))
+                : F(T("whole-hero ten-win builds {0}%", "영웅 전체 10승 빌드 {0}%"), N(action.HeroPercent))
             : null;
         switch (action.Kind)
         {
@@ -130,7 +164,10 @@ public static class ShopActionAdvisor
                 first.Add(F(T("{0} fits but needs {1} more slot(s)", "{0}가 맞지만 {1}칸 부족"), name, N(action.Short!.Value)));
                 break;
             case ShopActionKind.Weak:
-                first.Add(F(T("Cannot judge · best card is used by only {0}% of similar ten-win builds", "판단 불가 · 가장 맞는 카드도 비슷한 10승 빌드 {0}%만 씀"), N(action.Card!.Percent)));
+                first.Add(F(T("Cannot judge · best card is used by only {0} of the {1} closest ten-win builds", "판단 불가 · 가장 맞는 카드도 내 카드와 가장 비슷한 10승 빌드 {1}개 중 {0}개만 씀"), N(action.Card!.MatchCount), N(action.SampleCount)));
+                break;
+            case ShopActionKind.NotSimilar:
+                first.Add(T("Cannot judge · no similar build", "판단 불가 · 비슷한 빌드 없음") + " · " + name);
                 break;
             case ShopActionKind.NoMatch:
                 first.Add(T("Cannot judge · no shop card appears in similar ten-win builds", "판단 불가 · 비슷한 10승 빌드에 나온 상점 카드 없음"));
@@ -139,6 +176,8 @@ public static class ShopActionAdvisor
                 first.Add(T("Cannot judge (gold, price or slots unreadable)", "판단 불가 (골드·가격·칸을 못 읽음)"));
                 break;
         }
+        if (action.CardIsEconomy && action.Kind is ShopActionKind.Buy or ShopActionKind.ShortGold or ShopActionKind.NoRoom)
+            first.Add(T("economy card", "경제 카드"));
         if (shares != null)
             first.Add(shares);
 
@@ -152,14 +191,19 @@ public static class ShopActionAdvisor
             else if (action.ClearForTomorrow is { } clear)
             {
                 var freeAfter = action.Free!.Value - (action.Kind == ShopActionKind.Buy ? action.BoughtSize : 0);
-                second.Add(F(T("{0} items tomorrow · {1} free → clear {2}", "내일 물건 {0}개 받음 · 빈칸 {1} → {2}칸 비우기"), N(items.Count), N(Math.Max(0, freeAfter)), N(clear)));
+                second.Add(F(T("{0} items tomorrow · {1} free → clear {2}", "내일 물건 {0}개 받음 · 빈칸 {1} → {2}칸 비우기"), N(items.Count), N(Math.Max(0, freeAfter)), N(clear))
+                    + (items.SizeUnknown > 0 ? F(T(" ({0} of unknown size, counted as 1 slot)", " (크기 모름 {0}개는 1칸으로 셈)"), N(items.SizeUnknown)) : string.Empty));
             }
             if (items.HourlyCards > 0)
                 second.Add(F(T("{0} card(s) also give items each hour", "시간마다 물건 주는 카드 {0}장 따로 있음"), N(items.HourlyCards)));
         }
         if (action.Kind == ShopActionKind.Buy && action.GoldTarget is { } target && action.GoldLeft < target)
             second.Add(F(T("{0} below the guide's {1}-gold target", "공략 목표 {1}골드보다 {0} 적음"), N(target - action.GoldLeft!.Value), N(target)));
-        second.Add(T("% = share of similar ten-win builds using the card", "% = 비슷한 10승 빌드가 쓰는 비율"));
+        second.Add(
+            action.Similar
+                ? F(T("% = share of the {0} ten-win builds closest to mine using the card", "% = 내 카드와 가장 비슷한 10승 빌드 {0}개 중 쓰는 비율"), N(action.SampleCount))
+                : T("% = share of the hero's ten-win builds using the card", "% = 영웅 전체 10승 빌드가 쓰는 비율")
+        );
         return new[] { string.Join(" · ", first), string.Join(" · ", second) };
     }
 
@@ -174,4 +218,55 @@ public static class ShopActionAdvisor
                 _ => null,
             }
             : null;
+
+    /// <summary>Minimum share of the closest builds for the tier-timing line (set from replay).</summary>
+    public const int TierOutlookMinimumPercent = 50;
+
+    private static readonly string[] TierNames = { "Bronze", "Silver", "Gold", "Diamond" };
+
+    // Share of shop item and skill slots at the card's starting tier or above, from the game's
+    // per-day tier table (index 0 Bronze .. 3 Diamond). Not the chance that this card appears.
+    // Divided by the day's total, so float rounding cannot leave a sure tier just under 100%.
+    // A day whose four values do not add up to about 1 is not shown: how the game draws then is unknown.
+    public static double? TierShare(int startTier, IReadOnlyList<double>? weights)
+    {
+        if (weights is not { Count: 4 } || startTier is < 0 or > 3)
+            return null;
+        var total = weights.Sum();
+        if (total < 0.99 || total > 1.01)
+            return null;
+        return weights.Skip(startTier).Sum() / total;
+    }
+
+    /// <summary>
+    /// "Often used X starts at Gold · today (day 6) Gold+ 5% · day 7 20% · day 8 40% · regular shop".
+    /// Null when the sample is not the closest builds, the card is below the minimum share,
+    /// today's table is missing, or the tier is already certain.
+    /// </summary>
+    public static string? TierOutlook(
+        TenWinFitResult fits,
+        TenWinFit? mostUsedMissing,
+        string cardName,
+        int startTier,
+        int today,
+        Func<int, IReadOnlyList<double>?> weightsOfDay,
+        int days = 3
+    )
+    {
+        if (fits.Basis != TenWinFitBasis.Nearest || mostUsedMissing is not { } card || card.Percent < TierOutlookMinimumPercent)
+            return null;
+        if (TierShare(startTier, weightsOfDay(today)) is not { } now || now >= 0.995)
+            return null;
+        var tier = T(TierNames[startTier], new[] { "브론즈", "실버", "골드", "다이아" }[startTier]);
+        var parts = new List<string>
+        {
+            F(T("often used {0} starts at {1}", "자주 쓰는 카드 {0}는 {1}부터"), cardName, tier),
+            F(T("today (day {0}) {1}+ {2}%", "오늘({0}일) {1} 이상 {2}%"), N(today), tier, N((int)Math.Round(now * 100))),
+        };
+        for (var day = today + 1; day < today + days; day++)
+            if (TierShare(startTier, weightsOfDay(day)) is { } later)
+                parts.Add(F(T("day {0} {1}%", "{0}일 {1}%"), N(day), N((int)Math.Round(later * 100))));
+        parts.Add(T("regular shop tier table", "일반 상점 기준"));
+        return string.Join(" · ", parts);
+    }
 }

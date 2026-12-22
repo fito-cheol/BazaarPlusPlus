@@ -15,6 +15,9 @@ public enum TenWinFitBasis
 
     /// <summary>Every ten-win build of the hero (owned items gave too few builds).</summary>
     Hero,
+
+    /// <summary>The ten-win builds closest to the owned items (rare shared cards weigh more).</summary>
+    Nearest,
 }
 
 /// <summary>One shop item's share of the reference builds that also contain it.</summary>
@@ -37,11 +40,20 @@ public static class TenWinFitAdvisor
 {
     public const int MinimumSample = 20;
 
+    /// <summary>How many closest builds form the sample.</summary>
+    public const int NearestCount = 40;
+
+    /// <summary>Below this median of shared cards the closest builds are not called similar.</summary>
+    public const double MinimumMedianShared = 2;
+
+    // Sample = the NearestCount builds with the highest overlap score, where each shared card adds
+    // log(builds / builds holding that card): sharing a rare card counts more than a common one.
+    // When those builds share fewer than two owned cards (median), it falls back to the whole hero.
     public static TenWinFitResult Rank(
         IReadOnlyList<IReadOnlyCollection<Guid>> heroBuilds,
         IEnumerable<Guid> owned,
         IEnumerable<Guid> candidates,
-        int minimumSample = MinimumSample
+        int nearest = NearestCount
     )
     {
         var builds = heroBuilds.Select(items => new HashSet<Guid>(items)).ToArray();
@@ -50,15 +62,22 @@ public static class TenWinFitAdvisor
 
         var basis = TenWinFitBasis.Hero;
         IReadOnlyList<HashSet<Guid>> sample = builds;
-        if (ownedSet.Length > 0)
+        if (ownedSet.Length > 0 && builds.Length > nearest)
         {
-            var all = builds.Where(b => ownedSet.All(b.Contains)).ToArray();
-            var halfNeeded = (ownedSet.Length + 1) / 2;
-            var half = builds.Where(b => ownedSet.Count(b.Contains) >= halfNeeded).ToArray();
-            if (all.Length >= minimumSample)
-                (basis, sample) = (TenWinFitBasis.AllOwned, all);
-            else if (half.Length >= minimumSample)
-                (basis, sample) = (TenWinFitBasis.HalfOwned, half);
+            var weight = ownedSet.ToDictionary(
+                id => id,
+                id => builds.Count(b => b.Contains(id)) is var held and > 0 ? Math.Log((double)builds.Length / held) : 0
+            );
+            var closest = builds
+                .Select((build, index) => (build, index, score: ownedSet.Where(build.Contains).Sum(id => weight[id]), shared: ownedSet.Count(build.Contains)))
+                .OrderByDescending(entry => entry.score)
+                .ThenBy(entry => entry.index)
+                .Take(nearest)
+                .ToArray();
+            var shared = closest.Select(entry => entry.shared).OrderBy(count => count).ToArray();
+            var median = (shared[(shared.Length - 1) / 2] + shared[shared.Length / 2]) / 2.0;
+            if (median >= MinimumMedianShared)
+                (basis, sample) = (TenWinFitBasis.Nearest, closest.Select(entry => entry.build).ToArray());
         }
 
         var fits = candidateIds
@@ -89,6 +108,15 @@ public static class TenWinFitAdvisor
                     "has all owned",
                     "보유 전부 포함",
                     "has all owned"
+                ),
+                TenWinFitBasis.Nearest => new LocalizedTextSet(
+                    "closest to mine",
+                    "最相近",
+                    null,
+                    "closest to mine",
+                    "closest to mine",
+                    "내 카드와 가장 비슷한 빌드",
+                    "closest to mine"
                 ),
                 TenWinFitBasis.HalfOwned => new LocalizedTextSet(
                     "has half owned",

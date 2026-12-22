@@ -5,7 +5,9 @@ using BazaarGameShared.Domain.Core.Types;
 using BazaarPlusPlus.Core.Cards.LiveCards;
 using BazaarPlusPlus.Game.ChoiceGuide;
 using BazaarPlusPlus.Game.LiveBuildPanel.Recommendations;
+using BazaarPlusPlus.GameInterop.DayTiers;
 using BazaarPlusPlus.GameInterop.LiveCards;
+using BazaarPlusPlus.GameInterop.StaticCards;
 using BazaarPlusPlus.Infrastructure;
 using BazaarPlusPlus.Infrastructure.Logging;
 using BazaarPlusPlus.Infrastructure.UiTokens;
@@ -117,16 +119,12 @@ internal sealed class ShopFitBadges : MonoBehaviour
         var stashMask = TheBazaar.Data.Run?.Player?.Stash?.Container is { } stash
             ? (int)(stash.UnlockedSockets & TenWinPlacementAdvisor.AllUnlocked)
             : (int?)null;
-        int? free = unlocked is { } mask && stashMask is { } stashOpen
-            ? CountBits(mask) - walk.Board.Sum(card => SizeOf(card.Size))
-                + CountBits(stashOpen) - walk.Stash.Sum(card => SizeOf(card.Size))
-            : null;
-        var traits = walk.Board.Concat(walk.Stash).Select(card => ShopCardTraits.Of(card.TemplateId)).ToArray();
-        var tomorrow = new TomorrowItems(
-            traits.Sum(t => t.DaySpawn),
-            traits.Any(t => t.DaySpawnUnknown),
-            traits.Count(t => t.HourSpawn)
-        );
+        int? boardFree = unlocked is { } mask ? CountBits(mask) - walk.Board.Sum(card => SizeOf(card.Size)) : null;
+        int? stashFree = stashMask is { } stashOpen ? CountBits(stashOpen) - walk.Stash.Sum(card => SizeOf(card.Size)) : null;
+        int? free = boardFree + stashFree;
+        // One card sits on the board or in the stash: the larger free area decides.
+        int? place = boardFree is { } onBoard && stashFree is { } inStash ? Math.Max(onBoard, inStash) : null;
+        var tomorrow = Tomorrow(walk.Board.Concat(walk.Stash));
         var economy = walk.Shop.Where(card => ShopCardTraits.Of(card.TemplateId).Economy).Select(card => card.TemplateId).ToHashSet();
         var day = TheBazaar.Data.Run?.Day is { } runDay ? (int)runDay : (int?)null;
         var action = ShopActionAdvisor.Recommend(
@@ -136,13 +134,16 @@ internal sealed class ShopFitBadges : MonoBehaviour
             gold,
             free,
             tomorrow,
-            ShopActionAdvisor.GoldTarget(walk.Hero?.ToString(), day)
+            ShopActionAdvisor.GoldTarget(walk.Hero?.ToString(), day),
+            place
         );
         BppLog.InfoEvent(
             new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.shop_action.slots"),
             ("board_mask", unlocked),
             ("stash_mask", stashMask),
             ("free", free),
+            ("place", place),
+            ("basis", result.Basis.ToString()),
             ("tomorrow", tomorrow.Count),
             ("kind", action.Kind.ToString())
         );
@@ -153,14 +154,18 @@ internal sealed class ShopFitBadges : MonoBehaviour
             (_targetSlot, _slotLogged) = ((placement.Slot, placement.Size), false);
         else if (chosen != null)
             Diagnose("no_placement", walk.Hero?.ToString(), key);
-        _action = string.Join(
-            "\n",
-            ShopActionAdvisor.Describe(
+        // Line 1: the action. Line 2 (optional): tier timing of the most used missing card.
+        // Line 3: stock, gold and the badge legend.
+        var lines = ShopActionAdvisor
+            .Describe(
                 action,
                 LiveBuildPanel.ItemName,
                 placement != null ? TenWinPlacementAdvisor.SlotLabel(placement.Slot, placement.Size) : null
             )
-        );
+            .ToList();
+        if (TierOutlook(library, owned, result) is { } outlook)
+            lines.Insert(1, outlook);
+        _action = string.Join("\n", lines);
         foreach (var card in walk.Shop)
         {
             if (card.InstanceId == null || !percent.TryGetValue(card.TemplateId, out var value))
@@ -176,15 +181,71 @@ internal sealed class ShopFitBadges : MonoBehaviour
             _badges.Add(
                 new Badge(
                     controller,
-                    economy.Contains(card.TemplateId)
-                        ? L.Resolve(new LocalizedTextSet("economy", "经济", null, "Ökonomie", "economia", "경제", "economia"))
-                        : isTop && placement != null
+                    (economy.Contains(card.TemplateId)
+                        ? L.Resolve(new LocalizedTextSet("economy", "经济", null, "Ökonomie", "economia", "경제", "economia")) + " "
+                        : string.Empty)
+                        + (isTop && placement != null
                             ? TenWinPlacementAdvisor.BadgeText(value, placement)
-                            : $"{value}%",
+                            : $"{value}%"),
                     isTop
                 )
             );
         }
+    }
+
+    // Day-start items of the owned cards (all work from the stash too). A count kept in a card
+    // attribute (Pitchfork: Custom_1) is read from the live card.
+    private static TomorrowItems Tomorrow(IEnumerable<LiveCardRead> cards)
+    {
+        int count = 0, slots = 0, sizeUnknown = 0, hourly = 0;
+        var countUnknown = false;
+        foreach (var card in cards)
+        {
+            var traits = ShopCardTraits.Of(card.TemplateId);
+            if (traits.HourSpawn)
+                hourly++;
+            foreach (var spawn in traits.DaySpawns)
+            {
+                var n = spawn.Count ?? (spawn.CountAttribute is { } name ? Price(card, name) : null);
+                if (n is not { } items)
+                {
+                    countUnknown = true;
+                    continue;
+                }
+                count += items;
+                slots += items * (spawn.Slots ?? 1);
+                if (spawn.Slots == null)
+                    sizeUnknown += items;
+            }
+        }
+        return new TomorrowItems(count, countUnknown, hourly, slots, sizeUnknown);
+    }
+
+    // Tier timing for the card the closest builds use most and the player lacks. Shares come from
+    // the running game's per-day tier table; nothing is shown when it cannot be read.
+    private static string? TierOutlook(IReadOnlyList<TenWinBuild> library, IReadOnlyCollection<Guid> owned, TenWinFitResult result)
+    {
+        if (result.Basis != TenWinFitBasis.Nearest)
+            return null;
+        var missing = library.SelectMany(build => build.TemplateIdSet).Where(id => !owned.Contains(id)).Distinct().ToArray();
+        var fits = TenWinFitAdvisor.Rank(library.Select(build => build.TemplateIdSet).ToArray(), owned, missing);
+        var top = fits.Fits.FirstOrDefault();
+        if (top == null || top.MatchCount == 0)
+            return null;
+        var manager = BppStaticDataAccess.TryGetReadyManagerObject();
+        var start = Array.IndexOf(
+            new[] { "Bronze", "Silver", "Gold", "Diamond" },
+            BppStaticDataAccess.GetCardTemplate(manager, top.TemplateId)?.StartingTier.ToString()
+        );
+        var source = new GameDataDayTierSource();
+        var context = source.Capture();
+        if (start < 0 || context.Status != GameDataDayTierStatus.Available || context.Manager == null || context.Day is not { } today)
+            return null;
+        IReadOnlyList<double>? Weights(int day) =>
+            source.ReadWeights(context.Manager, context.GameModeId, day, out var w) == GameDataDayTierStatus.Available
+                ? new double[] { w.Bronze, w.Silver, w.Gold, w.Diamond }
+                : null;
+        return ShopActionAdvisor.TierOutlook(fits, top, LiveBuildPanel.ItemName(top.TemplateId), start, today, Weights);
     }
 
     private static int SizeOf(BazaarPlusPlus.Core.Cards.CardSize? size) =>

@@ -182,6 +182,42 @@ public class EngineTests
     }
 
     [Fact]
+    public void 날기_시작할_때_발동은_두_이름_모두_같다()
+    {
+        var fly = """{"$type":"TActionCardFlyingStart","Target":{"$type":"TTargetCardSelf"}}""";
+        foreach (var name in new[] { "TTriggerOnCardStartsFlying", "TTriggerOnCardStartedFlying" })
+        {
+            var started = "{\"$type\":\"" + name + "\",\"Subject\":{\"$type\":\"TTargetCardSelf\"}}";
+            var (_, trace, _) = Run(
+                new() { ["f"] = Definition(Ability(Fired, fly), Ability(started, Damage)) },
+                [Card("a", "f", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 5)])]);
+            Assert.Contains(trace, t => t.Type == "TActionPlayerDamage");
+        }
+    }
+
+    [Fact]
+    public void 속성_비교_전제는_자기_카드의_두_속성을_비교한다()
+    {
+        var greater = """[{"$type":"TPrerequisiteCardAttributeComparator","Subject":{"$type":"TTargetCardSelf"},"Attribute":"Custom_1","AttributeOther":"Custom_2","Comparison":"GreaterThan"}]""";
+        var definitions = new Dictionary<string, string> { ["g"] = Definition(Ability(Fired, Damage, prerequisites: greater)) };
+        CardData Gun(int one, int two) => Card("a", "g", attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 5), ("Custom_1", one), ("Custom_2", two)]);
+        Assert.Contains(Run(definitions, [Gun(3, 2)]).Trace, t => t.Type == "TActionPlayerDamage");
+        Assert.DoesNotContain(Run(definitions, [Gun(2, 2)]).Trace, t => t.Type == "TActionPlayerDamage");
+    }
+
+    [Fact]
+    public void 피해를_받으면_피해_시_발동이_나간다()
+    {
+        var damaged = """{"$type":"TTriggerOnPlayerDamaged","Subject":{"$type":"TTargetPlayerRelative","TargetMode":"Self"},"ComparisonAmount":0,"ComparisonOperator":"GreaterThan"}""";
+        var definitions = new Dictionary<string, string> { ["hit"] = Definition(Ability(Fired, Damage)), ["back"] = Definition(Ability(damaged, Damage)) };
+        var opponent = Card("o", "hit", false, attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 5)]);
+        var alone = Run(definitions, [opponent]).Trace.Count(t => t.Type == "TActionPlayerDamage");
+        var both = Run(definitions, [opponent, Card("b", "back", attrs: [("DamageAmount", 3)])]).Trace.Count(t => t.Type == "TActionPlayerDamage");
+        Assert.True(alone > 0);
+        Assert.True(both > alone);
+    }
+
+    [Fact]
     public void 화상_제거는_제거량만큼_줄이고_0_아래로_내리지_않는다()
     {
         var definitions = new Dictionary<string, string>
