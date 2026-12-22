@@ -186,6 +186,37 @@ public sealed class EngineFighter(GameData data) : IFighter
     }
 
     /// <summary>
+    /// 진단용: 상대·시드마다 기본 변신 가정 하나로 돌려 승 비율, 앞보기 점수(이기면 1, 지면 버틴 시간 × 0.3),
+    /// 끝날 때 체력 차이(내 체력/최대 − 상대 체력/최대, −1~1)의 평균을 낸다. 계산 불가 전투는 빼고 센다.
+    /// </summary>
+    public (double Win, double Score, double Margin, int N) Margin(RunState s, IReadOnlyList<Opponent> opponents, int seeds, int baseSeed)
+    {
+        double win = 0, score = 0, margin = 0;
+        var n = 0;
+        for (var i = 0; i < opponents.Count; i++)
+            for (var k = 0; k < seeds; k++)
+            {
+                try
+                {
+                    var e = new Engine(Build(s, opponents[i]), data.Cards, baseSeed + i * 7919 + k);
+                    var r = e.Run();
+                    if (r.Outcome == Outcome.Unsupported)
+                        continue;
+                    double Ratio(CombatSim.Core.Player p) => Math.Max(0, p.V[Attr.Health]) / Math.Max(1.0, p.V[Attr.HealthMax]);
+                    var won = r.Outcome == Outcome.PlayerWins;
+                    win += won ? 1 : 0;
+                    score += won ? 1 : 0.3 * Math.Min(1.0, r.Frames / 600.0);
+                    margin += Ratio(e.Player) - Ratio(e.Opponent);
+                    n++;
+                }
+                catch
+                {
+                }
+            }
+        return n == 0 ? (double.NaN, double.NaN, double.NaN, 0) : (win / n, score / n, margin / n, n);
+    }
+
+    /// <summary>
     /// 현재 보드 승률: 상대 여럿 × 시드 여럿의 승 비율과 95% 구간(상대 단위 부트스트랩).
     /// 계산 불가 전투가 하나라도 있으면 승률을 만들지 않고 막은 이유와 비율만 낸다.
     /// </summary>

@@ -104,6 +104,12 @@ switch (args.FirstOrDefault())
             Directory.CreateDirectory(logDir);
             File.WriteAllLines(Path.Combine(logDir, Path.GetFileName(path)), LookaheadAgent.ShopRecords);
         }
+        if (Environment.GetEnvironmentVariable("RUNAI_DIAG") == "1")
+        {
+            var diagDir = Path.Combine(local, "diag");
+            Directory.CreateDirectory(diagDir);
+            File.WriteAllLines(Path.Combine(diagDir, Path.GetFileName(path)), LookaheadAgent.DiagRecords);
+        }
         // 앞보기 평가 전투와 실제 전투를 합친 계산 불가 이유.
         PrintUnknown();
         return 0;

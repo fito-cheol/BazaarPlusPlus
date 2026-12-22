@@ -1,3 +1,4 @@
+using System.Text.Json;
 namespace RunAi;
 
 /// <summary>
@@ -214,8 +215,89 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         return s.Phase switch
         {
             Phase.Choice => ChooseEncounter(s, legal, rng),
-            _ => ChooseTake(s, legal, rng, Opponents, Seeds),
+            _ => Diagnose(s, legal, ChooseTake(s, legal, rng, Opponents, Seeds)),
         };
+    }
+
+    /// <summary>진단 기록(RUNAI_DIAG=1): 3~7일차에 골드 20 이상으로 나간 상점의 카드마다 왜 안 샀는지 잴 값.</summary>
+    public static readonly System.Collections.Concurrent.ConcurrentQueue<string> DiagRecords = new();
+
+    private (GameAction, string) Diagnose(RunState s, IReadOnlyList<GameAction> legal, (GameAction, string) chosen)
+    {
+        if (Environment.GetEnvironmentVariable("RUNAI_DIAG") != "1" || chosen.Item1.Kind != "Exit" || s.Phase != Phase.Shop || s.Free
+            || s.Day < 3 || s.Day > 7 || s.Gold < 20)
+            return chosen;
+        try
+        {
+            var near = Pool.NearDay(s.Day, Opponents);
+            var wide = Pool.NearDay(s.Day, 12);
+            const int wideSeeds = 4;
+            var baseVal = Evaluate(s, Opponents, Seeds).Value;
+            var baseWide = Evaluate(s, 12, wideSeeds, 5000).Value;
+            var baseM = fighter.Margin(s, near, Seeds, 1000 + s.Day);
+            var baseMW = fighter.Margin(s, wide, wideSeeds, 5000 + s.Day);
+            var offers = new List<object>();
+            var buys = legal.Where(a => a.Kind == "Buy").ToList();
+            for (var i = 0; i < s.Offers.Count; i++)
+            {
+                var o = s.Offers[i];
+                var act = buys.FirstOrDefault(a => a.Index == i);
+                var fuse = o.Kind == "Item" ? rules.FuseTarget(s, o) : null;
+                var size = o.Kind == "Item" ? rules.ItemSize(o.Template) : 0;
+                var handRoom = o.Kind == "Item" && Rules.FreeSpan(s, "Hand", size, null) >= 0;
+                var stashRoom = o.Kind == "Item" && Rules.FreeSpan(s, "Stash", size, null) >= 0;
+                double? gain = null, gainWide = null;
+                object? m = null, mw = null;
+                string? landed = null;
+                if (act != null)
+                {
+                    var c = s.Clone();
+                    rules.Apply(c, act, NoFight.Instance, new Random(1));
+                    landed = fuse != null ? "합치기" : c.Items.FirstOrDefault(x => x.Template == o.Template && !s.Items.Any(y => y.Id == x.Id))?.Section;
+                    gain = Evaluate(c, Opponents, Seeds).Value - baseVal;
+                    gainWide = Evaluate(c, 12, wideSeeds, 5000).Value - baseWide;
+                    var a1 = fighter.Margin(c, near, Seeds, 1000 + s.Day);
+                    var a2 = fighter.Margin(c, wide, wideSeeds, 5000 + s.Day);
+                    m = new { win = a1.Win - baseM.Win, score = a1.Score - baseM.Score, margin = a1.Margin - baseM.Margin };
+                    mw = new { win = a2.Win - baseMW.Win, score = a2.Score - baseMW.Score, margin = a2.Margin - baseMW.Margin };
+                }
+                offers.Add(new
+                {
+                    name = o.Name, kind = o.Kind, tier = o.Tier, price = o.Price, size, afford = s.Gold >= o.Price, legal = act != null,
+                    handRoom, stashRoom, fuse = fuse != null, sameOwned = s.Items.Any(x => x.Template == o.Template), landed,
+                    gain, gainWide, near = m, wide = mw,
+                });
+            }
+            // 두 장 사기: 살 수 있는 두 장을 차례로 산 판 가치(같은 상점에서 첫 장 뒤에도 살 수 있을 때만).
+            double? bestPair = null;
+            string? bestPairText = null;
+            foreach (var a1 in buys)
+                foreach (var a2 in buys.Where(b => b.Index > a1.Index))
+                {
+                    var c = s.Clone();
+                    rules.Apply(c, a1, NoFight.Instance, new Random(1));
+                    var second = c.Offers.FindIndex(x => x == s.Offers[a2.Index]);
+                    if (second < 0 || !rules.CanTake(c, c.Offers[second]))
+                        continue;
+                    rules.Apply(c, new GameAction("Buy", second), NoFight.Instance, new Random(1));
+                    if (Evaluate(c, Opponents, Seeds).Value - baseVal is { } g && (bestPair == null || g > bestPair))
+                        (bestPair, bestPairText) = (g, $"{s.Offers[a1.Index].Name}+{s.Offers[a2.Index].Name}");
+                }
+            var room = RoomCandidate(s, legal, new Random(1), Opponents, Seeds);
+            DiagRecords.Enqueue(JsonSerializer.Serialize(new
+            {
+                run = _runId, hero = s.Hero, day = s.Day, hour = s.Hour, gold = s.Gold, reason = chosen.Item2,
+                hand = s.Items.Where(x => x.Section == "Hand").Select(x => $"{x.Name}/{x.Tier}/{x.Size}"),
+                stash = s.Items.Where(x => x.Section == "Stash").Select(x => $"{x.Name}/{x.Tier}/{x.Size}"),
+                baseVal, baseWide, baseNear = new { baseM.Win, baseM.Score, baseM.Margin, baseM.N }, baseWideM = new { baseMW.Win, baseMW.Score, baseMW.Margin, baseMW.N },
+                offers, bestPair, bestPairText, room = room is { } r ? new { gain = r.Value - baseVal, r.Text } : null,
+            }));
+        }
+        catch (Exception e)
+        {
+            DiagRecords.Enqueue(JsonSerializer.Serialize(new { error = e.Message, day = s.Day }));
+        }
+        return chosen;
     }
 
     /// <summary>③: 같은 상인이 새로 뽑을 상점의 최선 이득 평균(표본 2개, 지금 골드 기준).</summary>
