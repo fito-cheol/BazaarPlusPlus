@@ -277,7 +277,8 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 FirstShopFacts.Describe(
                     walk.Shop.Select(card => new FirstShopCard(LiveBuildPanel.ItemName(card.TemplateId), percent.TryGetValue(card.TemplateId, out var share) ? share : 0, Price(card, "BuyPrice"), SizeOf(card.Size))).ToArray(),
                     gold,
-                    boardFree
+                    boardFree,
+                    ShopPairs(walk)
                 )
             );
         _action = string.Join("\n", lines);
@@ -366,6 +367,19 @@ internal sealed class ShopFitBadges : MonoBehaviour
 
     // The "where to go" screen: candidates from the selection set, the suggestion worked out off the
     // main thread (same data as the next-shop odds). Returns false when this is not such a screen.
+    // Pairs among the shop and my cards whose conditions meet, with at least one shop card in each.
+    private static IReadOnlyList<(string, string)>? ShopPairs(LiveCardWalk walk)
+    {
+        if (ShopNextOdds.Data() is not { } data)
+            return null;
+        var shop = walk.Shop.Select(card => card.TemplateId).ToHashSet();
+        var cards = walk.Shop.Concat(walk.Board).Concat(walk.Stash).Select(card => card.TemplateId).ToArray();
+        return data.Pool.SkillConditions.Pairs(cards)
+            .Where(p => shop.Contains(p.A) || shop.Contains(p.B))
+            .Select(p => (LiveBuildPanel.ItemName(p.A), LiveBuildPanel.ItemName(p.B)))
+            .ToArray();
+    }
+
     private bool ReadEncounters(LiveCardWalk walk)
     {
         if (AppState.CurrentState is not ChoiceState || TheBazaar.Data.CurrentState?.SelectionSet is not { Count: > 0 } set)
@@ -396,10 +410,11 @@ internal sealed class ShopFitBadges : MonoBehaviour
         {
             // Skill choice: a fact per skill ("n of my cards", "no condition", "condition unreadable"),
             // no frame and no ranking. Only that people's skills fit their items was measured, nothing more.
-            var ownedSet = owned.ToHashSet();
+            var boardIds = walk.Board.Select(card => card.TemplateId).ToArray();
+            var stashIds = walk.Stash.Select(card => card.TemplateId).ToArray();
             foreach (var candidate in candidates)
             {
-                if (facts.Pool.SkillConditions.Fact(candidate.Template, ownedSet) is not { } fact)
+                if (facts.Pool.SkillConditions.Fact(candidate.Template, boardIds, stashIds) is not { } fact)
                     continue;
                 if (candidate.Instance == null || FindController(candidate.Instance) is not { } controller)
                 {

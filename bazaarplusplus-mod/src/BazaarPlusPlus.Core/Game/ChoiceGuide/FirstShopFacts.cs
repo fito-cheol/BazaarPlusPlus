@@ -12,7 +12,7 @@ public sealed record FirstShopCard(string Name, int HeroPercent, int? Price, int
 /// </summary>
 public static class FirstShopFacts
 {
-    public static string Describe(IReadOnlyList<FirstShopCard> cards, int? gold, int? boardFree)
+    public static string Describe(IReadOnlyList<FirstShopCard> cards, int? gold, int? boardFree, IReadOnlyList<(string A, string B)>? pairs = null)
     {
         var parts = new List<string>
         {
@@ -34,6 +34,9 @@ public static class FirstShopFacts
                     : F(T("all {0}: {1} slot(s), {2} gold", "{0}장 다 사면 {1}칸, {2}골드"), N(cards.Count), N(size), N(price))
             );
         }
+        // Facts only (1-3 day sample was 4 opponents): at most two pairs whose conditions meet.
+        if (pairs is { Count: > 0 })
+            parts.Add(string.Join(", ", pairs.Take(2).Select(p => p.A + " ↔ " + p.B)) + " " + T("conditions meet", "조건 맞음"));
         return string.Join(" · ", parts);
     }
 

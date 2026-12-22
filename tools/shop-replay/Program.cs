@@ -85,6 +85,11 @@ if (shopsMode)
             }
         }
         Console.WriteLine($"skills same {skillsSame}, differ {skillsDiffer}");
+        // Item pairs for names given after the json (e.g. "Beach Ball" "Coral"), as the first-shop line shows them.
+        var byName = names.GroupBy(n => n.Value).ToDictionary(g => g.Key, g => g.First().Key);
+        var probe = args.Skip(3).Where(byName.ContainsKey).Select(n => byName[n]).ToArray();
+        if (probe.Length > 0)
+            Console.WriteLine("pairs: " + string.Join(", ", pool.SkillConditions.Pairs(probe).Select(p => names[p.A] + " <-> " + names[p.B])));
         return skillsDiffer == 0 ? 0 : 1;
     }
     if (args[0] == "encounters")

@@ -32,10 +32,16 @@ public sealed class SkillConditions
     private static readonly HashSet<string> TargetTypes = new() { "TTargetCardSection", "TTargetCardRandom", "TTargetCardXMost", "TTargetCardPositional" };
 
     // Numbers only, copied out of the card data: holding a JObject child would keep the whole card alive.
-    private sealed record ItemFacts(HashSet<string> Tags, HashSet<string> Hidden, string? Size, string[] Heroes, Dictionary<string, double>[] Attributes);
+    private sealed record ItemFacts(HashSet<string> Tags, HashSet<string> Hidden, string? Size, string[] Heroes, Dictionary<string, double>[] Attributes)
+    {
+        public bool HasCooldown => Attributes.Any(a => a.TryGetValue("CooldownMax", out var v) && v > 0);
+    }
 
     private readonly Dictionary<Guid, ItemFacts> _items = new();
     private readonly Dictionary<Guid, string> _skills = new();
+    private readonly Dictionary<Guid, string> _itemRules = new();
+    private readonly HashSet<Guid> _speedOnly = new();
+    private readonly Dictionary<Guid, SkillCondition> _itemCache = new();
     private readonly Dictionary<Guid, SkillCondition> _cache = new();
     private readonly object _lock = new();
 
@@ -61,6 +67,11 @@ public sealed class SkillConditions
                         .Select(a => a!.Properties().Where(x => x.Value.Type is JTokenType.Integer or JTokenType.Float).ToDictionary(x => x.Name, x => (double)x.Value))
                         .ToArray() ?? Array.Empty<Dictionary<string, double>>()
                 );
+                _itemRules[id] = new JObject { ["Abilities"] = card["Abilities"]?.DeepClone(), ["Auras"] = card["Auras"]?.DeepClone() }.ToString(Newtonsoft.Json.Formatting.None);
+                // Haste and Charge do nothing to an item without a cooldown: such pairs are left out.
+                var actions = new[] { card["Abilities"], card["Auras"] }.OfType<JObject>().SelectMany(o => o.Properties()).Select(p => (string?)p.Value["Action"]?["$type"]).Where(t => t != null).ToArray();
+                if (actions.Length > 0 && actions.All(t => t is "TActionCardHaste" or "TActionCardCharge"))
+                    _speedOnly.Add(id);
                 break;
             case "TCardSkill":
                 // Kept as text and parsed when first asked (a skill choice screen), not held as a tree.
@@ -83,15 +94,56 @@ public sealed class SkillConditions
         }
     }
 
-    /// <summary>Screen text for a skill choice: "n of my cards", "no condition" or "condition unreadable".</summary>
-    public string? Fact(Guid skill, IReadOnlyCollection<Guid> owned) =>
+    /// <summary>
+    /// Pairs among the given cards where one item's own condition names the other ("Beach Ball ↔ Coral"),
+    /// each pair once, in the order given. Haste/Charge items are not paired with items without a cooldown.
+    /// </summary>
+    public IReadOnlyList<(Guid A, Guid B)> Pairs(IReadOnlyList<Guid> cards)
+    {
+        var pairs = new List<(Guid, Guid)>();
+        var seen = new HashSet<(Guid, Guid)>();
+        foreach (var a in cards.Distinct())
+        {
+            if (ItemCondition(a) is not { Kind: SkillConditionKind.Condition, Partial: false } c)
+                continue;
+            foreach (var b in cards.Distinct())
+                if (b != a && c.Fits.Contains(b)
+                    && (!_speedOnly.Contains(a) || _items.TryGetValue(b, out var bf) && bf.HasCooldown)
+                    && !seen.Contains((b, a)) && seen.Add((a, b)))
+                    pairs.Add((a, b));
+        }
+        return pairs;
+    }
+
+    private SkillCondition? ItemCondition(Guid item)
+    {
+        lock (_lock)
+        {
+            if (_itemCache.TryGetValue(item, out var known))
+                return known;
+            if (!_itemRules.TryGetValue(item, out var data))
+                return null;
+            return _itemCache[item] = Classify(JObject.Parse(data));
+        }
+    }
+
+    /// <summary>
+    /// Screen text for a skill choice: "n of my cards" (with the board count when stash cards also fit:
+    /// only the board fights), "no condition" or "condition unreadable".
+    /// </summary>
+    public string? Fact(Guid skill, IReadOnlyCollection<Guid> board, IReadOnlyCollection<Guid> stash) =>
         Of(skill) switch
         {
             null => null,
             { Kind: SkillConditionKind.None } => T("no condition", "조건 없음"),
             { Kind: SkillConditionKind.Unreadable } or { Partial: true } => T("condition unreadable", "조건 확인 못 함"),
-            var c => string.Format(CultureInfo.InvariantCulture, T("{0} of my cards", "내 카드 {0}장 해당"), owned.Count(c.Fits.Contains)),
+            var c => Count(board.Count(c.Fits.Contains), stash.Count(c.Fits.Contains)),
         };
+
+    private static string Count(int onBoard, int inStash) =>
+        inStash == 0
+            ? string.Format(CultureInfo.InvariantCulture, T("{0} of my cards", "내 카드 {0}장 해당"), onBoard)
+            : string.Format(CultureInfo.InvariantCulture, T("{0} of my cards (board {1})", "내 카드 {0}장 해당(보드 {1})"), onBoard + inStash, onBoard);
 
     private static string T(string en, string ko) => L.Resolve(new LocalizedTextSet(en, en, null, en, en, ko, en));
 
