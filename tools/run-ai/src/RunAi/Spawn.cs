@@ -310,7 +310,10 @@ public sealed class Spawner(GameData data)
                 hit = GameData.Strs(c, "Ids").Select(x => x.ToLowerInvariant()).Contains(GameData.Str(card, "Id").ToLowerInvariant());
                 break;
             case "ConstraintEnchantmentEligible":
-                return true;
+                // 목록 중 하나라도 그 카드 정의의 Enchantments에 있으면 맞음(2026-12-23, 전에는 항상 통과).
+                hit = card.TryGetProperty("Enchantments", out var en) && en.ValueKind == JsonValueKind.Object
+                    && GameData.Strs(c, "Enchantments").Any(x => en.TryGetProperty(x, out _));
+                break;
             default:
                 Count("constraint " + GameData.Str(c, "$type"));
                 return true;

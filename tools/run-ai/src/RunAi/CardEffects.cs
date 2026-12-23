@@ -220,11 +220,17 @@ public sealed partial class Rules
                     var type = GameData.Str(data.Card(p.Template), "Type");
                     if (type == "Item")
                     {
+                        var before = s.Items.Count;
                         if (!Gain(s, p.Template, p.Tier))
                             s.LostToFullStash++;
+                        else if (s.Items.Count > before)
+                            EnchantSpawned(s, ctx, card, s.Items[^1], rng);
                     }
                     else if (type == "Skill")
+                    {
                         s.Skills.Add(NewCard(s, p.Template, p.Tier, "Skill", -1));
+                        s.SkillGains.Add($"D{s.Day} 카드효과 {s.Skills[^1].Name}");
+                    }
                 }
                 return;
             }

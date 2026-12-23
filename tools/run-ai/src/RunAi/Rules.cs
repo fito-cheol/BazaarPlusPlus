@@ -678,6 +678,42 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             new Offer("Upgrade", i.Template, i.Id, i.Tier + 1, 0)).ToList(), true, true);
     }
 
+    /// <summary>
+    /// 생성 조건에 ConstraintEnchantmentEligible이 있으면 새 카드에 인챈트를 붙인다(2026-12-23).
+    /// 근거: 기록에서 Raffle Ticket을 팔아 받은 아이템 6장이 모두 인챈트가 붙어 나옴(Turbo, Golden, Icy, Deadly, Mossy).
+    /// InheritEnchantment면 원본 카드의 인챈트, 아니면 목록 중 그 카드에 붙일 수 있는 것을 같은 확률로 뽑는다(확률은 추정).
+    /// </summary>
+    public void EnchantSpawned(RunState s, JsonElement ctx, Card? source, Card gained, Random rng)
+    {
+        var names = new List<string>();
+        var inherit = false;
+        void Walk(JsonElement e)
+        {
+            if (e.ValueKind == JsonValueKind.Object)
+            {
+                var type = GameData.Str(e, "$type");
+                if (type == "ConstraintEnchantmentEligible" && !(e.TryGetProperty("IsNot", out var n) && n.ValueKind == JsonValueKind.True))
+                    names.AddRange(GameData.Strs(e, "Enchantments"));
+                if (type == "TSpawnBehaviorInheritEnchantment" && e.TryGetProperty("Inherits", out var i) && i.ValueKind == JsonValueKind.True)
+                    inherit = true;
+                foreach (var p in e.EnumerateObject())
+                    Walk(p.Value);
+            }
+            else if (e.ValueKind == JsonValueKind.Array)
+                foreach (var x in e.EnumerateArray())
+                    Walk(x);
+        }
+        Walk(ctx);
+        if (inherit && source?.Enchant is { } own && Eligible(gained, own))
+        {
+            gained.Enchant = own;
+            return;
+        }
+        var fit = names.Distinct().Where(e => Eligible(gained, e)).ToList();
+        if (fit.Count > 0)
+            gained.Enchant = fit[rng.Next(fit.Count)];
+    }
+
     /// <summary>카드 정의의 Enchantments에 그 인챈트가 있으면 붙일 수 있다.</summary>
     private bool Eligible(Card i, string enchant) =>
         data.HasCard(i.Template) && data.Card(i.Template).TryGetProperty("Enchantments", out var e) && e.ValueKind == JsonValueKind.Object
@@ -801,7 +837,11 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 {
                     var type = GameData.Str(data.Card(p.Template), "Type");
                     if (type == "Item")
-                        Gain(s, p.Template, p.Tier);
+                    {
+                        var before = s.Items.Count;
+                        if (Gain(s, p.Template, p.Tier) && s.Items.Count > before)
+                            EnchantSpawned(s, action.GetProperty("SpawnContext"), null, s.Items[^1], rng);
+                    }
                     else if (type == "Skill")
                     {
                         s.Skills.Add(NewCard(s, p.Template, p.Tier, "Skill", -1));
