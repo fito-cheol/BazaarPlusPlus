@@ -79,6 +79,9 @@ static class Shops
         // Hero-wide basis check (cards >= hero_wide_minimum % of all the hero's ten-win builds), every
         // shop and days 1-2 apart; and the shops of the similar-build 20-30% bin. stderr only.
         var heroBins = new double[2, 10, 3];
+        // stderr only: an owned card at the same tier (merge) the gold can buy, predicted vs shown.
+        var mergeBins = new double[10, 3];
+        var mergeShops = 0;
         var bin2030 = new List<string>();
         // Calibration on distinct showings only: the first screen of a shop, and rerolls that bring new
         // cards. Same cards again and screens after a buy are left out. Slots come from the data. stderr only.
@@ -188,6 +191,18 @@ static class Shops
                         saves[setting.Name]++;
                     if (day != null && tiers.TryGetValue(day.Value, out var dayTiers) && pool.Resolve(encounter, state) is { Kind: MerchantPoolKind.Shop } resolved)
                     {
+                        if (setting.Name == "table" && gold is { } wallet)
+                        {
+                            bool Merge(Guid id, int tier) => tier < 3 && ownedTiers.TryGetValue(id, out var have) && have.Contains(TierNames[tier]) && pool.BuyPrice(id, tier) is { } price && price <= wallet;
+                            if (MerchantOdds.AtLeastOne(resolved.Groups, dayTiers, Merge, shop.Count) is { } mp)
+                            {
+                                mergeShops++;
+                                var mb = Math.Min(9, (int)(mp * 10));
+                                mergeBins[mb, 0]++;
+                                mergeBins[mb, 1] += offers.Any(o => o.Tier is { } t && Array.IndexOf(TierNames, t) < 3 && ownedTiers.TryGetValue(o.TemplateId, out var have) && have.Contains(t) && o.Price <= wallet) ? 1 : 0;
+                                mergeBins[mb, 2] += mp;
+                            }
+                        }
                         if (setting.Name == "table")
                         {
                             var all = resolved.Groups.SelectMany(g => g.Cards).Select(c => c.TemplateId).Distinct().Where(id => !owned.Contains(id)).ToArray();
@@ -323,6 +338,16 @@ static class Shops
                             Console.Error.WriteLine($"   {i * 10}-{i * 10 + 10}%: shops {n}, predicted {mean:P0}, actual {k / n:P0} (95% {lo:P0}-{hi:P0}){(n >= 20 ? (mean >= lo && mean <= hi ? " in" : " OUT") : "")}");
                         }
                 }
+                Console.Error.WriteLine($"merge (owned card, same tier, gold can buy), {mergeShops} shops:");
+                for (var i = 0; i < 10; i++)
+                    if (mergeBins[i, 0] > 0)
+                    {
+                        var n = mergeBins[i, 0];
+                        var k = mergeBins[i, 1];
+                        var mean = mergeBins[i, 2] / n;
+                        var (lo, hi) = (Wilson(k, n), 1 - Wilson(n - k, n));
+                        Console.Error.WriteLine($"   {i * 10}-{i * 10 + 10}%: shops {n}, predicted {mean:P1}, actual {k / n:P1} (95% {lo:P0}-{hi:P0}){(n >= 20 ? (mean >= lo && mean <= hi ? " in" : " OUT") : "")}");
+                    }
                 Console.Error.WriteLine("showings: " + string.Join(", ", showKinds.Select(k => $"{k.Key} {k.Value}")) + $"; data slots differ from shown cards on {slotsDiffer} of {showings.Count} distinct showings");
                 double[] edges = { 0, 0.2, 0.4, 0.6, 1.0001 };
                 foreach (var (label, pick) in new (string, Func<(string Shop, string Kind, int Day, double? Hero, bool HeroHit, double? Similar, bool SimilarHit), (double?, bool)>)[]
@@ -557,7 +582,7 @@ static class Shops
         var seen = new HashSet<string>();
         foreach (var file in Directory.GetFiles(args[2], "*.jsonl").OrderBy(f => f, StringComparer.Ordinal))
         {
-            if (!args.Contains("--all") && (file.Contains("795557ca") || file.Contains("8d016806")))
+            if (!args.Contains("--all") && (file.Contains("795557ca") || file.Contains("8d016806") || file.Contains("c678065a") || file.Contains("81be19e1")))
                 continue;
             string? hero = null;
             var buffer = new List<JObject>();
