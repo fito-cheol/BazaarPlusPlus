@@ -41,13 +41,24 @@ public sealed class EngineFighter(GameData data) : IFighter
         return battle;
     }
 
-    /// <summary>가상 판 카드의 영구 능력치 증가·인챈트를 엔진 카드에 싣는다(2026-12-23). 기본값에 더하고, 오라는 엔진이 더한다.</summary>
-    private static CardData WithBonus(CardData card, Card c)
+    /// <summary>가상 판 카드의 영구 능력치 증가·인챈트를 엔진 카드에 싣는다(2026-12-23). 기본값에 더하고, 오라는 엔진이 더한다.
+    /// 인챈트는 엔진이 능력·오라만 켜고 능력치·태그는 카드 자료에 들어 있다고 본다(상대 보드는 기록 값). 그래서 인챈트의 Attributes·Tags·HiddenTags를 여기서 더한다
+    /// (엔진 Engine.Enchant가 전투 중 인챈트를 붙일 때 하는 것과 같은 더하기).</summary>
+    private CardData WithBonus(CardData card, Card c)
     {
-        foreach (var (k, v) in c.AttrBonus)
+        foreach (var (k, v) in c.AttrBonus.Concat(c.DayBonus))
             card.Attrs[k] = card.Attrs.GetValueOrDefault(k) + v;
-        if (c.Enchant != null)
+        if (c.Enchant != null && data.Card(c.Template).TryGetProperty("Enchantments", out var all) && all.ValueKind == System.Text.Json.JsonValueKind.Object
+            && all.TryGetProperty(c.Enchant, out var e))
+        {
             card.Enchant = c.Enchant;
+            if (e.TryGetProperty("Attributes", out var attrs) && attrs.ValueKind == System.Text.Json.JsonValueKind.Object)
+                foreach (var a in attrs.EnumerateObject())
+                    if (a.Value.ValueKind == System.Text.Json.JsonValueKind.Number)
+                        card.Attrs[a.Name] = card.Attrs.GetValueOrDefault(a.Name) + (int)a.Value.GetDouble();
+            card.Tags = [.. card.Tags, .. GameData.Strs(e, "Tags").Where(t => !card.Tags.Contains(t))];
+            card.HiddenTags = [.. card.HiddenTags, .. GameData.Strs(e, "HiddenTags").Where(t => !card.HiddenTags.Contains(t))];
+        }
         return card;
     }
 

@@ -44,6 +44,12 @@ public sealed partial class Rules
                 c.Id = GameData.Str(it, "id");
                 if (!isSkill && it.TryGetProperty("sell", out var sell) && sell.ValueKind == JsonValueKind.Number)
                     c.ValueBonus = sell.GetInt32() - SellPrice(c);
+                // 인챈트·태그는 기록 값을 그대로 쓴다(decisions-v2부터 있음, 2026-12-23). 능력치 영구 증가는 오라와 가릴 수 없어 되살리지 않는다.
+                c.Enchant = GameData.Str(it, "enchant") is { Length: > 0 } en ? en : null;
+                if (it.TryGetProperty("tags", out var tg) && tg.ValueKind == JsonValueKind.Array)
+                    c.Tags = [.. tg.EnumerateArray().Select(x => x.GetString()!)];
+                if (it.TryGetProperty("hidden_tags", out var htg) && htg.ValueKind == JsonValueKind.Array)
+                    c.HiddenTags = [.. htg.EnumerateArray().Select(x => x.GetString()!)];
                 (isSkill ? s.Skills : s.Items).Add(c);
             }
         }

@@ -20,6 +20,9 @@ public sealed class Card
     /// <summary>카드 효과로 영구히 바뀐 능력치(등급 기본값에 더함, 2026-12-23). 판매가는 ValueBonus가 맡는다.</summary>
     public Dictionary<string, int> AttrBonus { get; set; } = [];
 
+    /// <summary>그날 끝까지만 가는 능력치 증가(Duration UntilEndOfDay, 예: Liquid Courage 판매). 날이 바뀌면 비운다.</summary>
+    public Dictionary<string, int> DayBonus { get; set; } = [];
+
     /// <summary>붙은 인챈트 이름(없으면 null).</summary>
     public string? Enchant { get; set; }
 
@@ -27,6 +30,7 @@ public sealed class Card
     {
         var c = (Card)MemberwiseClone();
         c.AttrBonus = new(AttrBonus);
+        c.DayBonus = new(DayBonus);
         return c;
     }
 }
@@ -34,7 +38,8 @@ public sealed class Card
 public enum Phase { Choice, Shop, Pick, Done }
 
 /// <summary>고를 수 있는 것 하나. Kind: Encounter, Item, Skill, Step.</summary>
-public sealed record Offer(string Kind, string Template, string Name, int Tier, int Price);
+/// <summary>Enchant: 인챈트 받침대 고르기에서 붙일 인챈트(Kind가 Enchant일 때만).</summary>
+public sealed record Offer(string Kind, string Template, string Name, int Tier, int Price, string? Enchant = null);
 
 /// <summary>Plan은 Arrange(배치 바꾸기)에만 쓴다: 「id:구역:칸;…」.</summary>
 public sealed record GameAction(string Kind, int Index = -1, string? Plan = null)

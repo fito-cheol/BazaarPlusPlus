@@ -42,7 +42,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         "시간이 지날 때 경험치 +1(기록 PlayerExperienceGained Hour 257건)",
         "이벤트 단계의 효과는 플레이어 속성 바꾸기·카드 주기·등급 올리기만 반영, 나머지(인챈트·태그·변신 등)는 무시",
         "몬스터 승리 뒤 전리품은 그 몬스터 보드의 카드 1장을 같은 확률로(기록 20/20 보드 안, 고르는 확률은 모름). 보드가 비면 날짜 등급의 스킬 1개",
-        "받침대(Pedestal) 만남은 아이템 하나의 등급을 1 올리는 것으로 줄임",
+        "받침대(Pedestal) 만남: 올리기형은 아이템 하나의 등급 1 올리기, 인챈트형은 조건에 맞는 아이템 하나에 인챈트 붙이기(무작위형은 아이템마다 가중치로 미리 뽑음, 추정)",
         "일반 시간의 만남 3개는 그날 일반 묶음 하나에서 고르게 뽑음(실제 출현 확률은 모름)",
         "보관함 칸 10개",
         "계산 불가 전투가 나오면 승패를 정하지 않고 그 판을 「판단 불가」로 끝냄(성적에서 뺌)",
@@ -290,6 +290,19 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             case "Step":
                 RunStep(s, o.Template, rng);
                 break;
+            case "Enchant":
+                if (s.Items.FirstOrDefault(i => i.Id == o.Name) is { } enchanted)
+                {
+                    enchanted.Enchant = o.Enchant;
+                    // 인챈트가 더하는 태그도 판 밖 효과의 대상 조건에 쓰이므로 카드에 더한다(능력치는 Fighter.Build가 전투 때 더함).
+                    if (data.Card(enchanted.Template).TryGetProperty("Enchantments", out var all) && all.TryGetProperty(o.Enchant!, out var en))
+                    {
+                        enchanted.Tags = [.. enchanted.Tags.Union(GameData.Strs(en, "Tags"))];
+                        enchanted.HiddenTags = [.. enchanted.HiddenTags.Union(GameData.Strs(en, "HiddenTags"))];
+                    }
+                    _log?.Add($"    인챈트 {enchanted.Name} {o.Enchant}");
+                }
+                break;
             case "Upgrade":
                 var target = s.Items.FirstOrDefault(i => i.Id == o.Name);
                 if (target != null)
@@ -445,6 +458,8 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             }
             s.Day++;
             s.Hour = 0;
+            foreach (var item in s.Items)
+                item.DayBonus.Clear();
             s.Gold += s.Income;
             // 근거: 기록에서 날이 바뀌는 응답 50건 모두 「시간 변경」 없이 「날짜 변경」만 온다. 날짜 시작만 발동한다.
             FireOwned(s, DayStarted, rng);
@@ -492,7 +507,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 return;
             case "PedestalEncounter":
                 s.Xp += Int(def, "ExperienceAwardUponSelection");
-                if (Pedestal(s, def) is { } pedestal)
+                if (Pedestal(s, def, rng) is { } pedestal)
                     s.Pending.Add(pedestal);
                 CheckLevel(s, rng);
                 AfterSelection(s, rng);
@@ -607,18 +622,79 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     /// 올리기(TPedestalBehaviorUpgrade)는 조건(예: B1&B2는 Bronze만)에 맞는 아이템 중 하나를 한 등급 올리는 고르기다.
     /// 인챈트 받침대는 인챈트를 아직 넣지 않아 아무것도 하지 않고 못 푼 효과로 센다(예전에는 등급 올림으로 바꿔 줬다).
     /// </summary>
-    private PendingPick? Pedestal(RunState s, JsonElement def)
+    private PendingPick? Pedestal(RunState s, JsonElement def, Random rng)
     {
         var behavior = def.TryGetProperty("Behavior", out var b) && b.ValueKind == JsonValueKind.Object ? GameData.Str(b, "$type") : "";
+        var criteria = def.TryGetProperty("SelectionCriteria", out var c) ? c : default;
+        if (behavior is "TPedestalBehaviorEnchant" or "TPedestalBehaviorEnchantRandom")
+        {
+            // 인챈트 받침대(2026-12-23): 조건에 맞는 아이템 하나에 인챈트를 붙이는 고르기.
+            // EnchantRandom은 아이템마다 가중치로 하나를 미리 뽑아 보여 준다(게임이 언제 뽑는지는 모름, 추정).
+            var offers = new List<Offer>();
+            foreach (var i in s.Items)
+            {
+                string? enchant;
+                if (behavior == "TPedestalBehaviorEnchant")
+                    enchant = GameData.Str(b, "Enchantment");
+                else
+                {
+                    var choices = b.GetProperty("Enchantments").EnumerateArray()
+                        .Select(x => (Name: GameData.Str(x, "Enchantment"), Weight: x.GetProperty("Weight").GetDouble()))
+                        .Where(x => Eligible(i, x.Name) && PedestalCondition(criteria, i, x.Name)).ToList();
+                    enchant = WeightedPick(choices, rng);
+                }
+                if (enchant is { Length: > 0 } && Eligible(i, enchant) && PedestalCondition(criteria, i, enchant))
+                    offers.Add(new Offer("Enchant", i.Template, i.Id, i.Tier, 0, enchant));
+            }
+            return offers.Count == 0 ? null : new PendingPick("받침대 인챈트", offers, true, true);
+        }
         if (behavior != "TPedestalBehaviorUpgrade")
         {
             Spawner.Count("pedestal " + behavior);
             return null;
         }
-        var criteria = def.TryGetProperty("SelectionCriteria", out var c) ? c : default;
         var targets = s.Items.Where(i => i.Tier < data.TierRange(i.Template).High && Spawner.CardCondition(criteria, i)).ToList();
         return targets.Count == 0 ? null : new PendingPick("받침대", targets.Select(i =>
             new Offer("Upgrade", i.Template, i.Id, i.Tier + 1, 0)).ToList(), true, true);
+    }
+
+    /// <summary>카드 정의의 Enchantments에 그 인챈트가 있으면 붙일 수 있다.</summary>
+    private bool Eligible(Card i, string enchant) =>
+        data.HasCard(i.Template) && data.Card(i.Template).TryGetProperty("Enchantments", out var e) && e.ValueKind == JsonValueKind.Object
+        && e.TryGetProperty(enchant, out _);
+
+    /// <summary>받침대 조건: 인챈트 조건(HasEnchantment·EnchantmentEligible)은 여기서, 나머지는 Spawner.CardCondition으로 푼다.</summary>
+    private bool PedestalCondition(JsonElement c, Card card, string enchant)
+    {
+        if (c.ValueKind != JsonValueKind.Object)
+            return true;
+        var isNot = c.TryGetProperty("IsNot", out var n) && n.ValueKind == JsonValueKind.True;
+        switch (GameData.Str(c, "$type"))
+        {
+            case "TCardConditionalAnd":
+                return c.GetProperty("Conditions").EnumerateArray().All(x => PedestalCondition(x, card, enchant));
+            case "TCardConditionalOr":
+                return c.GetProperty("Conditions").EnumerateArray().Any(x => PedestalCondition(x, card, enchant));
+            case "TCardConditionalHasEnchantment":
+                var name = GameData.Str(c, "Enchantment");
+                return (name == "" ? card.Enchant != null : card.Enchant == name) != isNot;
+            case "TCardConditionalEnchantmentEligible":
+                return Eligible(card, GameData.Str(c, "Enchantment") is { Length: > 0 } e ? e : enchant) != isNot;
+            default:
+                return Spawner.CardCondition(c, card);
+        }
+    }
+
+    private static string? WeightedPick(List<(string Name, double Weight)> choices, Random rng)
+    {
+        var total = choices.Sum(x => x.Weight);
+        if (choices.Count == 0 || total <= 0)
+            return null;
+        var roll = rng.NextDouble() * total;
+        foreach (var (name, w) in choices)
+            if ((roll -= w) <= 0)
+                return name;
+        return choices[^1].Name;
     }
 
     /// <summary>
@@ -632,7 +708,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         var type = GameData.Str(def, "Type");
         if (type == "PedestalEncounter")
         {
-            if (Pedestal(s, def) is { } pedestal)
+            if (Pedestal(s, def, rng) is { } pedestal)
                 s.Pending.Insert(0, pedestal);
             return;
         }

@@ -196,6 +196,34 @@ public static class StateCheck
                         held++;
                     }
                 }
+                // 3) 2026-12-23부터 가상 카드에 생긴 칸(인챈트, 영구 능력치)을 같은 id·같은 등급 아이템끼리 비교한다.
+                //    기록 능력치 변화에는 위치 효과(오라)도 섞여 있어, 가상 0·기록 변화는 「오라 또는 못 푼 효과」로 따로 센다.
+                foreach (var vc in v.Items)
+                {
+                    var sc = s.Items.FirstOrDefault(x => x.Id == vc.Id);
+                    if (sc == null || sc.Tier != vc.Tier || !bi.TryGetValue(vc.Id, out var rb2) || !ai.TryGetValue(vc.Id, out var ra2) || Str(rb2, "tier") != Str(ra2, "tier"))
+                        continue;
+                    var rEn = Str(ra2, "enchant") != Str(rb2, "enchant");
+                    var vEn = vc.Enchant != sc.Enchant;
+                    Field("가상 비교: 인챈트 붙음", rEn != vEn || rEn && Str(ra2, "enchant") != vc.Enchant);
+                    if (rEn != vEn || rEn && Str(ra2, "enchant") != vc.Enchant)
+                        Cause($"가상 비교: 인챈트{flag} / {where}", $"{tag} {vc.Name} 기록 {Str(rb2, "enchant")}→{Str(ra2, "enchant")} 가상 {sc.Enchant}→{vc.Enchant}");
+                    var enchAttrs = vEn && vc.Enchant != null ? EnchantAttrs(data, vc.Template, vc.Enchant) : [];
+                    foreach (var key in Attrs(rb2).Keys.Union(Attrs(ra2).Keys).Union(vc.AttrBonus.Keys).Union(vc.DayBonus.Keys).Union(enchAttrs.Keys).Distinct())
+                    {
+                        if (PriceKeys.Contains(key) || key is "Cooldown" or "Ammo" or "Charge" or "Freeze" or "Slow" or "Haste")
+                            continue;
+                        var rd = Attrs(ra2).GetValueOrDefault(key) - Attrs(rb2).GetValueOrDefault(key);
+                        var vd = vc.AttrBonus.GetValueOrDefault(key) - sc.AttrBonus.GetValueOrDefault(key) + vc.DayBonus.GetValueOrDefault(key) - sc.DayBonus.GetValueOrDefault(key) + enchAttrs.GetValueOrDefault(key);
+                        if (rd == 0 && vd == 0)
+                            continue;
+                        var bucket = vd == 0 ? "기록만 바뀜(오라 또는 못 푼 효과)" : rd == 0 ? "가상만 바뀜" : rd == vd ? "같음" : "값 다름";
+                        Field("가상 비교: 능력치 변화 " + bucket, bucket != "같음");
+                        if (bucket is "가상만 바뀜" or "값 다름")
+                            Cause($"가상 비교: 능력치 {bucket}{flag} / {where}", $"{tag} {vc.Name} {key} 기록 {rd:+0;-0} 가상 {vd:+0;-0}");
+                    }
+                }
+
                 foreach (var (label, isSkill) in new[] { ("아이템(종류·등급)", false), ("스킬", true) })
                 {
                     var rDelta = Delta(Multiset(b, isSkill), Multiset(a, isSkill));
@@ -252,6 +280,17 @@ public static class StateCheck
     private static string Tags(JsonElement c) =>
         string.Join(",", new[] { "tags", "hidden_tags" }.SelectMany(k => c.TryGetProperty(k, out var t) && t.ValueKind == JsonValueKind.Array
             ? t.EnumerateArray().Select(x => x.ToString()) : []).Order());
+
+    private static Dictionary<string, int> EnchantAttrs(GameData data, string template, string enchant)
+    {
+        var result = new Dictionary<string, int>();
+        if (data.HasCard(template) && data.Card(template).TryGetProperty("Enchantments", out var all) && all.ValueKind == JsonValueKind.Object
+            && all.TryGetProperty(enchant, out var e) && e.TryGetProperty("Attributes", out var attrs) && attrs.ValueKind == JsonValueKind.Object)
+            foreach (var x in attrs.EnumerateObject())
+                if (x.Value.ValueKind == JsonValueKind.Number)
+                    result[x.Name] = (int)x.Value.GetDouble();
+        return result;
+    }
 
     private static Dictionary<string, int> Attrs(JsonElement c)
     {

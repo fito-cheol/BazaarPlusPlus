@@ -156,8 +156,12 @@ public sealed partial class Rules
                     if (attr == "SellPrice")
                         t.ValueBonus = Math.Max(-BaseSellPrice(t), t.ValueBonus + delta);
                     else
-                        // 능력치 영구 증가(2026-12-23): 등급 기본값에 더해 전투 엔진에 넘긴다(Fighter.Build).
-                        t.AttrBonus[attr] = t.AttrBonus.GetValueOrDefault(attr) + delta;
+                    {
+                        // 능력치 증가(2026-12-23): 등급 기본값에 더해 전투 엔진에 넘긴다(Fighter.Build).
+                        // 기간 없음 = 영구, UntilEndOfDay = 그날 끝까지(날이 바뀌면 지움). 그 밖의 기간은 판 밖에서 나오지 않는다(자료 확인).
+                        var bonus = Duration(action) == "UntilEndOfDay" ? t.DayBonus : t.AttrBonus;
+                        bonus[attr] = bonus.GetValueOrDefault(attr) + delta;
+                    }
                 }
                 return;
             }
@@ -225,6 +229,9 @@ public sealed partial class Rules
     }
 
     /// <summary>못 푼 효과를 세고 이유를 남긴다(2026-12-23: 이유별 횟수를 play 출력의 「못 푼 부분」 표에 냄).</summary>
+    private static string? Duration(JsonElement action) =>
+        action.TryGetProperty("Duration", out var d) && d.ValueKind == JsonValueKind.Object ? GameData.Str(d, "DurationType") : null;
+
     private static void Estimated(RunState s, string why)
     {
         s.EffectsEstimated++;
