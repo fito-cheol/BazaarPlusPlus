@@ -114,7 +114,8 @@ table.pm th:first-child,table.pm td:first-child{text-align:left}
 <label>날짜 <select class="uk-select" id="day"></select></label>
 <span class="uk-spacer"></span><span class="uk-muted uk-small" id="made"></span></div>
 <main class="uk-main">
-<div id="fact" class="pm-fact"></div>
+<div id="why" class="pm-fact"></div>
+<div id="fact" class="pm-lack ok"></div>
 <div id="lack" class="pm-lack"></div>
 <p class="uk-note uk-small">게임 밖에서만 쓰는 계산입니다(끝난 판의 기록만 씀). 실제 상대와 싸운 결과가 아니라, 정해진 허수아비와 싸웠을 때의 값입니다.
 <b>공격력</b> = 20초 동안 준 피해가 그날 상대 체력의 몇 배인지. <b>방어력</b> = 그날 기록 상대가 보통 주는 만큼 맞을 때 30초(모래폭풍이 시작되는 때)에 남은 체력.
@@ -169,7 +170,7 @@ function fillDays(){ const bs = D.battles.filter(b => b.Run === $('run').value).
 function scaled(p, k){ return p ? {...p, Mean:p.Mean*k, Low:p.Low*k, High:p.High*k} : p; }
 function contribText(p, unit, d){ // p: {Mean, Low, High, N} = 뺀 보드 − 원래 보드
   if (!p || p.N < 2 || p.Mean == null) return '<span class="pm-unk">잴 수 없음</span>';
-  if (p.AllZero) return '<span class="pm-unk">이 덱에서는 효과 없음</span>';
+  if (p.AllZero) return '<span class="pm-unk">차이 없음</span>';
   if (p.Low == null || (p.Low <= 0 && p.High >= 0)) return `<span class="pm-unk">차이를 알 수 없음</span>`;
   return `빼면 ${p.Mean > 0 ? '+' : '−'}${fmt(Math.abs(p.Mean), d)}${unit}`;
 }
@@ -182,6 +183,7 @@ function dayCharts(b){
     const med = days.map(d => { const f = foesNear(d); return {v: median(f.pool.map(x => metricOf(m, x, 'foe'))), thin: f.w > 0}; });
     const top = days.map(d => quant(foesNear(d).pool.map(x => metricOf(m, x, 'foe')), 0.75));
     const all = [...mine, ...med.map(x=>x.v), ...top].filter(v => v != null);
+    // 축은 내 값·기준선에 맞추고, 실제 만난 상대가 넘으면 위쪽 화살표와 값으로 적는다.
     const ymax = Math.max(1e-9, ...all) * 1.1, d0 = days[0], d1 = Math.max(days[days.length-1], d0+1);
     const X = d => L + (d-d0)*(W-L-10)/(d1-d0), Y = v => H-B - v*(H-B-T)/ymax;
     let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${m.name} 날짜별">`;
@@ -195,6 +197,7 @@ function dayCharts(b){
     }
     s += seg(days.map((d,i)=>[d,mine[i]]).filter(p=>p[1]!=null), '#244f7d', 3, false);
     bs.forEach(x => { const v = metricOf(m, x, 'foe'); if (v == null) return; const cx = X(x.Day), cy = Y(Math.min(v, ymax));
+      if (v > ymax){ s += `<text x="${cx}" y="${T+8}" text-anchor="middle" style="fill:#c0581f">↑${fmt(v,m.d)}</text>`; return; }
       s += `<rect x="${cx-4}" y="${cy-4}" width="8" height="8" fill="none" stroke="#c0581f" stroke-width="2"><title>${x.Day}일 실제로 만난 상대 ${fmt(v,m.d)}${m.unit}${v>ymax?' (위로 넘침)':''}</title></rect>`; });
     bs.forEach((x,i) => { if (mine[i]==null) return; const cx=X(x.Day), cy=Y(mine[i]);
       s += x.won ? `<circle cx="${cx}" cy="${cy}" r="5" fill="#244f7d"><title>${x.Day}일 이김 ${fmt(mine[i],m.d)}${m.unit}</title></circle>`
@@ -202,13 +205,21 @@ function dayCharts(b){
     return `<div class="uk-card"><div class="uk-card-title">${m.name} <span class="uk-muted uk-small">(${m.desc}, ${m.unit})</span></div>${s}</svg></div>`;
   }).join('');
   $('dayNote').textContent = '가로 = 날짜, 세로 = 클수록 강함';
-  const lost = bs.filter(x => !x.won).map(x => x.Day + '일');
-  $('lossNote').textContent = lost.length ? `진 날(${lost.join(', ')})은 「보통 상대」 기준 값으로는 설명되지 않을 수 있습니다. 주황 네모(그날 실제로 만난 상대)가 파란 선보다 위에 있으면 그날 상대가 유난히 셌던 것입니다.` : '';
+  $('lossNote').innerHTML = bs.filter(x => !x.won).map(x => esc(reason(x))).join('<br>');
+}
+function reason(b){ // 그날 승패 까닭: 20초 피해 ÷ 맞는 쪽 실제 체력
+  const me = b.sides.me, foe = b.sides.foe;
+  if (me.result.Error || foe.result.Error) return `${b.Day}일: 계산할 수 없는 효과가 있어 까닭을 셀 수 없습니다.`;
+  const a = me.result.damage[20] / Math.max(1, foe.health), f = foe.result.damage[20] / Math.max(1, me.health);
+  const tail = `(20초 피해 ÷ 상대 체력: 나 ${fmt(a)}배, 상대 ${fmt(f)}배)`;
+  if (!b.won) return f > a * 1.5 ? `${b.Day}일 짐: 상대의 공격력이 나의 ${fmt(f/a,0)}배였습니다 ${tail}` : `${b.Day}일 짐: 이 값으로는 진 까닭을 알 수 없습니다 ${tail}`;
+  return a > f * 1.5 ? `${b.Day}일 이김: 나의 공격력이 상대의 ${fmt(a/f,0)}배였습니다 ${tail}` : `${b.Day}일 이김: 공격력은 비슷했습니다 ${tail}`;
 }
 function draw(){
   const b = D.battles.find(x => x.Id === $('day').value); const me = b.sides.me, r = me.result, p = pr(b.Day);
   dayCharts(b);
   const base = foesNear(b.Day);
+  $('why').textContent = reason(b);
   $('basis').textContent = `${b.Day}일 기록 상대 ${base.n}건` + (base.w ? ` (5건 미만이라 ${b.Day-base.w}~${b.Day+base.w}일 ${base.pool.length}건으로 넓힘, 표본 부족)` : '');
   if (r.Error){ $('fact').textContent = '이 날 보드는 계산할 수 없는 효과가 있어 재지 못했습니다: ' + r.Error; $('lack').textContent=''; ['meters','curve','skills','items'].forEach(k=>$(k).innerHTML=''); return; }
   // 맨 위: 자료가 충분한 사실(가장 큰 카드 한 장이 막히면 남는 피해)
@@ -260,17 +271,26 @@ function draw(){
   $('curveLegend').innerHTML = curves.map(([n,,col]) => `<span style="color:${col}">━</span> ${n}`).join(' &nbsp; ') + ' &nbsp; 세로축은 그날 상대 체력의 2~6배까지 보이고, 넘는 곳에서 선을 끊습니다.';
   // ④⑤ 기여
   const maxOf = k => Math.max(1e-9, ...cs.filter(c => c[k] && c[k].N > 1 && c[k].Mean != null).map(c => Math.abs(c[k].Mean)));
-  const maxA = maxOf('Damage20'), maxH = maxOf('Health30'), maxF = maxOf('FireReduction');
+  const maxA = maxOf('Damage20'), maxH = maxOf('Health30'), maxF = maxOf('FireReduction'), maxS = maxOf('Survive60');
+  const noDisrupt = r.fireReduction === 0 && cs.every(c => !c.FireReduction || c.FireReduction.AllZero);
   const w = (q, max) => q && q.N > 1 && q.Low != null && !(q.Low <= 0 && q.High >= 0) && q.Mean < 0 ? Math.min(100, Math.abs(q.Mean)/max*100) : 0;
   const card = (c) => {
     const img = ART[c.Name] ? `<img src="${ART[c.Name]}" alt="${esc(c.Name)}" onerror="this.outerHTML=\x27<div class=noimg>\x27+this.alt+\x27</div>\x27">` : `<div class="noimg">${esc(c.Name)}</div>`;
     if (c.Error) return `<div class="pm-card">${img}<div><b>${esc(c.Name)}</b><div class="pm-warn">뺀 보드를 계산할 수 없음</div></div></div>`;
     if (REACH[c.Name] === 'foe') return `<div class="pm-card">${img}<div><b>${esc(c.Name)}</b><div class="uk-small pm-unk">허수아비로는 잴 수 없음(상대에게만 걸리는 효과)</div></div></div>`;
+    const keys = ['Damage20','Health30','Survive60','FireReduction'];
+    const none = !REACH[c.Name] && keys.every(k => c[k] && c[k].AllZero);
+    if (none) return `<div class="pm-card">${img}<div><b>${esc(c.Name)}</b><div class="uk-small pm-unk">이 덱에서는 효과 없음(시드 30개 모두 공격·방어·버틴 시간·방해가 같음)</div></div></div>`;
+    const edge = r.health30 <= 0.005 || r.health30 >= 0.995;
+    const defLine = edge && c.Health30 && (c.Health30.AllZero || Math.abs(c.Health30.Mean) < 0.005)
+      ? `<div class="uk-small">방어 30초 남은 체력이 ${r.health30 >= 0.995 ? '100' : '0'}%라 비교할 수 없음 · ${r.survive >= 60 && c.Survive60 && c.Survive60.AllZero ? '버틴 시간도 상한(60초)에 닿아 비교할 수 없음(센 상대 기준 카드별 차이는 아직 재지 않음)' : '버틴 시간(60초까지) ' + contribText(c.Survive60, '초', 1)}</div><div class="pm-bar def" style="width:${w(c.Survive60, maxS)}%"></div>`
+      : `<div class="uk-small">방어(30초 남은 체력) ${contribText(scaled(c.Health30,100), '%p', 0)}</div><div class="pm-bar def" style="width:${w(c.Health30, maxH)}%"></div>`;
+    const disLine = noDisrupt ? '' : `<div class="uk-small">방해 ${contribText(scaled(c.FireReduction,100), '%p', 1)}</div><div class="pm-bar dis" style="width:${w(c.FireReduction, maxF)}%"></div>`;
+    const virt = c.Name === 'Virtuoso' ? '<div class="uk-small pm-unk">방어를 깎는 까닭 미확인</div>' : '';
     const reachNote = REACH[c.Name] === 'both' ? '<div class="uk-small pm-warn">상대에게도 걸리는 효과: 내 쪽에 주는 변화만 쟀고, 상대 것을 줄이거나 바꾸는 이득은 재지 않음</div>' : '';
     return `<div class="pm-card">${img}<div style="flex:1"><b>${esc(c.Name)}</b>
       <div class="uk-small">공격(20초 피해) ${contribText(c.Damage20, '', 0)}</div><div class="pm-bar" style="width:${w(c.Damage20, maxA)}%"></div>
-      <div class="uk-small">방어(30초 남은 체력) ${contribText(scaled(c.Health30,100), '%p', 0)}</div><div class="pm-bar def" style="width:${w(c.Health30, maxH)}%"></div>
-      <div class="uk-small">방해 ${contribText(scaled(c.FireReduction,100), '%p', 1)}</div><div class="pm-bar dis" style="width:${w(c.FireReduction, maxF)}%"></div>${reachNote}</div></div>`; };
+      ${defLine}${disLine}${virt}${reachNote}</div></div>`; };
   const order = list => list.sort((x,y) => (x.Damage20?.Mean ?? 0) - (y.Damage20?.Mean ?? 0));
   const note = '<p class="uk-small uk-muted">막대가 길수록 그 카드가 많이 보탭니다(빼면 줄어드는 양). 시드 30개를 같은 시드끼리 짝지어 잰 차이의 99.9% 구간이 0을 지나면 숫자 대신 「차이를 알 수 없음」으로 적습니다. 스킬은 빼지 않고 아무 일도 안 하는 빈 스킬로 바꿔 재므로, 시드 30개가 모두 똑같으면 「이 덱에서는 효과 없음」입니다.</p>';
   if (!me.contributions){ $('skills').innerHTML = $('items').innerHTML = '<div class="uk-empty">이 판은 카드별 기여를 재지 않았습니다.</div>'; }
