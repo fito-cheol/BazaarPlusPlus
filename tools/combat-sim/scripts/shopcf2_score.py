@@ -1,5 +1,6 @@
 import json,glob,statistics as st,math
 import sys
+sys.stdout.reconfigure(encoding='utf-8')
 P=(sys.argv[1] if len(sys.argv)>1 else 'C:/Users/ckim/bazaar-work/power')+'/'
 N=(sys.argv[2] if len(sys.argv)>2 else P)+"/"
 dump={(s['run'],s['day'],s['hour'],s['seq']):s for s in map(json.loads,open(N+'shops-dump-tiers.jsonl',encoding='utf-8'))}
