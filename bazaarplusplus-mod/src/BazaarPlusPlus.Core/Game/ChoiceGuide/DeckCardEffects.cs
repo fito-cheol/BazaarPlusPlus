@@ -6,9 +6,10 @@ namespace BazaarPlusPlus.Game.ChoiceGuide;
 /// Card values measured per ten-win deck (prepared; not shown in game until the combat engine passes this method):
 /// {"decks": {"&lt;deck id&gt;": {"hero": "Vanessa", "cards": ["&lt;template&gt;", ...]}},
 ///  "rows": [{"deck", "template", "kind": "insert"|"tier_up", "from", "to", "n", "margin_pp"}]}.
-/// The screen value of a card is the mean of its per-deck values, weighted by how close each deck is to my board,
-/// using TenWinFitAdvisor's overlap score (each shared card adds log(decks / decks holding it)). Decks of other heroes
-/// are not used. Null when no deck of the hero with a value shares a card with my board.
+/// A row's n is the number of opponents it was measured against (n below 3 is skipped). The screen value of a card:
+/// among my hero's decks with a value for it (at least MinimumDecks, else null), the Nearest decks by
+/// TenWinFitAdvisor's overlap score with my board (each shared card adds log(decks / decks holding it); ties by deck
+/// id), averaged weighted by that score. Null when those scores are all 0. Other heroes' decks are not used.
 /// </summary>
 public sealed class DeckCardEffects
 {
@@ -21,6 +22,12 @@ public sealed class DeckCardEffects
         (Guid, bool Up, string Tier),
         List<(string Deck, double Value)>
     > _values = new();
+
+    /// <summary>Decks of my hero with a value for the card, at least (else "not worked out").</summary>
+    public const int MinimumDecks = 3;
+
+    /// <summary>How many closest decks (by overlap score) form the value; fixed before testing.</summary>
+    public const int Nearest = 10;
 
     public int Rows { get; private set; }
 
@@ -99,8 +106,7 @@ public sealed class DeckCardEffects
         foreach (var d in decks)
         {
             var score = ownedSet.Where(d.Value.Cards.Contains).Sum(id => weight[id]);
-            if (score > 0)
-                scores[d.Key] = score;
+            scores[d.Key] = score;
         }
         return new Weights(scores);
     }
@@ -114,14 +120,23 @@ public sealed class DeckCardEffects
             || !_values.TryGetValue((card, up, TierNames[tier]), out var list)
         )
             return null;
+        // Decks of my hero that have a value for this card; fewer than MinimumDecks: not worked out.
+        var held = list.Where(x => weights.Score.ContainsKey(x.Deck)).ToArray();
+        if (held.Length < MinimumDecks)
+            return null;
+        // The Nearest decks by overlap score (ties by deck id, ordinal), weighted by that score.
         double sum = 0,
             total = 0;
-        foreach (var (deck, value) in list)
-            if (weights.Score.TryGetValue(deck, out var w))
-            {
-                sum += w * value;
-                total += w;
-            }
+        foreach (
+            var (deck, value) in held.OrderByDescending(x => weights.Score[x.Deck])
+                .ThenBy(x => x.Deck, StringComparer.Ordinal)
+                .Take(Nearest)
+        )
+        {
+            var w = weights.Score[deck];
+            sum += w * value;
+            total += w;
+        }
         return total > 0 ? sum / total : null;
     }
 
