@@ -38,6 +38,8 @@ switch (args.FirstOrDefault())
         return Fresh();
     case "tenwin":
         return RunTenWin(args[1], args[2], args[3], int.Parse(args[4]));
+    case "encval":
+        return EncVal(args[1], args[2], args[3]);
     case "tenfx":
         return TenFx(args[1], args[2], args[3], args[4], args[5], int.Parse(args[6]), args.Length > 7 ? int.Parse(args[7]) : int.MaxValue);
     case "cardfx":
@@ -1692,5 +1694,128 @@ int TenFx(string buildsPath, string poolPath, string heroName, string mode, stri
         if (rows.Count % 25 == 0) Console.WriteLine($"{rows.Count}/{freq.Count} {watch.Elapsed.TotalSeconds:0}초");
     });
     File.WriteAllText(outPath, JsonSerializer.Serialize(new { hero = heroName, mode, perCard, seeds, rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals, WriteIndented = true }));
+    return 0;
+}
+
+
+// 갈 곳 시험 정답: 보드(다음 전투)마다 행동(add 아이템, health 최대 체력, skillup 가진 스킬 한 등급)을 하나씩 해 보고
+// 하루(모자라면 이틀) 안쪽 기록 상대와 같은 시드로 짝지어 남은 체력 차이·승률 변화를 잰다. 봉인 판이 풀에 있으면 멈춘다. 게임 밖 전용.
+int EncVal(string specPath, string poolPath, string outPath)
+{
+    var pool = FoePool.Read(poolPath);
+    var spec = JsonDocument.Parse(File.ReadAllText(specPath)).RootElement.EnumerateArray().ToList();
+    string[] tiers = ["Bronze", "Silver", "Gold", "Diamond", "Legendary"];
+    int W(string size) => size switch { "Large" => 3, "Medium" => 2, _ => 1 };
+    var cache = new Dictionary<string, (BattleData b, JsonElement cards)>();
+    (BattleData b, JsonElement cards) Based(string id)
+    {
+        lock (cache)
+        {
+            if (cache.TryGetValue(id, out var c)) return c;
+            var (battle, _) = Load(id);
+            var cs = new PowerMeter(CardsAt(battle.RecordedAtMs)).Cards;
+            return cache[id] = (BaseBoard.From(battle, cs), cs);
+        }
+    }
+    Dictionary<string, int> TierAttrs(JsonElement def, string tier)
+    {
+        var a = new Dictionary<string, int>();
+        foreach (var name in tiers.TakeWhile(t => t != tier).Append(tier))
+            if (def.GetProperty("Tiers").TryGetProperty(name, out var step) && step.TryGetProperty("Attributes", out var at))
+                foreach (var x in at.EnumerateObject()) a[x.Name] = (int)x.Value.GetDouble();
+        return a;
+    }
+    BattleData Copy(BattleData b) => JsonSerializer.Deserialize<BattleData>(JsonSerializer.Serialize(b))!;
+    var fights = int.Parse(Environment.GetEnvironmentVariable("ENCVAL_FIGHTS") ?? "90");
+    var rows = new List<object>(); var watch = System.Diagnostics.Stopwatch.StartNew();
+    Parallel.ForEach(spec, new ParallelOptions { MaxDegreeOfParallelism = int.Parse(Environment.GetEnvironmentVariable("POWER_THREADS") ?? "4") }, sp =>
+    {
+        var bid = sp.GetProperty("battle").GetString()!;
+        var (me, cards) = Based(bid); var day = me.Day;
+        var foes = pool.Where(f => f.Id != bid && Math.Abs(f.Day - day) <= 1).ToList();
+        if (foes.Count < 5) foes = pool.Where(f => f.Id != bid && Math.Abs(f.Day - day) <= 2).ToList();
+        if (foes.Count < 5) { lock (rows) rows.Add(new { battle = bid, skip = "상대 부족" }); return; }
+        var per = Math.Max(2, (int)Math.Ceiling((double)fights / foes.Count));
+        var plan = foes.SelectMany((f, i) => Enumerable.Range(1, per).Select(k => (i, k))).ToList();
+        var fb = foes.Select(f => Based(f.Id).b).ToList();
+        (int Win, double Margin)[] Play(BattleData mine)
+        {
+            var vs = new Dictionary<int, BattleData>();
+            return [.. plan.Select(p =>
+            {
+                if (!vs.TryGetValue(p.i, out var b))
+                {
+                    b = Copy(mine); b.Cards.RemoveAll(c => !c.IsPlayer);
+                    foreach (var c in fb[p.i].Cards.Where(c => !c.IsPlayer)) { var x = JsonSerializer.Deserialize<CardData>(JsonSerializer.Serialize(c))!; x.Id = "foe_" + x.Id; b.Cards.Add(x); }
+                    b.Opponent = new(fb[p.i].Opponent); b.OpponentHero = fb[p.i].OpponentHero; b.OpponentAttrsAreBase = fb[p.i].OpponentAttrsAreBase;
+                    vs[p.i] = b;
+                }
+                try
+                {
+                    var e = new Engine(b, cards, p.k);
+                    var won = e.Run().Outcome == Outcome.PlayerWins ? 1 : 0;
+                    double Left(Player pl) => Math.Max(0, pl.V[Attr.Health]) / (double)Math.Max(1, pl.V[Attr.HealthMax]);
+                    return (won, Left(e.Player) - Left(e.Opponent));
+                }
+                catch { return (-1, double.NaN); }
+            })];
+        }
+        var baseRes = Play(me);
+        if (baseRes.Any(q => q.Win < 0)) { lock (rows) rows.Add(new { battle = bid, skip = "엔진 오류(원래 보드)" }); return; }
+        var outs = new List<object>();
+        foreach (var a in sp.GetProperty("actions").EnumerateArray())
+        {
+            var id = a.GetProperty("id").GetString()!; var kind = a.GetProperty("kind").GetString()!;
+            var b = Copy(me); string? why = null;
+            if (kind == "health")
+            {
+                var add = a.GetProperty("amount").GetInt32();
+                b.Player["HealthMax"] = b.Player.GetValueOrDefault("HealthMax") + add; b.Player["Health"] = b.Player.GetValueOrDefault("Health") + add;
+            }
+            else
+            {
+                var tpl = a.GetProperty("template").GetString()!;
+                if (!cards.TryGetProperty(tpl, out var def)) why = "카드 정의 없음";
+                else if (kind == "skillup")
+                {
+                    var x = b.Cards.FirstOrDefault(c => c.IsPlayer && c.Type == "Skill" && c.Template == tpl);
+                    var ti = x == null ? -1 : Array.IndexOf(tiers, x.Tier);
+                    if (x == null || ti < 0 || ti >= 4 || !def.GetProperty("Tiers").TryGetProperty(tiers[ti + 1], out _)) why = "올릴 스킬 없음";
+                    else
+                    {
+                        var cur = TierAttrs(def, x.Tier); var up = TierAttrs(def, tiers[ti + 1]);
+                        foreach (var k in up.Keys) x.Attrs[k] = x.Attrs.GetValueOrDefault(k, cur.GetValueOrDefault(k)) + up[k] - cur.GetValueOrDefault(k);
+                        x.Tier = tiers[ti + 1];
+                    }
+                }
+                else
+                {
+                    var tier = a.GetProperty("tier").GetString()!; var type = def.GetProperty("Type").GetString()!; var size = def.GetProperty("Size").GetString()!;
+                    if (!def.GetProperty("Tiers").TryGetProperty(tier, out _)) why = $"GameData에 {tier} 없음";
+                    else
+                    {
+                        var x = new CardData { Id = "ev_" + tpl[..8], Template = tpl, Name = def.GetProperty("InternalName").GetString()!, Type = type, IsPlayer = true, Section = "Hand", Size = size, Tier = tier,
+                            Tags = [.. Compiler.Strings(def, "Tags")], HiddenTags = [.. Compiler.Strings(def, "HiddenTags")], Heroes = [.. Compiler.Strings(def, "Heroes")], Attrs = TierAttrs(def, tier), AttrsAreBase = true, Socket = -1 };
+                        if (type == "Item")
+                        {
+                            var hand = b.Cards.Where(c => c.IsPlayer && c.Section == "Hand" && c.Type == "Item").ToList();
+                            var st = Enumerable.Range(0, 11 - W(size)).Where(s0 => hand.All(c => c.Socket + W(c.Size) <= s0 || s0 + W(size) <= c.Socket)).DefaultIfEmpty(-1).First();
+                            if (st < 0) why = "빈 칸 없음"; else x.Socket = st;
+                        }
+                        else if (type != "Skill") why = "아이템·스킬 아님";
+                        if (why == null) b.Cards.Add(x);
+                    }
+                }
+            }
+            if (why != null) { outs.Add(new { id, skip = why }); continue; }
+            var r = Play(b);
+            if (r.Any(q => q.Win < 0)) { outs.Add(new { id, skip = "엔진 오류" }); continue; }
+            var z = r.Zip(baseRes).ToList();
+            outs.Add(new { id, margin = Paired.Of([.. z.Select(q => (q.First.Margin - q.Second.Margin) * 100)]), win = (r.Average(q => (double)q.Win) - baseRes.Average(q => (double)q.Win)) * 100 });
+        }
+        lock (rows) rows.Add(new { battle = bid, n = plan.Count, actions = outs });
+        Console.WriteLine($"{rows.Count}/{spec.Count} {watch.Elapsed.TotalSeconds:0}초");
+    });
+    File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals, WriteIndented = true }));
     return 0;
 }
