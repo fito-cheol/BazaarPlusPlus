@@ -107,6 +107,10 @@ static class Shops
         // a candidate that does worse than the current one.
         var rankShops = new HashSet<string>();
         var rankRows = new List<(bool Early, Dictionary<string, double> Hit)>();
+        var rankDays = new List<(int Day, string Shop, double Now, double Random)>();
+        // First screens that said "save gold": day, the stated 3-shop chance, what was bought there.
+        var saveFirsts = new List<(string Run, string Shop, int Day, double? Chance, string? Bought, string Rule)>();
+        int earlyBadgeScreens = 0, earlyLowBadges = 0, earlySimilarScreens = 0;
         string[] sealedRuns = { "795557ca", "8d016806", "c678065a", "81be19e1" };
         var shops = 0;
         var pairs = new SortedDictionary<(string, string), int>();
@@ -260,7 +264,10 @@ static class Shops
                         (boughtAt.TryGetValue(shopKey, out var bs) ? bs : boughtAt[shopKey] = new HashSet<Guid>()).Add(boughtId);
                     if (Guid.TryParse((string?)record["bought"], out var paid) && day != null && !sealedRuns.Any(file.StartsWith)
                         && offers.Length > 1 && offers.Any(o => o.TemplateId == paid) && rankShops.Add(shopKey))
+                    {
                         rankRows.Add((day <= 3, RankHits(offers, paid, builds40, owned, ownedTiers, skills, gold, pool)));
+                        rankDays.Add((day ?? 0, $"{file}|{day}|{(int?)record["hour"]}|{encounter}", rankRows[^1].Hit["0 now"], rankRows[^1].Hit["random"]));
+                    }
                     if (!lastShown.ContainsKey(shopKey))
                         firstRules.Add((testRuns.Any(file.StartsWith), shopKey, checkedRule ?? results["table"].Rule ?? "?", results["table"].Card?.TemplateId));
                     if (!lastShown.TryGetValue(shopKey, out var prev))
@@ -309,6 +316,15 @@ static class Shops
                         {
                             var nextInput = new NextShopOdds.Input(builds40, owned, hero!, day.Value, skills, gold.Value + income, encounter, tiers.Where(x => x.Key == day || x.Key == day + 1).ToDictionary(x => x.Key, x => x.Value));
                             avg = NextShopOdds.Run(pool, rows, nextInput, settings.First(x => x.Name == "table").Rules)?.Average;
+                        }
+                        if (t.Kind == ShopActionKind.SaveGold)
+                            saveFirsts.Add((file, visitKey, day ?? 0, t.SaveChanceValue, Guid.TryParse((string?)record["bought"], out var bg) ? name(bg) : null, t.Rule ?? "?"));
+                        if (day <= 3 && t.Similar)
+                        {
+                            earlySimilarScreens++;
+                            var low = offers.Where(o => !owned.Contains(o.TemplateId)).Count(o => t.MergePercents.ContainsKey(o.TemplateId) ? false
+                                : BazaarPlusPlus.Game.ChoiceGuide.TenWinFitAdvisor.Rank(builds40, owned, new[] { o.TemplateId }).Fits[0].Percent < 20);
+                            if (low > 0) { earlyBadgeScreens++; earlyLowBadges += low; }
                         }
                         firsts.Add((file, visitKey, avg, t.Kind is ShopActionKind.Buy or ShopActionKind.Merge, owned, builds40, offers.Select(o => (o.TemplateId, o.Price)).ToArray(), gold));
                     }
@@ -513,6 +529,43 @@ static class Shops
                         var boot = Enumerable.Range(0, 4000).Select(_ => Enumerable.Range(0, diffs.Length).Average(_ => diffs[rnd.Next(diffs.Length)])).OrderBy(x => x).ToArray();
                         Console.Error.WriteLine($"  {k,-16} {hits.Sum(),5:F1} ({hits.Average():P0})  vs now {diffs.Average():+0%;-0%;0%} (95% {boot[100]:+0%;-0%;0%} to {boot[3899]:+0%;-0%;0%})");
                     }
+                }
+                {
+                    Console.Error.WriteLine("bought card ranked first by day band (same 49 shops; 95% by resampling shops):");
+                    foreach (var (label, keep) in new (string, Func<int, bool>)[] { ("days 1-3", d => d <= 3), ("days 4-7", d => d >= 4 && d <= 7), ("days 8+", d => d >= 8) })
+                    {
+                        var rowsIn = rankDays.Where(x => keep(x.Day)).ToList();
+                        if (rowsIn.Count == 0)
+                            continue;
+                        var rnd = new Random(7);
+                        (double, double) Ci(Func<(int Day, string Shop, double Now, double Random), double> f)
+                        {
+                            var b = Enumerable.Range(0, 4000).Select(_ => Enumerable.Range(0, rowsIn.Count).Average(_ => f(rowsIn[rnd.Next(rowsIn.Count)]))).OrderBy(x => x).ToArray();
+                            return (b[100], b[3899]);
+                        }
+                        var (nl, nh) = Ci(x => x.Now);
+                        var (rl, rh) = Ci(x => x.Random);
+                        Console.Error.WriteLine($"  {label}: shops {rowsIn.Count}, now {rowsIn.Average(x => x.Now):P0} (95% {nl:P0}-{nh:P0}), random {rowsIn.Average(x => x.Random):P0} (95% {rl:P0}-{rh:P0})");
+                    }
+                    Console.Error.WriteLine($"save gold first screens: {saveFirsts.Count}");
+                    foreach (var x in saveFirsts)
+                    {
+                        var i = firsts.FindIndex(f => f.Shop == x.Shop);
+                        string seen = "fewer than 3 later shops";
+                        if (i >= 0)
+                        {
+                            var f = firsts[i];
+                            var later = firsts.Skip(i + 1).Where(v => v.Run == f.Run).Take(3).ToList();
+                            if (later.Count == 3)
+                                seen = later.Any(v =>
+                                {
+                                    var w = ShopActionAdvisor.Wanted(f.Builds, f.Owned, v.Offers.Select(o => o.Id), rulesTable);
+                                    return v.Offers.Any(o => w.Contains(o.Id) && (o.Price == null || v.Gold == null || o.Price <= v.Gold));
+                                }) ? "fitting card seen" : "none seen";
+                        }
+                        Console.Error.WriteLine($"SAVEG\t{x.Run}\t{x.Day}\t{x.Rule}\t{x.Chance:F3}\t{x.Bought}\t{seen}");
+                    }
+                    Console.Error.WriteLine($"days 1-3 first screens with similar-build badges: {earlySimilarScreens}, with a new-card badge below 20%: {earlyBadgeScreens} ({earlyLowBadges} badges)");
                 }
                 foreach (var test in new[] { false, true })
                 {
