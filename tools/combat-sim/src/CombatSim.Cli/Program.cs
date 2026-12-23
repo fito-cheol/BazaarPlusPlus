@@ -38,6 +38,22 @@ switch (args.FirstOrDefault())
         return Fresh();
     case "tenwin":
         return RunTenWin(args[1], args[2], args[3], int.Parse(args[4]));
+    case "foestrip":
+        return FoeStrip(args[1], args[2], args[3]);
+    case "expirecount":
+    {
+        // 기록 전투 목록(score와 같은 묶음)을 한 번씩 돌려 「N초 동안」이 걸린 수와 되돌린 수를 전투별로 센다.
+        foreach (var id in args.Skip(1).SelectMany(a => a is "dev" or "extra" ? Split(a) : [a]))
+        {
+            var (bt, _) = Load(id);
+            var s0 = Engine.ExpireScheduled; var r0 = Engine.ExpireRun;
+            try { new Engine(bt, CardsAt(bt.RecordedAtMs), 1).Run(); } catch (Exception e) { Console.WriteLine($"{id[..4]} 예외 {e.Message}"); }
+            if (Engine.ExpireScheduled > s0)
+                Console.WriteLine($"{id[..4]} 걸림 {Engine.ExpireScheduled - s0} 되돌림 {Engine.ExpireRun - r0}");
+        }
+        Console.WriteLine($"합계 걸림 {Engine.ExpireScheduled} 되돌림 {Engine.ExpireRun}");
+        return 0;
+    }
     case "basefrac":
     {
         var (bt, _) = Load(args[1]);
@@ -542,6 +558,8 @@ int RunPower(string listPath, string outPath, string target)
     });
     var days = loaded.Select(x => x.Line.Day).Distinct().Order().ToList();
     var pressures = days.ToDictionary(d => d, d => PowerCli.PressureFor(d, foes));
+    // 방어력을 위 25% 세기(기록 상대 누적 피해 곡선의 초별 75% 값)로도 잰다.
+    var hard = days.ToDictionary(d => d, d => PowerCli.PressureFor(d, foes, 0.75));
     // 2) 모든 전투 양쪽을 그날 세기로 잰다(내 쪽 값, 상대 기준선, 승자 맞히기).
     var rows = new List<object>();
     Parallel.ForEach(loaded, new ParallelOptions { MaxDegreeOfParallelism = int.Parse(Environment.GetEnvironmentVariable("POWER_THREADS") ?? "4") }, x =>
@@ -554,15 +572,18 @@ int RunPower(string listPath, string outPath, string target)
         {
             var board = PowerMeter.FromBattle(battle, meter.Cards, mine);
             var r = meter.Measure(board, p);
+            var rh = meter.Measure(board, hard[x.Line.Day], runs: 15);
             List<object>? contrib = null;
             if (mine && x.Line.Run == target && r.Error == null)
-                contrib = [.. meter.Contributions(board, p, 10).Select(c => (object)c)];
+                contrib = [.. meter.Contributions(board, p, 30).Select(c => (object)c)];
             sides[side] = new
             {
                 hero = board.PlayerHero,
                 health = (mine ? battle.Player : battle.Opponent).GetValueOrDefault("HealthMax", 0),
                 cards = board.Cards.Where(c => c.Section != "Stash").Select(c => new { c.Id, c.Name, c.Template, c.Type, c.Tier, c.Size, c.Socket, c.Enchant }),
                 result = PowerCli.Result(r),
+                health30Top = rh.Error == null ? rh.Health30 : double.NaN,
+                surviveTop = rh.Error == null ? rh.SurviveSeconds : double.NaN,
                 contributions = contrib,
             };
         }
@@ -574,7 +595,7 @@ int RunPower(string listPath, string outPath, string target)
     {
         made = DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm"),
         target,
-        pressures = pressures.Values.Select(p => new { p.Day, p.OpponentHealth, curve = p.PressureCurve, p.DummyCards, p.DummyCooldownMs, p.Basis }),
+        pressures = pressures.Values.Select(p => new { p.Day, p.OpponentHealth, curve = p.PressureCurve, curveTop = hard[p.Day].PressureCurve, p.DummyCards, p.DummyCooldownMs, p.Basis }),
         foes = foeRows,
         battles = rows,
     };
@@ -696,5 +717,45 @@ int PowerTrace(string id, string drop)
         foreach (var (k, v) in counts.Where(x => x.Key.StartsWith("CardFired") || x.Key.Contains("Burn") || x.Key.StartsWith("ItemUsed")).OrderBy(x => x.Key))
             Console.WriteLine($"  {k}: {v}");
     }
+    return 0;
+}
+
+
+// 기록 상대 보드에서 스킬·영구 증가를 뺀 값을 원래 값과 비교한다(10승 자료가 낮게 나오는 까닭을 가리려고).
+// 허수아비 세기는 power 명령이 만든 JSON의 pressures를 그대로 쓴다. 조건: 원래 / 스킬 뺌 / 영구 증가 뺌 / 둘 다 뺌.
+int FoeStrip(string listPath, string powerJson, string outPath)
+{
+    using var pj = JsonDocument.Parse(File.ReadAllText(powerJson));
+    var pressures = pj.RootElement.GetProperty("pressures").EnumerateArray().ToDictionary(
+        p => p.GetProperty("Day").GetInt32(),
+        p => new PowerPressure(p.GetProperty("Day").GetInt32(), p.GetProperty("OpponentHealth").GetInt32(),
+            [.. p.GetProperty("curve").EnumerateArray().Select(x => x.GetDouble())], p.GetProperty("DummyCards").GetInt32(),
+            p.GetProperty("DummyCooldownMs").GetInt32(), p.GetProperty("Basis").GetString() ?? ""));
+    var rows = new List<object>();
+    var list = PowerCli.ReadList(listPath);
+    Parallel.ForEach(list, new ParallelOptions { MaxDegreeOfParallelism = int.Parse(Environment.GetEnvironmentVariable("POWER_THREADS") ?? "4") }, line =>
+    {
+        var (battle, _) = Load(line.Id);
+        var cards = CardsAt(battle.RecordedAtMs);
+        var meter = new PowerMeter(cards);
+        var p = pressures[line.Day];
+        var res = new Dictionary<string, object>();
+        foreach (var cond in new[] { "full", "noskill", "nogrowth", "both" })
+        {
+            var board = PowerMeter.FromBattle(battle, cards, false);
+            var skills = board.Cards.Count(c => c.Type == "Skill");
+            if (cond is "noskill" or "both")
+                board.Cards = [.. board.Cards.Where(c => c.Type != "Skill")];
+            object? growth = null;
+            if (cond is "nogrowth" or "both")
+                growth = Ablation.RemoveGrowth(board, cards, true);
+            var r = meter.Measure(board, p, runs: 20);
+            res[cond] = new { skills, growth, result = PowerCli.Result(r) };
+        }
+        lock (rows)
+            rows.Add(new { line.Id, line.Run, line.Day, res });
+        Console.WriteLine($"{line.Id[..4]} 끝");
+    });
+    File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals }));
     return 0;
 }

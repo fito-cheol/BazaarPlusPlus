@@ -56,12 +56,12 @@ public sealed class PowerResult
 public sealed record PowerContribution(string Id, string Name, string Template, string Type,
     Paired Damage20, Paired Health30, Paired Survive60, Paired FireReduction, string? Error);
 
-/// <summary>시드별 짝 차이(뺀 보드 − 원래 보드)의 평균과 95% 구간(t). Known은 구간이 0을 지나지 않을 때 참.</summary>
+/// <summary>시드별 짝 차이(뺀 보드 − 원래 보드)의 평균과 99.9% 구간(t). 한 화면에서 카드 17장 × 세 값을 함께 가르므로 넓게 잡는다. Known은 구간이 0을 지나지 않을 때 참.</summary>
 public sealed record Paired(double Mean, double Low, double High, int N)
 {
     public static readonly Paired Empty = new(double.NaN, double.NaN, double.NaN, 0);
     public bool Known => N > 1 && (Low > 0 || High < 0);
-    private static readonly double[] T975 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045];
+    private static readonly double[] T9995 = [636.6, 31.6, 12.92, 8.61, 6.869, 5.959, 5.408, 5.041, 4.781, 4.587, 4.437, 4.318, 4.221, 4.140, 4.073, 4.015, 3.965, 3.922, 3.883, 3.850, 3.819, 3.792, 3.768, 3.745, 3.725, 3.707, 3.690, 3.674, 3.659];
     public static Paired Of(List<double> d)
     {
         var n = d.Count;
@@ -69,7 +69,7 @@ public sealed record Paired(double Mean, double Low, double High, int N)
             return new(n == 1 ? d[0] : double.NaN, double.NaN, double.NaN, n);
         var m = d.Average();
         var sd = Math.Sqrt(d.Sum(x => (x - m) * (x - m)) / (n - 1));
-        var h = T975[Math.Min(n - 2, T975.Length - 1)] * sd / Math.Sqrt(n);
+        var h = T9995[Math.Min(n - 2, T9995.Length - 1)] * sd / Math.Sqrt(n);
         return new(m, m - h, m + h, n);
     }
 }
@@ -161,7 +161,7 @@ public sealed class PowerMeter
 
     /// <summary>
     /// 카드(아이템·스킬)를 하나씩 빼고 다시 잰다. 기본값 보드 위에서 빼므로 그 카드의 오라도 같이 빠진다.
-    /// 카드를 빼면 난수 차례가 바뀌어 잡음이 생기므로, 같은 시드끼리 짝을 지어 (뺀 보드 − 원래 보드)의 평균과 95% 구간을 낸다.
+    /// 카드를 빼면 난수 차례가 바뀌어 잡음이 생기므로, 같은 시드끼리 짝을 지어 (뺀 보드 − 원래 보드)의 평균과 99.9% 구간을 낸다.
     /// 구간이 0을 지나면 「차이를 알 수 없음」이다.
     /// </summary>
     public List<PowerContribution> Contributions(BattleData board, PowerPressure p, int runs = 15)

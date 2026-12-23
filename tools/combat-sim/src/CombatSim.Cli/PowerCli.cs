@@ -15,7 +15,7 @@ static class PowerCli
         [.. File.ReadAllLines(path).Where(l => l.Trim() != "").Select(l => l.Split(' ')).Select(p => new Line(p[0], p[1], int.Parse(p[2])))];
 
     /// <summary>그날 기록 상대에서 허수아비 세기를 정한다. 5건 미만이면 앞뒤 날을 넓혀 5건을 채우고 그렇게 적는다.</summary>
-    public static PowerPressure PressureFor(int day, List<(int Day, int Health, double[] Curve, int Cards, int Cooldown)> foes)
+    public static PowerPressure PressureFor(int day, List<(int Day, int Health, double[] Curve, int Cards, int Cooldown)> foes, double q = 0.5)
     {
         var window = 0;
         List<(int Day, int Health, double[] Curve, int Cards, int Cooldown)> pick;
@@ -25,13 +25,18 @@ static class PowerCli
             window++;
         }
         while (pick.Count < MinSamples && window < 20);
+        double Quant(IEnumerable<double> xs)
+        {
+            var s = xs.Order().ToList();
+            return s.Count == 0 ? 0 : s[Math.Min(s.Count - 1, (int)Math.Floor(s.Count * q))];
+        }
         double Median(IEnumerable<double> xs)
         {
             var s = xs.Order().ToList();
             return s.Count == 0 ? 0 : s.Count % 2 == 1 ? s[s.Count / 2] : (s[s.Count / 2 - 1] + s[s.Count / 2]) / 2;
         }
         var n = pick.Count == 0 ? 31 : pick.Min(f => f.Curve.Length);
-        var curve = Enumerable.Range(0, n).Select(s => Median(pick.Select(f => f.Curve[s]))).ToArray();
+        var curve = Enumerable.Range(0, n).Select(s => q == 0.5 ? Median(pick.Select(f => f.Curve[s])) : Quant(pick.Select(f => f.Curve[s]))).ToArray();
         var span = window - 1;
         var basis = $"{day}일 기록 상대 {foes.Count(f => f.Day == day)}건"
             + (span > 0 ? $"(5건 미만이라 {day - span}~{day + span}일 {pick.Count}건으로 넓힘, 표본 부족)" : "");
