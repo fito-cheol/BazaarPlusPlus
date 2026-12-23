@@ -34,8 +34,10 @@ internal sealed class ShopFitBadges : MonoBehaviour
     private GUIStyle? _style;
     private string? _lastDiagnosis;
     private string? _action;
+
     // The draw kind already written to the advice log for the current line (once per line).
     private string? _drawnLogged;
+
     // The wrapped line for the current text, window width and font size.
     private string? _wrapKey;
     private string? _wrapped;
@@ -43,25 +45,40 @@ internal sealed class ShopFitBadges : MonoBehaviour
 
     private Func<string?>? _runId;
     private long _readStarted;
+
     // Main-thread ms at each step of the read, written with read_ms to find where a slow read goes.
     private readonly Newtonsoft.Json.Linq.JObject _phases = new();
 
     private void Phase(string name) =>
-        _phases[name] = Math.Round((System.Diagnostics.Stopwatch.GetTimestamp() - _readStarted) * 1000.0 / System.Diagnostics.Stopwatch.Frequency, 2);
+        _phases[name] = Math.Round(
+            (System.Diagnostics.Stopwatch.GetTimestamp() - _readStarted)
+                * 1000.0
+                / System.Diagnostics.Stopwatch.Frequency,
+            2
+        );
+
     private bool _rulesLogged;
     private AdviceLog? _advice;
 
-    internal void Initialize(BuildRecommendationRepository recommendations, Func<string?>? runId = null, string? dataRoot = null)
+    internal void Initialize(
+        BuildRecommendationRepository recommendations,
+        Func<string?>? runId = null,
+        string? dataRoot = null
+    )
     {
         _recommendations = recommendations;
         _runId = runId;
         if (!string.IsNullOrWhiteSpace(dataRoot))
             _advice = new AdviceLog(
                 System.IO.Path.Combine(dataRoot!, AdviceLog.FolderName),
-                error => BppLog.WarnEvent(
-                    new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.advice_log.write_failed"),
-                    ("error", error.GetType().Name + ": " + error.Message)
-                )
+                error =>
+                    BppLog.WarnEvent(
+                        new BppLogEvent(
+                            BppLogFeatureScope.LiveBuildPanel,
+                            "live_build_panel.advice_log.write_failed"
+                        ),
+                        ("error", error.GetType().Name + ": " + error.Message)
+                    )
             );
     }
 
@@ -81,10 +98,27 @@ internal sealed class ShopFitBadges : MonoBehaviour
             content["encounter"] = TheBazaar.Data.CurrentState?.CurrentEncounterId;
             content["gold"] = player?.GetAttributeValue(EPlayerAttributeType.Gold);
             content["income"] = player?.GetAttributeValue(EPlayerAttributeType.Income);
-            content["builds_window_end"] = _recommendations?.GetCorpusSummary()?.WindowEndUtc is { } windowEnd ? windowEnd.ToString("o", System.Globalization.CultureInfo.InvariantCulture) : null;
+            content["builds_window_end"] = _recommendations?.GetCorpusSummary()?.WindowEndUtc
+                is { } windowEnd
+                ? windowEnd.ToString("o", System.Globalization.CultureInfo.InvariantCulture)
+                : null;
             // Main-thread time of this read up to the line (target: 5 ms per shop); not compared.
-            var readMs = (System.Diagnostics.Stopwatch.GetTimestamp() - _readStarted) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            _advice.Record(run, content, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), (string?)content["kind"] == "drawn" ? null : new Newtonsoft.Json.Linq.JObject { ["read_ms"] = Math.Round(readMs, 2), ["read_phases"] = _phases.DeepClone() });
+            var readMs =
+                (System.Diagnostics.Stopwatch.GetTimestamp() - _readStarted)
+                * 1000.0
+                / System.Diagnostics.Stopwatch.Frequency;
+            _advice.Record(
+                run,
+                content,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                (string?)content["kind"] == "drawn"
+                    ? null
+                    : new Newtonsoft.Json.Linq.JObject
+                    {
+                        ["read_ms"] = Math.Round(readMs, 2),
+                        ["read_phases"] = _phases.DeepClone(),
+                    }
+            );
         }
         catch (Exception error)
         {
@@ -165,8 +199,18 @@ internal sealed class ShopFitBadges : MonoBehaviour
         _action = null;
         if (library == null || library.Count == 0)
         {
-            Diagnose(library == null ? "corpus_loading" : "hero_library_empty", walk.Hero?.ToString());
-            Advise(walk.Hero?.ToString(), new Newtonsoft.Json.Linq.JObject { ["kind"] = "none", ["reason"] = library == null ? "corpus_loading" : "hero_library_empty" });
+            Diagnose(
+                library == null ? "corpus_loading" : "hero_library_empty",
+                walk.Hero?.ToString()
+            );
+            Advise(
+                walk.Hero?.ToString(),
+                new Newtonsoft.Json.Linq.JObject
+                {
+                    ["kind"] = "none",
+                    ["reason"] = library == null ? "corpus_loading" : "hero_library_empty",
+                }
+            );
             return; // Try again on the next read.
         }
         _key = key;
@@ -181,7 +225,10 @@ internal sealed class ShopFitBadges : MonoBehaviour
         if (result.SampleCount == 0 || result.Fits.Count == 0)
         {
             Diagnose("empty_sample", walk.Hero?.ToString());
-            Advise(walk.Hero?.ToString(), new Newtonsoft.Json.Linq.JObject { ["kind"] = "none", ["reason"] = "empty_sample" });
+            Advise(
+                walk.Hero?.ToString(),
+                new Newtonsoft.Json.Linq.JObject { ["kind"] = "none", ["reason"] = "empty_sample" }
+            );
             return;
         }
         var percent = result.Fits.ToDictionary(fit => fit.TemplateId, fit => fit.Percent);
@@ -193,25 +240,40 @@ internal sealed class ShopFitBadges : MonoBehaviour
         var stashMask = TheBazaar.Data.Run?.Player?.Stash?.Container is { } stash
             ? (int)(stash.UnlockedSockets & TenWinPlacementAdvisor.AllUnlocked)
             : (int?)null;
-        int? boardFree = unlocked is { } mask ? CountBits(mask) - walk.Board.Sum(card => SizeOf(card.Size)) : null;
-        int? stashFree = stashMask is { } stashOpen ? CountBits(stashOpen) - walk.Stash.Sum(card => SizeOf(card.Size)) : null;
+        int? boardFree = unlocked is { } mask
+            ? CountBits(mask) - walk.Board.Sum(card => SizeOf(card.Size))
+            : null;
+        int? stashFree = stashMask is { } stashOpen
+            ? CountBits(stashOpen) - walk.Stash.Sum(card => SizeOf(card.Size))
+            : null;
         int? free = boardFree + stashFree;
         // One card sits on the board or in the stash: the larger free area decides.
-        int? place = boardFree is { } onBoard && stashFree is { } inStash ? Math.Max(onBoard, inStash) : null;
+        int? place =
+            boardFree is { } onBoard && stashFree is { } inStash
+                ? Math.Max(onBoard, inStash)
+                : null;
         var tomorrow = Tomorrow(walk.Board.Concat(walk.Stash));
-        var economy = walk.Shop.Where(card => ShopCardTraits.Of(card.TemplateId).Economy).Select(card => card.TemplateId).ToHashSet();
+        var economy = walk
+            .Shop.Where(card => ShopCardTraits.Of(card.TemplateId).Economy)
+            .Select(card => card.TemplateId)
+            .ToHashSet();
         var day = TheBazaar.Data.Run?.Day is { } runDay ? (int)runDay : (int?)null;
         var action = ShopActionAdvisor.Recommend(
             library.Select(build => build.TemplateIdSet).ToArray(),
             owned,
-            walk.Shop.Select(card =>
-                    new ShopOffer(card.TemplateId, Price(card, "BuyPrice"), SizeOf(card.Size), economy.Contains(card.TemplateId))
-                    {
-                        Tier = card.Tier?.ToString(),
-                        Sell = Price(card, "SellPrice"),
-                        Gain = economy.Contains(card.TemplateId) ? ShopCardTraits.Gain(card.TemplateId, card.Tier?.ToString()) : null,
-                    }
+            walk.Shop.Select(card => new ShopOffer(
+                    card.TemplateId,
+                    Price(card, "BuyPrice"),
+                    SizeOf(card.Size),
+                    economy.Contains(card.TemplateId)
                 )
+                {
+                    Tier = card.Tier?.ToString(),
+                    Sell = Price(card, "SellPrice"),
+                    Gain = economy.Contains(card.TemplateId)
+                        ? ShopCardTraits.Gain(card.TemplateId, card.Tier?.ToString())
+                        : null,
+                })
                 .ToArray(),
             gold,
             free,
@@ -223,7 +285,12 @@ internal sealed class ShopFitBadges : MonoBehaviour
             ownedTiers: walk.Board.Concat(walk.Stash)
                 .Where(card => card.Tier != null)
                 .GroupBy(card => card.TemplateId)
-                .ToDictionary(g => g.Key, g => (IReadOnlyCollection<string>)g.Select(card => card.Tier!.ToString()!).ToArray())
+                .ToDictionary(
+                    g => g.Key,
+                    g =>
+                        (IReadOnlyCollection<string>)
+                            g.Select(card => card.Tier!.ToString()!).ToArray()
+                )
         );
         // "Save gold" only when gold is what stops a buy (S40/S41 otherwise, facts only).
         action = ShopActionAdvisor.GoldCheck(action, _next.Result(shopKey), gold);
@@ -233,9 +300,22 @@ internal sealed class ShopFitBadges : MonoBehaviour
             percent[merge.Key] = merge.Value;
         // Only a shop with nothing to buy needs the next shops; the work runs off the main thread.
         if (ShopActionAdvisor.NeedsNextShops(action))
-            _next.Start(shopKey, () => NextInput(library.Select(build => build.TemplateIdSet).ToArray(), owned, walk, gold, day));
+            _next.Start(
+                shopKey,
+                () =>
+                    NextInput(
+                        library.Select(build => build.TemplateIdSet).ToArray(),
+                        owned,
+                        walk,
+                        gold,
+                        day
+                    )
+            );
         BppLog.InfoEvent(
-            new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.shop_action.slots"),
+            new BppLogEvent(
+                BppLogFeatureScope.LiveBuildPanel,
+                "live_build_panel.shop_action.slots"
+            ),
             ("board_mask", unlocked),
             ("stash_mask", stashMask),
             ("free", free),
@@ -248,14 +328,23 @@ internal sealed class ShopFitBadges : MonoBehaviour
         {
             _rulesLogged = true;
             BppLog.WarnEvent(
-                new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.shop_rules.invalid"),
+                new BppLogEvent(
+                    BppLogFeatureScope.LiveBuildPanel,
+                    "live_build_panel.shop_rules.invalid"
+                ),
                 ("error", ShopRules.Error ?? "no rule matched")
             );
         }
         // The lines, the gold badge and the gold slot all point at the suggested card.
-        var chosen = action.Kind is ShopActionKind.Buy or ShopActionKind.EconomyBuy or ShopActionKind.Merge ? action.Card!.TemplateId : (Guid?)null;
+        var chosen = action.Kind
+            is ShopActionKind.Buy
+                or ShopActionKind.EconomyBuy
+                or ShopActionKind.Merge
+            ? action.Card!.TemplateId
+            : (Guid?)null;
         // A merge lands on the owned card: no new slot to show.
-        var placement = chosen is { } pick && action.Kind != ShopActionKind.Merge ? PlacementFor(pick) : null;
+        var placement =
+            chosen is { } pick && action.Kind != ShopActionKind.Merge ? PlacementFor(pick) : null;
         if (placement != null)
             (_targetSlot, _slotLogged) = ((placement.Slot, placement.Size), false);
         else if (chosen != null && action.Kind != ShopActionKind.Merge)
@@ -266,7 +355,9 @@ internal sealed class ShopFitBadges : MonoBehaviour
             .Describe(
                 action,
                 LiveBuildPanel.ItemName,
-                placement != null ? TenWinPlacementAdvisor.SlotLabel(placement.Slot, placement.Size) : null
+                placement != null
+                    ? TenWinPlacementAdvisor.SlotLabel(placement.Slot, placement.Size)
+                    : null
             )
             .ToList();
         Phase("placement");
@@ -277,7 +368,13 @@ internal sealed class ShopFitBadges : MonoBehaviour
             lines.Insert(
                 1,
                 FirstShopFacts.Describe(
-                    walk.Shop.Select(card => new FirstShopCard(LiveBuildPanel.ItemName(card.TemplateId), percent.TryGetValue(card.TemplateId, out var share) ? share : 0, Price(card, "BuyPrice"), SizeOf(card.Size))).ToArray(),
+                    walk.Shop.Select(card => new FirstShopCard(
+                            LiveBuildPanel.ItemName(card.TemplateId),
+                            percent.TryGetValue(card.TemplateId, out var share) ? share : 0,
+                            Price(card, "BuyPrice"),
+                            SizeOf(card.Size)
+                        ))
+                        .ToArray(),
                     gold,
                     boardFree,
                     ShopPairs(walk)
@@ -319,13 +416,18 @@ internal sealed class ShopFitBadges : MonoBehaviour
                         ["shops"] = next.Shops,
                         ["unknown"] = next.Unknown,
                         ["save_shops"] = ShopActionAdvisor.SaveShops,
-                        ["within_save_shops"] = ShopActionAdvisor.WithinShops(next.Average, ShopActionAdvisor.SaveShops),
+                        ["within_save_shops"] = ShopActionAdvisor.WithinShops(
+                            next.Average,
+                            ShopActionAdvisor.SaveShops
+                        ),
                         // Gold check (S40/S41) and the reroll fact, so a later reroll can be checked against it.
                         ["gold_now_average"] = next.GoldNow,
                         ["any_gold_average"] = next.AnyGold,
                         ["dearest_wanted_price"] = next.MaxWantedPrice,
                         ["reroll_cost"] = state?.RerollCost is { } rc ? Convert.ToInt32(rc) : null,
-                        ["rerolls_left"] = state?.RerollsRemaining is { } rl ? Convert.ToInt32(rl) : null,
+                        ["rerolls_left"] = state?.RerollsRemaining is { } rl
+                            ? Convert.ToInt32(rl)
+                            : null,
                         ["reroll_chance"] = next.Reroll,
                     }
                     : null,
@@ -347,7 +449,12 @@ internal sealed class ShopFitBadges : MonoBehaviour
         );
         // Without similar builds the numbers are the hero-wide share, unrelated to the owned cards:
         // no badges then, only the "unable to judge" line.
-        foreach (var card in result.Basis == TenWinFitBasis.Nearest && action.Kind != ShopActionKind.FewCards ? walk.Shop : Array.Empty<LiveCardRead>())
+        foreach (
+            var card in result.Basis == TenWinFitBasis.Nearest
+            && action.Kind != ShopActionKind.FewCards
+                ? walk.Shop
+                : Array.Empty<LiveCardRead>()
+        )
         {
             if (card.InstanceId == null || !percent.TryGetValue(card.TemplateId, out var value))
                 continue;
@@ -362,12 +469,26 @@ internal sealed class ShopFitBadges : MonoBehaviour
             _badges.Add(
                 new Badge(
                     controller,
-                    (economy.Contains(card.TemplateId)
-                        ? L.Resolve(new LocalizedTextSet("economy", "经济", null, "Ökonomie", "economia", "경제", "economia")) + " "
-                        : string.Empty)
-                        + (isTop && placement != null
-                            ? TenWinPlacementAdvisor.BadgeText(value, placement)
-                            : $"{value}%"),
+                    (
+                        economy.Contains(card.TemplateId)
+                            ? L.Resolve(
+                                new LocalizedTextSet(
+                                    "economy",
+                                    "经济",
+                                    null,
+                                    "Ökonomie",
+                                    "economia",
+                                    "경제",
+                                    "economia"
+                                )
+                            ) + " "
+                            : string.Empty
+                    )
+                        + (
+                            isTop && placement != null
+                                ? TenWinPlacementAdvisor.BadgeText(value, placement)
+                                : $"{value}%"
+                        ),
                     isTop
                 )
             );
@@ -382,8 +503,13 @@ internal sealed class ShopFitBadges : MonoBehaviour
         if (ShopNextOdds.Data() is not { } data)
             return null;
         var shop = walk.Shop.Select(card => card.TemplateId).ToHashSet();
-        var cards = walk.Shop.Concat(walk.Board).Concat(walk.Stash).Select(card => card.TemplateId).ToArray();
-        return data.Pool.SkillConditions.Pairs(cards)
+        var cards = walk
+            .Shop.Concat(walk.Board)
+            .Concat(walk.Stash)
+            .Select(card => card.TemplateId)
+            .ToArray();
+        return data
+            .Pool.SkillConditions.Pairs(cards)
             .Where(p => shop.Contains(p.A) || shop.Contains(p.B))
             .Select(p => (LiveBuildPanel.ItemName(p.A), LiveBuildPanel.ItemName(p.B)))
             .ToArray();
@@ -391,22 +517,35 @@ internal sealed class ShopFitBadges : MonoBehaviour
 
     private bool ReadEncounters(LiveCardWalk walk)
     {
-        if (AppState.CurrentState is not ChoiceState || TheBazaar.Data.CurrentState?.SelectionSet is not { Count: > 0 } set)
+        if (
+            AppState.CurrentState is not ChoiceState
+            || TheBazaar.Data.CurrentState?.SelectionSet is not { Count: > 0 } set
+        )
             return false;
         var candidates = new List<EncounterChoiceAdvisor.Candidate>();
         foreach (var entry in set)
-            if (!string.IsNullOrEmpty(entry)
+            if (
+                !string.IsNullOrEmpty(entry)
                 && TheBazaar.Data.Entities.TryGetValue(new InstanceId(entry), out var card)
                 && card != null
                 && EncounterChoiceAdvisor.IsPlace(card.TemplateId, card.Type.ToString())
-                && card is not BazaarGameClient.Domain.Models.Cards.ItemCard)
+                && card is not BazaarGameClient.Domain.Models.Cards.ItemCard
+            )
                 candidates.Add(new EncounterChoiceAdvisor.Candidate(card.TemplateId, entry));
         if (candidates.Count == 0)
             return false;
         var owned = walk.Board.Concat(walk.Stash).Select(card => card.TemplateId).ToArray();
         var gold = TheBazaar.Data.Run?.Player?.GetAttributeValue(EPlayerAttributeType.Gold);
         var data = ShopNextOdds.Data();
-        var jobKey = "enc|" + walk.Hero + "|" + string.Join(",", candidates.Select(c => c.Instance)) + "|" + string.Join(",", owned.OrderBy(id => id)) + "|" + gold;
+        var jobKey =
+            "enc|"
+            + walk.Hero
+            + "|"
+            + string.Join(",", candidates.Select(c => c.Instance))
+            + "|"
+            + string.Join(",", owned.OrderBy(id => id))
+            + "|"
+            + gold;
         // The data arriving or the calculation finishing re-runs this read.
         var key = jobKey + "|" + (data != null) + "|" + _encounterJob.Done(jobKey);
         if (key == _key)
@@ -415,7 +554,10 @@ internal sealed class ShopFitBadges : MonoBehaviour
         _badges.Clear();
         _targetSlot = null;
         _action = null;
-        if (data is { } facts && candidates.All(c => facts.Pool.SkillConditions.IsSkill(c.Template)))
+        if (
+            data is { } facts
+            && candidates.All(c => facts.Pool.SkillConditions.IsSkill(c.Template))
+        )
         {
             // Skill choice: a fact per skill ("n of my cards", "no condition", "condition unreadable"),
             // no frame and no ranking. Only that people's skills fit their items was measured, nothing more.
@@ -423,9 +565,15 @@ internal sealed class ShopFitBadges : MonoBehaviour
             var stashIds = walk.Stash.Select(card => card.TemplateId).ToArray();
             foreach (var candidate in candidates)
             {
-                if (facts.Pool.SkillConditions.Fact(candidate.Template, boardIds, stashIds) is not { } fact)
+                if (
+                    facts.Pool.SkillConditions.Fact(candidate.Template, boardIds, stashIds)
+                    is not { } fact
+                )
                     continue;
-                if (candidate.Instance == null || FindController(candidate.Instance) is not { } controller)
+                if (
+                    candidate.Instance == null
+                    || FindController(candidate.Instance) is not { } controller
+                )
                 {
                     _key = null;
                     continue;
@@ -435,7 +583,12 @@ internal sealed class ShopFitBadges : MonoBehaviour
             return true;
         }
         var library = _recommendations?.HeroLibrary(walk.Hero?.ToString());
-        if (library == null || data is not { } loaded || walk.Hero is not { } hero || TheBazaar.Data.Run?.Day is not { } runDay)
+        if (
+            library == null
+            || data is not { } loaded
+            || walk.Hero is not { } hero
+            || TheBazaar.Data.Run?.Day is not { } runDay
+        )
         {
             _key = null; // Data still loading: try again.
             Diagnose("encounter_waiting", walk.Hero?.ToString());
@@ -447,34 +600,91 @@ internal sealed class ShopFitBadges : MonoBehaviour
             var source = new GameDataDayTierSource();
             var context = source.Capture();
             IReadOnlyList<double>? Tiers(int d) =>
-                context.Status == GameDataDayTierStatus.Available && context.Manager != null
-                && source.ReadWeights(context.Manager, context.GameModeId, d, out var w) == GameDataDayTierStatus.Available
+                context.Status == GameDataDayTierStatus.Available
+                && context.Manager != null
+                && source.ReadWeights(context.Manager, context.GameModeId, d, out var w)
+                    == GameDataDayTierStatus.Available
                     ? new double[] { w.Bronze, w.Silver, w.Gold, w.Diamond }
                     : null;
-            var skills = TheBazaar.Data.Run?.Player?.Skills?.Cast<BazaarGameClient.Domain.Models.Cards.Card>().Select(card => card.TemplateId).ToArray() ?? Array.Empty<Guid>();
+            var skills =
+                TheBazaar
+                    .Data.Run?.Player?.Skills?.Cast<BazaarGameClient.Domain.Models.Cards.Card>()
+                    .Select(card => card.TemplateId)
+                    .ToArray()
+                ?? Array.Empty<Guid>();
             var tierNames = new[] { "Bronze", "Silver", "Gold", "Diamond", "Legendary" };
-            var input = new EncounterChoiceAdvisor.Input(library.Select(build => build.TemplateIdSet).ToArray(), owned, hero.ToString(), day, skills, gold, Tiers(day), candidates)
+            var input = new EncounterChoiceAdvisor.Input(
+                library.Select(build => build.TemplateIdSet).ToArray(),
+                owned,
+                hero.ToString(),
+                day,
+                skills,
+                gold,
+                Tiers(day),
+                candidates
+            )
             {
                 Income = TheBazaar.Data.Run?.Player?.GetAttributeValue(EPlayerAttributeType.Income),
                 // Data names of the player attributes an event can scale with (Snack Time: Level × 20 max health).
-                PlayerAttributes = new[] { EPlayerAttributeType.Level, EPlayerAttributeType.HealthMax, EPlayerAttributeType.Income, EPlayerAttributeType.Gold, EPlayerAttributeType.Experience, EPlayerAttributeType.Prestige }
-                    .Select(a => (Name: a.ToString(), Value: TheBazaar.Data.Run?.Player?.GetAttributeValue(a)))
+                PlayerAttributes = new[]
+                {
+                    EPlayerAttributeType.Level,
+                    EPlayerAttributeType.HealthMax,
+                    EPlayerAttributeType.Income,
+                    EPlayerAttributeType.Gold,
+                    EPlayerAttributeType.Experience,
+                    EPlayerAttributeType.Prestige,
+                }
+                    .Select(a =>
+                        (
+                            Name: a.ToString(),
+                            Value: TheBazaar.Data.Run?.Player?.GetAttributeValue(a)
+                        )
+                    )
                     .Where(x => x.Value != null)
                     .ToDictionary(x => x.Name, x => (int)x.Value!.Value),
-                SkillTiers = TheBazaar.Data.Run?.Player?.Skills?.Cast<BazaarGameClient.Domain.Models.Cards.Card>().Select(card => Array.IndexOf(tierNames, card.Tier.ToString())).Where(t => t >= 0).ToArray(),
-                OwnedTiers = walk.Board.Concat(walk.Stash).Select(card => Array.IndexOf(tierNames, card.Tier.ToString())).Where(t => t >= 0).ToArray(),
-                OwnedCardTiers = walk.Board.Concat(walk.Stash)
-                    .Select(card => (card.TemplateId, Tier: Array.IndexOf(tierNames, card.Tier?.ToString())))
+                SkillTiers = TheBazaar
+                    .Data.Run?.Player?.Skills?.Cast<BazaarGameClient.Domain.Models.Cards.Card>()
+                    .Select(card => Array.IndexOf(tierNames, card.Tier.ToString()))
+                    .Where(t => t >= 0)
+                    .ToArray(),
+                OwnedTiers = walk
+                    .Board.Concat(walk.Stash)
+                    .Select(card => Array.IndexOf(tierNames, card.Tier.ToString()))
+                    .Where(t => t >= 0)
+                    .ToArray(),
+                OwnedCardTiers = walk
+                    .Board.Concat(walk.Stash)
+                    .Select(card =>
+                        (card.TemplateId, Tier: Array.IndexOf(tierNames, card.Tier?.ToString()))
+                    )
                     .Where(x => x.Tier >= 0)
                     .GroupBy(x => x.TemplateId)
-                    .ToDictionary(g => g.Key, g => (IReadOnlyCollection<int>)g.Select(x => x.Tier).ToArray()),
+                    .ToDictionary(
+                        g => g.Key,
+                        g => (IReadOnlyCollection<int>)g.Select(x => x.Tier).ToArray()
+                    ),
                 Rows = loaded.Rows,
-                Current = Guid.TryParse(TheBazaar.Data.CurrentState?.CurrentEncounterId, out var current) ? current : null,
+                Current = Guid.TryParse(
+                    TheBazaar.Data.CurrentState?.CurrentEncounterId,
+                    out var current
+                )
+                    ? current
+                    : null,
                 TomorrowTiers = Tiers(day + 1),
             };
-            _encounterJob.Start(jobKey, () => EncounterChoiceAdvisor.Advise(loaded.Pool, input), error => BppLog.WarnEvent(
-                new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.encounter_choice.failed"),
-                ("error", error.GetType().Name + ": " + error.Message)));
+            _encounterJob.Start(
+                jobKey,
+                () => EncounterChoiceAdvisor.Advise(loaded.Pool, input),
+                error =>
+                    BppLog.WarnEvent(
+                        new BppLogEvent(
+                            BppLogFeatureScope.LiveBuildPanel,
+                            "live_build_panel.encounter_choice.failed"
+                        ),
+                        ("error", error.GetType().Name + ": " + error.Message)
+                    )
+            );
             _key = null;
             return true;
         }
@@ -484,7 +694,10 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 _key = null;
             return true;
         }
-        _action = string.Join("\n", EncounterChoiceAdvisor.Describe(choice, LiveBuildPanel.ItemName, Description));
+        _action = string.Join(
+            "\n",
+            EncounterChoiceAdvisor.Describe(choice, LiveBuildPanel.ItemName, Description)
+        );
         for (var i = 0; i < choice.Options.Count; i++)
         {
             var option = choice.Options[i];
@@ -495,7 +708,17 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 _key = null; // Cards dealt in after the selection is set.
                 continue;
             }
-            _badges.Add(new Badge(controller, EncounterChoiceAdvisor.Short(option, LiveBuildPanel.ItemName, choice.HideNumbers), choice.Pick == i));
+            _badges.Add(
+                new Badge(
+                    controller,
+                    EncounterChoiceAdvisor.Short(
+                        option,
+                        LiveBuildPanel.ItemName,
+                        choice.HideNumbers
+                    ),
+                    choice.Pick == i
+                )
+            );
         }
         Advise(
             hero.ToString(),
@@ -508,27 +731,41 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 ["threshold_percent"] = choice.Threshold,
                 ["percent_basis"] = choice.Basis,
                 ["next_average"] = choice.NextAverage,
+                // Diagnostics: builds behind the numbers, cards over the threshold, the three just under it (card ids only).
+                ["builds"] = library.Count,
+                ["wanted_count"] = choice.WantedCount,
+                ["below_threshold"] = new Newtonsoft.Json.Linq.JArray(
+                    choice.BelowThreshold.Select(b => new Newtonsoft.Json.Linq.JObject
+                    {
+                        ["card"] = b.Card.ToString(),
+                        ["percent"] = b.Percent,
+                    })
+                ),
                 ["card"] = choice.Pick is { } p ? choice.Options[p].Template.ToString() : null,
-                ["choices"] = new Newtonsoft.Json.Linq.JArray(choice.Options.Select(o => new Newtonsoft.Json.Linq.JObject
-                {
-                    ["instance"] = o.Instance,
-                    ["template"] = o.Template.ToString(),
-                    ["type"] = o.Kind.ToString(),
-                    ["chance"] = o.Chance,
-                    ["reroll_chance"] = o.RerollChance,
-                    ["rerolls"] = o.RerollsUsed,
-                    ["income"] = o.Income,
-                    ["max_health"] = o.MaxHealth,
-                    ["upgrade"] = o.Upgrade,
-                    ["enchant"] = o.Enchant,
-                    ["income_loss"] = o.IncomeLoss,
-                    ["cards"] = o.Cards,
-                    ["wanted"] = o.Wanted,
-                    ["limit"] = o.Limit,
-                    ["experience"] = o.Experience,
-                    ["gold_reward"] = o.Gold,
-                    ["reason"] = o.Reason,
-                })),
+                ["choices"] = new Newtonsoft.Json.Linq.JArray(
+                    choice.Options.Select(o => new Newtonsoft.Json.Linq.JObject
+                    {
+                        ["instance"] = o.Instance,
+                        ["template"] = o.Template.ToString(),
+                        ["type"] = o.Kind.ToString(),
+                        ["chance"] = o.Chance,
+                        ["reroll_chance"] = o.RerollChance,
+                        ["rerolls"] = o.RerollsUsed,
+                        ["income"] = o.Income,
+                        ["weak_chance"] = o.WeakChance,
+                        ["merge_chance"] = o.MergeChance,
+                        ["max_health"] = o.MaxHealth,
+                        ["upgrade"] = o.Upgrade,
+                        ["enchant"] = o.Enchant,
+                        ["income_loss"] = o.IncomeLoss,
+                        ["cards"] = o.Cards,
+                        ["wanted"] = o.Wanted,
+                        ["limit"] = o.Limit,
+                        ["experience"] = o.Experience,
+                        ["gold_reward"] = o.Gold,
+                        ["reason"] = o.Reason,
+                    })
+                ),
                 ["owned"] = new Newtonsoft.Json.Linq.JArray(owned.Select(id => id.ToString())),
                 ["text"] = _action,
             }
@@ -541,7 +778,9 @@ internal sealed class ShopFitBadges : MonoBehaviour
     {
         try
         {
-            return BppStaticDataAccess.GetCardTemplate(BppStaticDataAccess.TryGetReadyManagerObject(), templateId)?.Localization?.Description?.Text;
+            return BppStaticDataAccess
+                .GetCardTemplate(BppStaticDataAccess.TryGetReadyManagerObject(), templateId)
+                ?.Localization?.Description?.Text;
         }
         catch
         {
@@ -553,7 +792,10 @@ internal sealed class ShopFitBadges : MonoBehaviour
     // attribute (Pitchfork: Custom_1) is read from the live card.
     private static TomorrowItems Tomorrow(IEnumerable<LiveCardRead> cards)
     {
-        int count = 0, slots = 0, sizeUnknown = 0, hourly = 0;
+        int count = 0,
+            slots = 0,
+            sizeUnknown = 0,
+            hourly = 0;
         var countUnknown = false;
         foreach (var card in cards)
         {
@@ -562,7 +804,8 @@ internal sealed class ShopFitBadges : MonoBehaviour
                 hourly++;
             foreach (var spawn in traits.DaySpawns)
             {
-                var n = spawn.Count ?? (spawn.CountAttribute is { } name ? Price(card, name) : null);
+                var n =
+                    spawn.Count ?? (spawn.CountAttribute is { } name ? Price(card, name) : null);
                 if (n is not { } items)
                 {
                     countUnknown = true;
@@ -579,12 +822,24 @@ internal sealed class ShopFitBadges : MonoBehaviour
 
     // Tier timing for the card the closest builds use most and the player lacks. Shares come from
     // the running game's per-day tier table; nothing is shown when it cannot be read.
-    private static string? TierOutlook(IReadOnlyList<TenWinBuild> library, IReadOnlyCollection<Guid> owned, TenWinFitResult result)
+    private static string? TierOutlook(
+        IReadOnlyList<TenWinBuild> library,
+        IReadOnlyCollection<Guid> owned,
+        TenWinFitResult result
+    )
     {
         if (result.Basis != TenWinFitBasis.Nearest)
             return null;
-        var missing = library.SelectMany(build => build.TemplateIdSet).Where(id => !owned.Contains(id)).Distinct().ToArray();
-        var fits = TenWinFitAdvisor.Rank(library.Select(build => build.TemplateIdSet).ToArray(), owned, missing);
+        var missing = library
+            .SelectMany(build => build.TemplateIdSet)
+            .Where(id => !owned.Contains(id))
+            .Distinct()
+            .ToArray();
+        var fits = TenWinFitAdvisor.Rank(
+            library.Select(build => build.TemplateIdSet).ToArray(),
+            owned,
+            missing
+        );
         var top = fits.Fits.FirstOrDefault();
         if (top == null || top.MatchCount == 0)
             return null;
@@ -595,13 +850,26 @@ internal sealed class ShopFitBadges : MonoBehaviour
         );
         var source = new GameDataDayTierSource();
         var context = source.Capture();
-        if (start < 0 || context.Status != GameDataDayTierStatus.Available || context.Manager == null || context.Day is not { } today)
+        if (
+            start < 0
+            || context.Status != GameDataDayTierStatus.Available
+            || context.Manager == null
+            || context.Day is not { } today
+        )
             return null;
         IReadOnlyList<double>? Weights(int day) =>
-            source.ReadWeights(context.Manager, context.GameModeId, day, out var w) == GameDataDayTierStatus.Available
+            source.ReadWeights(context.Manager, context.GameModeId, day, out var w)
+            == GameDataDayTierStatus.Available
                 ? new double[] { w.Bronze, w.Silver, w.Gold, w.Diamond }
                 : null;
-        return ShopActionAdvisor.TierOutlook(fits, top, LiveBuildPanel.ItemName(top.TemplateId), start, today, Weights);
+        return ShopActionAdvisor.TierOutlook(
+            fits,
+            top,
+            LiveBuildPanel.ItemName(top.TemplateId),
+            start,
+            today,
+            Weights
+        );
     }
 
     // Next shops (later today and tomorrow): main-thread reads only; the calculation runs off it.
@@ -623,12 +891,31 @@ internal sealed class ShopFitBadges : MonoBehaviour
             return null;
         var tiers = new Dictionary<int, IReadOnlyList<double>>();
         foreach (var d in new[] { today, today + 1 })
-            if (source.ReadWeights(context.Manager, context.GameModeId, d, out var w) == GameDataDayTierStatus.Available)
+            if (
+                source.ReadWeights(context.Manager, context.GameModeId, d, out var w)
+                == GameDataDayTierStatus.Available
+            )
                 tiers[d] = new double[] { w.Bronze, w.Silver, w.Gold, w.Diamond };
-        var skills = player?.Skills?.Cast<BazaarGameClient.Domain.Models.Cards.Card>().Select(card => card.TemplateId).ToArray() ?? Array.Empty<Guid>();
-        Guid? current = Guid.TryParse(TheBazaar.Data.CurrentState?.CurrentEncounterId, out var id) ? id : null;
+        var skills =
+            player
+                ?.Skills?.Cast<BazaarGameClient.Domain.Models.Cards.Card>()
+                .Select(card => card.TemplateId)
+                .ToArray()
+            ?? Array.Empty<Guid>();
+        Guid? current = Guid.TryParse(TheBazaar.Data.CurrentState?.CurrentEncounterId, out var id)
+            ? id
+            : null;
         var state = TheBazaar.Data.CurrentState;
-        return new NextShopOdds.Input(builds, owned.ToArray(), hero.ToString(), today, skills, money, current, tiers)
+        return new NextShopOdds.Input(
+            builds,
+            owned.ToArray(),
+            hero.ToString(),
+            today,
+            skills,
+            money,
+            current,
+            tiers
+        )
         {
             Gold = wallet,
             RerollCost = state?.RerollCost is { } cost ? (int?)Convert.ToInt32(cost) : null,
@@ -676,11 +963,20 @@ internal sealed class ShopFitBadges : MonoBehaviour
             if (wrapKey != _wrapKey)
             {
                 var style = _style;
-                _wrapped = LineWrap.Wrap(_action, text => style.CalcSize(new GUIContent(text)).x, Screen.width);
+                _wrapped = LineWrap.Wrap(
+                    _action,
+                    text => style.CalcSize(new GUIContent(text)).x,
+                    Screen.width
+                );
                 _wrapKey = wrapKey;
             }
             var line = _style.CalcSize(new GUIContent(_wrapped));
-            var plate = new Rect((Screen.width - line.x) / 2f - 10f, Screen.height * 0.06f, line.x + 20f, line.y + 6f);
+            var plate = new Rect(
+                (Screen.width - line.x) / 2f - 10f,
+                Screen.height * 0.06f,
+                line.x + 20f,
+                line.y + 6f
+            );
             Fill(plate, InGameTheme.Plate);
             _style.normal.textColor = InGameTheme.AccentBright;
             GUI.Label(plate, _wrapped, _style);
@@ -705,13 +1001,26 @@ internal sealed class ShopFitBadges : MonoBehaviour
             _style.normal.textColor = badge.Top ? InGameTheme.AccentBright : InGameTheme.Ink;
             GUI.Label(plate, badge.Text, _style);
         }
-        Diagnose(draw == OverlayDrawKind.LineOnly ? "line_only" : shown > 0 ? "shown" : "offscreen");
+        Diagnose(
+            draw == OverlayDrawKind.LineOnly ? "line_only"
+            : shown > 0 ? "shown"
+            : "offscreen"
+        );
         // Once per shop (key) and line: the same "cannot judge" line in the next shop is logged again.
         if (_action != null && _drawnLogged != _key + "\n" + _action)
         {
             // The advice log says the line really reached the screen (and with what), once per line.
             _drawnLogged = _key + "\n" + _action;
-            Advise(_hero, new Newtonsoft.Json.Linq.JObject { ["kind"] = "drawn", ["drawn"] = OverlayDraw.Code(draw), ["badges_shown"] = shown, ["text"] = _action });
+            Advise(
+                _hero,
+                new Newtonsoft.Json.Linq.JObject
+                {
+                    ["kind"] = "drawn",
+                    ["drawn"] = OverlayDraw.Code(draw),
+                    ["badges_shown"] = shown,
+                    ["text"] = _action,
+                }
+            );
         }
 
         if (_targetSlot is { } target)
@@ -742,7 +1051,8 @@ internal sealed class ShopFitBadges : MonoBehaviour
             .GroupBy(card => card.TemplateId)
             .ToDictionary(
                 group => group.Key,
-                group => (IReadOnlyCollection<int>)group.Select(card => card.Socket!.Value).ToArray()
+                group =>
+                    (IReadOnlyCollection<int>)group.Select(card => card.Socket!.Value).ToArray()
             );
 
     /// <summary>Bit i = 0-based board slot i is open; null when the board is unreadable.</summary>

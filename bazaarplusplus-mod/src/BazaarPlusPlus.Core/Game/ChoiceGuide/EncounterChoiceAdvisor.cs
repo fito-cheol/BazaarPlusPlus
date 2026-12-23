@@ -69,6 +69,21 @@ public sealed record EncounterOption(
     /// <summary>Events: max health as a share of the current max health (Snack Time +260 of 5580 = 4.7%).</summary>
     public double? MaxHealthShare { get; init; }
 
+    /// <summary>
+    /// Shops and free items: chance of a card that fits a little (10%+ of similar builds and at least the hero-wide
+    /// share), counted only when no card passes the buy threshold. Display only, never suggested on.
+    /// </summary>
+    public double? WeakChance { get; init; }
+
+    /// <summary>Events: item kinds handed out for free from the event's list (Rest), else 0.</summary>
+    public int GivenItemKinds { get; init; }
+
+    /// <summary>Events: item kinds a pick spawns (Gumball Machine), else 0.</summary>
+    public int SpawnedItemKinds { get; init; }
+
+    /// <summary>Events: each pick's own health, regen and experience (only one pick is taken).</summary>
+    public IReadOnlyList<PickFact> Picks { get; init; } = Array.Empty<PickFact>();
+
     /// <summary>Events: health regeneration from the pick's abilities.</summary>
     public int? HealthRegen { get; init; }
 
@@ -104,7 +119,20 @@ public enum EncounterChoiceKind
 // Basis: "Nearest" (similar builds), "Hero" (every ten-win build of the hero, 0-1 card kinds) or null
 // (no basis for items). NextAverage: next-shop average with the same wanted cards (later today and
 // tomorrow, 3 offers, gold + income). Runner: the second item candidate when the two are close.
-public sealed record EncounterChoice(IReadOnlyList<EncounterOption> Options, EncounterChoiceKind Kind, string Rule, int? Pick, int OwnedKinds, double? Threshold, string? Basis, double? NextAverage, int? Runner = null)
+/// <summary>One event pick: max health, regen and experience it gives; Today when it lasts until the end of the day.</summary>
+public sealed record PickFact(int MaxHealth, int HealthRegen, int Experience, bool Today);
+
+public sealed record EncounterChoice(
+    IReadOnlyList<EncounterOption> Options,
+    EncounterChoiceKind Kind,
+    string Rule,
+    int? Pick,
+    int OwnedKinds,
+    double? Threshold,
+    string? Basis,
+    double? NextAverage,
+    int? Runner = null
+)
 {
     /// <summary>encounter_item_minimum: a best item chance below it is not suggested.</summary>
     public double ItemMinimum { get; init; } = 0.20;
@@ -115,6 +143,12 @@ public sealed record EncounterChoice(IReadOnlyList<EncounterOption> Options, Enc
     /// <summary>Whole-hero basis in order only: the numbers did not pass calibration, their order did.</summary>
     public bool HideNumbers { get; init; }
 
+    /// <summary>Diagnostics for the advice log: owned kinds, threshold, cards over it, the three just under it (id and percent).</summary>
+    public int WantedCount { get; init; }
+
+    public IReadOnlyList<(Guid Card, int Percent)> BelowThreshold { get; init; } =
+        Array.Empty<(Guid, int)>();
+
     /// <summary>Order mode: every item chance is below encounter_item_minimum.</summary>
     public bool OrderLow { get; init; }
 
@@ -124,7 +158,8 @@ public sealed record EncounterChoice(IReadOnlyList<EncounterOption> Options, Enc
     /// <summary>S42: no card at all is affordable in the shops (no fit basis needed).</summary>
     public bool NothingAffordable { get; init; }
 
-    internal double FloorValue(EncounterOption option) => FloorFirstScreen ? option.Chance ?? 0 : option.RerollChance ?? option.Chance ?? 0;
+    internal double FloorValue(EncounterOption option) =>
+        FloorFirstScreen ? option.Chance ?? 0 : option.RerollChance ?? option.Chance ?? 0;
 }
 
 /// <summary>
@@ -145,7 +180,8 @@ public static class EncounterChoiceAdvisor
     /// game gives it a placeholder template (DTOUtils.CreateCard uses the monster Viper), whose rewards
     /// would be shown although a player fight pays none.
     /// </summary>
-    public static bool IsPlace(Guid template, string? cardType) => template != Guid.Empty && cardType != "PvpEncounter";
+    public static bool IsPlace(Guid template, string? cardType) =>
+        template != Guid.Empty && cardType != "PvpEncounter";
 
     public sealed record Input(
         IReadOnlyList<IReadOnlyCollection<Guid>> Builds,
@@ -180,7 +216,15 @@ public static class EncounterChoiceAdvisor
         public IReadOnlyList<int>? SkillTiers { get; init; }
     }
 
-    private static string TierName(int tier) => tier switch { 0 => "Bronze", 1 => "Silver", 2 => "Gold", 3 => "Diamond", _ => "Legendary" };
+    private static string TierName(int tier) =>
+        tier switch
+        {
+            0 => "Bronze",
+            1 => "Silver",
+            2 => "Gold",
+            3 => "Diamond",
+            _ => "Legendary",
+        };
 
     private static double Threshold(ShopRules? table, string name, double fallback) =>
         table != null && table.Thresholds.TryGetValue(name, out var v) ? v : fallback;
@@ -198,23 +242,58 @@ public static class EncounterChoiceAdvisor
     /// for gold. Then the free pick cannot be worse than any shop. With only shops and free picks it is
     /// suggested; with another candidate (event, skill, monster) only the fact is written.
     /// </summary>
-    private static EncounterChoice? FreeOverShopsRule(MerchantPool pool, Input input, EncounterChoice choice)
+    private static EncounterChoice? FreeOverShopsRule(
+        MerchantPool pool,
+        Input input,
+        EncounterChoice choice
+    )
     {
-        if (choice.Pick != null || choice.Kind is EncounterChoiceKind.PickEconomy or EncounterChoiceKind.MonsterOnly || input.Gold is not { } gold)
+        if (
+            choice.Pick != null
+            || choice.Kind is EncounterChoiceKind.PickEconomy or EncounterChoiceKind.MonsterOnly
+            || input.Gold is not { } gold
+        )
             return null;
-        var state = new MerchantState(NextShopOdds.HeroNames(input.Hero), input.Day, input.Skills, input.Owned);
-        var shops = choice.Options.Select((o, i) => (o, i)).Where(x => x.o.Kind == EncounterOptionKind.Shop).ToArray();
-        var frees = choice.Options.Select((o, i) => (o, i)).Where(x => x.o.Kind == EncounterOptionKind.FreeItems).ToArray();
+        var state = new MerchantState(
+            NextShopOdds.HeroNames(input.Hero),
+            input.Day,
+            input.Skills,
+            input.Owned
+        );
+        var shops = choice
+            .Options.Select((o, i) => (o, i))
+            .Where(x => x.o.Kind == EncounterOptionKind.Shop)
+            .ToArray();
+        var frees = choice
+            .Options.Select((o, i) => (o, i))
+            .Where(x => x.o.Kind == EncounterOptionKind.FreeItems)
+            .ToArray();
         if (shops.Length == 0 || frees.Length == 0)
             return null;
-        var tiers = Enumerable.Range(0, 4).Where(t => input.DayTiers == null || (t < input.DayTiers.Count && input.DayTiers[t] > 0)).ToArray();
-        var shopCards = shops.Select(x => pool.Resolve(x.o.Template, state).Groups.SelectMany(g => g.Cards).Select(c => c.TemplateId).Distinct().ToArray()).ToArray();
+        var tiers = Enumerable
+            .Range(0, 4)
+            .Where(t =>
+                input.DayTiers == null || (t < input.DayTiers.Count && input.DayTiers[t] > 0)
+            )
+            .ToArray();
+        var shopCards = shops
+            .Select(x =>
+                pool.Resolve(x.o.Template, state)
+                    .Groups.SelectMany(g => g.Cards)
+                    .Select(c => c.TemplateId)
+                    .Distinct()
+                    .ToArray()
+            )
+            .ToArray();
         bool Affordable(Guid card) => tiers.Any(t => pool.BuyPrice(card, t) is { } p && p <= gold);
         var nothing = shopCards.All(cards => !cards.Any(Affordable));
         var zero = shops.All(x => x.o.Chance == 0 && (x.o.RerollChance ?? 0) == 0);
         if (!nothing && !zero)
             return null;
-        if (shopCards.Any(cards => cards.Any(c => input.Owned.Contains(c) && Affordable(c))) || shops.Any(x => pool.OffersSkills(x.o.Template)))
+        if (
+            shopCards.Any(cards => cards.Any(c => input.Owned.Contains(c) && Affordable(c)))
+            || shops.Any(x => pool.OffersSkills(x.o.Template))
+        )
             return null;
         if (shops.Any(x => x.o.Experience == null))
             return null;
@@ -222,8 +301,25 @@ public static class EncounterChoiceAdvisor
         int? MinSell(EncounterOption o)
         {
             var gift = pool.Gift(o.Template, state);
-            var cards = (gift.Kind == MerchantPoolKind.Shop ? gift.Cards : pool.Resolve(o.Template, state).Groups.SelectMany(g => g.Cards)).Select(c => c.TemplateId).Distinct().ToArray();
-            var sells = cards.Select(c => Enumerable.Range(0, 4).Select(t => pool.SellPrice(c, t)).Where(v => v != null).Select(v => v!.Value).DefaultIfEmpty(0).Min()).ToArray();
+            var cards = (
+                gift.Kind == MerchantPoolKind.Shop
+                    ? gift.Cards
+                    : pool.Resolve(o.Template, state).Groups.SelectMany(g => g.Cards)
+            )
+                .Select(c => c.TemplateId)
+                .Distinct()
+                .ToArray();
+            var sells = cards
+                .Select(c =>
+                    Enumerable
+                        .Range(0, 4)
+                        .Select(t => pool.SellPrice(c, t))
+                        .Where(v => v != null)
+                        .Select(v => v!.Value)
+                        .DefaultIfEmpty(0)
+                        .Min()
+                )
+                .ToArray();
             return sells.Length == 0 ? null : sells.Min();
         }
         var best = frees
@@ -235,19 +331,51 @@ public static class EncounterChoiceAdvisor
             .FirstOrDefault();
         if (best.o == null)
             return null;
-        var onlyItems = choice.Options.All(o => o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems);
+        var onlyItems = choice.Options.All(o =>
+            o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems
+        );
         return onlyItems
-            ? choice with { Kind = EncounterChoiceKind.PickItem, Rule = "S42", Pick = best.i, Runner = null, NothingAffordable = nothing }
-            : choice with { Rule = "S42", FreeOverShops = best.i, NothingAffordable = nothing };
+            ? choice with
+            {
+                Kind = EncounterChoiceKind.PickItem,
+                Rule = "S42",
+                Pick = best.i,
+                Runner = null,
+                NothingAffordable = nothing,
+            }
+            : choice with
+            {
+                Rule = "S42",
+                FreeOverShops = best.i,
+                NothingAffordable = nothing,
+            };
     }
 
     private static EncounterChoice AdviseCore(MerchantPool pool, Input input, ShopRules? rules)
     {
         var table = rules ?? ShopRules.Current;
-        var state = new MerchantState(NextShopOdds.HeroNames(input.Hero), input.Day, input.Skills, input.Owned);
-        var resolved = input.Candidates.Select(c => (c, Shop: pool.Resolve(c.Template, state), Gift: pool.Gift(c.Template, state), Facts: pool.Encounter(c.Template))).ToArray();
+        var state = new MerchantState(
+            NextShopOdds.HeroNames(input.Hero),
+            input.Day,
+            input.Skills,
+            input.Owned
+        );
+        var resolved = input
+            .Candidates.Select(c =>
+                (
+                    c,
+                    Shop: pool.Resolve(c.Template, state),
+                    Gift: pool.Gift(c.Template, state),
+                    Facts: pool.Encounter(c.Template)
+                )
+            )
+            .ToArray();
         var offered = resolved
-            .SelectMany(r => r.Shop.Kind == MerchantPoolKind.Shop ? r.Shop.Groups.SelectMany(g => g.Cards) : r.Gift.Kind == MerchantPoolKind.Shop ? r.Gift.Cards : Array.Empty<MerchantCard>())
+            .SelectMany(r =>
+                r.Shop.Kind == MerchantPoolKind.Shop ? r.Shop.Groups.SelectMany(g => g.Cards)
+                : r.Gift.Kind == MerchantPoolKind.Shop ? r.Gift.Cards
+                : Array.Empty<MerchantCard>()
+            )
             .Select(card => card.TemplateId)
             .Distinct()
             .ToArray();
@@ -256,13 +384,24 @@ public static class EncounterChoiceAdvisor
         // Wanted cards: the shop's buy rule with similar builds; with 0-1 kinds, the hero-wide share.
         string? basis;
         HashSet<Guid> wanted;
+        var weak = new HashSet<Guid>();
+        var below = Array.Empty<(Guid, int)>();
         if (threshold == null && kinds <= 1)
         {
             basis = "Hero";
             var minimum = Threshold(table, "hero_wide_minimum", 5);
-            wanted = input.Builds.Count == 0
-                ? new HashSet<Guid>()
-                : TenWinFitAdvisor.Rank(input.Builds, Array.Empty<Guid>(), offered.Where(id => !input.Owned.Contains(id))).Fits.Where(f => f.Percent >= minimum).Select(f => f.TemplateId).ToHashSet();
+            wanted =
+                input.Builds.Count == 0
+                    ? new HashSet<Guid>()
+                    : TenWinFitAdvisor
+                        .Rank(
+                            input.Builds,
+                            Array.Empty<Guid>(),
+                            offered.Where(id => !input.Owned.Contains(id))
+                        )
+                        .Fits.Where(f => f.Percent >= minimum)
+                        .Select(f => f.TemplateId)
+                        .ToHashSet();
             // hero_wide_shown 0: the whole-hero chances under-predict on the recorded shops (bins out of
             // their 95% range), so no number is shown on that basis until it is fixed.
             if (input.Builds.Count == 0)
@@ -274,9 +413,38 @@ public static class EncounterChoiceAdvisor
         }
         else
         {
-            var fits = ShopActionAdvisor.Fits(input.Builds, input.Owned, offered.Where(id => !input.Owned.Contains(id)).ToArray(), table);
+            var fits = ShopActionAdvisor.Fits(
+                input.Builds,
+                input.Owned,
+                offered.Where(id => !input.Owned.Contains(id)).ToArray(),
+                table
+            );
             basis = threshold != null && fits.Basis == TenWinFitBasis.Nearest ? "Nearest" : null;
-            wanted = basis == null ? new HashSet<Guid>() : ShopActionAdvisor.Wanted(input.Builds, input.Owned, offered, table);
+            wanted =
+                basis == null
+                    ? new HashSet<Guid>()
+                    : ShopActionAdvisor.Wanted(input.Builds, input.Owned, offered, table);
+            if (basis != null)
+            {
+                var heroShare = TenWinFitAdvisor
+                    .Rank(input.Builds, Array.Empty<Guid>(), fits.Fits.Select(f => f.TemplateId))
+                    .Fits.ToDictionary(f => f.TemplateId, f => f.Percent);
+                var floor = Threshold(table, "weak_fit_minimum", 10);
+                weak = fits
+                    .Fits.Where(f =>
+                        !wanted.Contains(f.TemplateId)
+                        && f.Percent >= floor
+                        && f.Percent >= heroShare.GetValueOrDefault(f.TemplateId)
+                    )
+                    .Select(f => f.TemplateId)
+                    .ToHashSet();
+                below = fits
+                    .Fits.Where(f => !wanted.Contains(f.TemplateId))
+                    .OrderByDescending(f => f.Percent)
+                    .Take(3)
+                    .Select(f => (f.TemplateId, f.Percent))
+                    .ToArray();
+            }
         }
         var gold = input.Gold;
         var options = new List<EncounterOption>();
@@ -285,15 +453,39 @@ public static class EncounterChoiceAdvisor
             var isFree = facts?.Free == true;
             if (shop.Kind == MerchantPoolKind.Shop && !isFree)
             {
-                var cards = shop.Groups.SelectMany(g => g.Cards).Select(c => c.TemplateId).Distinct().ToArray();
+                var cards = shop
+                    .Groups.SelectMany(g => g.Cards)
+                    .Select(c => c.TemplateId)
+                    .Distinct()
+                    .ToArray();
                 var slots = Math.Max(1, facts?.Limit ?? 3);
-                double? chance = null, rerollChance = null;
+                double? chance = null,
+                    rerollChance = null;
                 var used = 0;
                 if (basis != null && input.DayTiers is { } tiers && gold is { } wallet)
                 {
-                    chance = MerchantOdds.AtLeastOne(shop.Groups, tiers, (id, tier) => wanted.Contains(id) && pool.BuyPrice(id, tier) is { } price && price <= wallet, slots);
+                    chance = MerchantOdds.AtLeastOne(
+                        shop.Groups,
+                        tiers,
+                        (id, tier) =>
+                            wanted.Contains(id)
+                            && pool.BuyPrice(id, tier) is { } price
+                            && price <= wallet,
+                        slots
+                    );
                     // Rerolls the gold allows while still leaving the cheapest wanted card's price.
-                    var cheapest = cards.Where(wanted.Contains).SelectMany(id => Enumerable.Range(0, 4).Where(t => tiers[t] > 0).Select(t => pool.BuyPrice(id, t))).Where(p => p != null).Select(p => p!.Value).DefaultIfEmpty(int.MaxValue).Min();
+                    var cheapest = cards
+                        .Where(wanted.Contains)
+                        .SelectMany(id =>
+                            Enumerable
+                                .Range(0, 4)
+                                .Where(t => tiers[t] > 0)
+                                .Select(t => pool.BuyPrice(id, t))
+                        )
+                        .Where(p => p != null)
+                        .Select(p => p!.Value)
+                        .DefaultIfEmpty(int.MaxValue)
+                        .Min();
                     var spent = 0;
                     for (var k = 1; facts != null && k <= facts.Rerolls; k++)
                     {
@@ -304,76 +496,284 @@ public static class EncounterChoiceAdvisor
                         used = k;
                     }
                     if (used > 0)
-                        rerollChance = MerchantOdds.AtLeastOne(shop.Groups, tiers, (id, tier) => wanted.Contains(id) && pool.BuyPrice(id, tier) is { } price && price <= wallet - spent, slots * (1 + used));
+                        rerollChance = MerchantOdds.AtLeastOne(
+                            shop.Groups,
+                            tiers,
+                            (id, tier) =>
+                                wanted.Contains(id)
+                                && pool.BuyPrice(id, tier) is { } price
+                                && price <= wallet - spent,
+                            slots * (1 + used)
+                        );
                 }
+                double? weakChance = null;
+                if (
+                    chance == 0
+                    && wanted.Count == 0
+                    && weak.Count > 0
+                    && input.DayTiers is { } wt
+                    && gold is { } wg
+                )
+                    weakChance = MerchantOdds.AtLeastOne(
+                        shop.Groups,
+                        wt,
+                        (id, tier) =>
+                            weak.Contains(id)
+                            && pool.BuyPrice(id, tier) is { } price
+                            && price <= wg,
+                        slots
+                    );
                 options.Add(
-                    new EncounterOption(candidate.Template, candidate.Instance, EncounterOptionKind.Shop, chance, cards.Length, cards.Count(wanted.Contains), slots, facts?.Experience, null, chance == null ? (basis == null ? "no_basis" : "tiers_or_gold_unknown") : null)
+                    new EncounterOption(
+                        candidate.Template,
+                        candidate.Instance,
+                        EncounterOptionKind.Shop,
+                        chance,
+                        cards.Length,
+                        cards.Count(wanted.Contains),
+                        slots,
+                        facts?.Experience,
+                        null,
+                        chance == null
+                            ? (basis == null ? "no_basis" : "tiers_or_gold_unknown")
+                            : null
+                    )
                     {
                         RerollChance = rerollChance,
                         RerollsUsed = used,
+                        WeakChance = weakChance,
                         // Same tier as owned, by the day's tier table (checked on distinct showings: 0-30% bins inside 95%).
-                        MergeChance = input.OwnedCardTiers is { } ownedTiers && input.DayTiers is { } dayTiers && gold is { } purse
-                            ? MerchantOdds.AtLeastOne(shop.Groups, dayTiers, (id, tier) => tier < 3 && ownedTiers.TryGetValue(id, out var have) && have.Contains(tier) && pool.BuyPrice(id, tier) is { } p && p <= purse, slots)
-                            : null,
+                        MergeChance =
+                            input.OwnedCardTiers is { } ownedTiers
+                            && input.DayTiers is { } dayTiers
+                            && gold is { } purse
+                                ? MerchantOdds.AtLeastOne(
+                                    shop.Groups,
+                                    dayTiers,
+                                    (id, tier) =>
+                                        tier < 3
+                                        && ownedTiers.TryGetValue(id, out var have)
+                                        && have.Contains(tier)
+                                        && pool.BuyPrice(id, tier) is { } p
+                                        && p <= purse,
+                                    slots
+                                )
+                                : null,
                     }
                 );
             }
             else if (gift.Kind == MerchantPoolKind.Shop || shop.Kind == MerchantPoolKind.Shop)
             {
-                var cards = (gift.Kind == MerchantPoolKind.Shop ? gift.Cards : shop.Groups.SelectMany(g => g.Cards)).Select(c => c.TemplateId).Distinct().ToArray();
+                var cards = (
+                    gift.Kind == MerchantPoolKind.Shop
+                        ? gift.Cards
+                        : shop.Groups.SelectMany(g => g.Cards)
+                )
+                    .Select(c => c.TemplateId)
+                    .Distinct()
+                    .ToArray();
                 var hits = cards.Count(wanted.Contains);
                 var limit = Math.Max(1, facts?.Limit ?? 1);
                 if (isFree)
                 {
-                    double? chance = basis == null ? null : 1 - Math.Pow(1 - (cards.Length == 0 ? 0 : (double)hits / cards.Length), limit);
-                    options.Add(new EncounterOption(candidate.Template, candidate.Instance, EncounterOptionKind.FreeItems, chance, cards.Length, hits, limit, facts?.Experience, null, basis == null ? "no_basis" : null)
-                    {
-                        // The data names the one card given (Moon Lily, Cinders): fitting or not, chance 1 or 0.
-                        FixedCard = cards.Length == 1 ? cards[0] : null,
-                    });
+                    double? chance =
+                        basis == null
+                            ? null
+                            : 1
+                                - Math.Pow(
+                                    1 - (cards.Length == 0 ? 0 : (double)hits / cards.Length),
+                                    limit
+                                );
+                    var giftCards =
+                        gift.Kind == MerchantPoolKind.Shop
+                            ? gift.Cards
+                            : shop.Groups.SelectMany(g => g.Cards).ToArray();
+                    double Share(Func<MerchantCard, double> f) =>
+                        giftCards.Count == 0 ? 0 : giftCards.Sum(f) / giftCards.Count;
+                    var weakHits = cards.Count(weak.Contains);
+                    // Gifts come at the tiers the data fixes (Treasure Chest: Gold, Silver or Diamond); a card counts by
+                    // the share of its tiers that match an owned copy below Diamond. Groups are weighted equally (unchecked).
+                    var mergeSlot = input.OwnedCardTiers is { } giftOwned
+                        ? Share(c =>
+                            c.Tiers.Count == 0
+                                ? 0
+                                : (double)
+                                    c.Tiers.Count(t =>
+                                        t < 3
+                                        && giftOwned.TryGetValue(c.TemplateId, out var have)
+                                        && have.Contains(t)
+                                    ) / c.Tiers.Count
+                        )
+                        : (double?)null;
+                    options.Add(
+                        new EncounterOption(
+                            candidate.Template,
+                            candidate.Instance,
+                            EncounterOptionKind.FreeItems,
+                            chance,
+                            cards.Length,
+                            hits,
+                            limit,
+                            facts?.Experience,
+                            null,
+                            basis == null ? "no_basis" : null
+                        )
+                        {
+                            WeakChance =
+                                chance == 0 && wanted.Count == 0 && weakHits > 0
+                                    ? 1 - Math.Pow(1 - (double)weakHits / cards.Length, limit)
+                                    : null,
+                            MergeChance = mergeSlot is { } ms ? 1 - Math.Pow(1 - ms, limit) : null,
+                            // The data names the one card given (Moon Lily, Cinders): fitting or not, chance 1 or 0.
+                            FixedCard = cards.Length == 1 ? cards[0] : null,
+                        }
+                    );
                 }
                 else
-                    options.Add(new EncounterOption(candidate.Template, candidate.Instance, EncounterOptionKind.PaidItems, null, cards.Length, hits, limit, facts?.Experience, null, "price_unknown"));
+                    options.Add(
+                        new EncounterOption(
+                            candidate.Template,
+                            candidate.Instance,
+                            EncounterOptionKind.PaidItems,
+                            null,
+                            cards.Length,
+                            hits,
+                            limit,
+                            facts?.Experience,
+                            null,
+                            "price_unknown"
+                        )
+                    );
             }
             else if (gift.Skills.Count > 0)
-                options.Add(new EncounterOption(candidate.Template, candidate.Instance, EncounterOptionKind.Skills, null, gift.Skills.Count, 0, facts?.Limit, facts?.Experience, null, "no_basis"));
+                options.Add(
+                    new EncounterOption(
+                        candidate.Template,
+                        candidate.Instance,
+                        EncounterOptionKind.Skills,
+                        null,
+                        gift.Skills.Count,
+                        0,
+                        facts?.Limit,
+                        facts?.Experience,
+                        null,
+                        "no_basis"
+                    )
+                );
             else if (facts?.Type is "CombatEncounter" or "PvpEncounter")
-                options.Add(new EncounterOption(candidate.Template, candidate.Instance, EncounterOptionKind.Monster, null, 0, 0, null, facts.CombatExperience ?? facts.Experience, facts.CombatGold, "no_basis"));
+                options.Add(
+                    new EncounterOption(
+                        candidate.Template,
+                        candidate.Instance,
+                        EncounterOptionKind.Monster,
+                        null,
+                        0,
+                        0,
+                        null,
+                        facts.CombatExperience ?? facts.Experience,
+                        facts.CombatGold,
+                        "no_basis"
+                    )
+                );
             else
             {
-                var picks = pool.Choices(candidate.Template);
-                var loss = picks.Any(p => p.IncomeLoss > 0);
+                // Rules keep every pick as before; the shown facts use only picks whose prerequisites hold now
+                // (an unreadable prerequisite drops the pick from the facts, never from the economy rule).
+                var allPicks = pool.Choices(candidate.Template);
+                var picks = pool.Choices(candidate.Template, input.SkillTiers, input.Day);
+                var loss = allPicks.Any(p => p.IncomeLoss > 0);
                 // Each pick is one choice: the best gold and the best income come from the picks that take no income.
-                var safe = picks.Where(p => p.IncomeLoss == 0).ToArray();
+                var safe = allPicks.Where(p => p.IncomeLoss == 0).ToArray();
                 var bestGold = safe.Select(p => p.Gold).DefaultIfEmpty(0).Max();
                 var bestIncome = safe.Select(p => p.Income).DefaultIfEmpty(0).Max();
                 var attrs = input.PlayerAttributes;
-                int Scaled(EncounterEffect p, string target) => p.Scaled.Where(x => x.Target == target).Sum(x => x.Resolve(attrs) ?? 0);
-                var unknownAmounts = picks.SelectMany(p => p.Scaled.Where(x => x.Resolve(attrs) == null).Select(x => x.Target)).Distinct().ToArray();
+                int Scaled(EncounterEffect p, string target) =>
+                    p.Scaled.Where(x => x.Target == target).Sum(x => x.Resolve(attrs) ?? 0);
+                var unknownAmounts = picks
+                    .SelectMany(p =>
+                        p.Scaled.Where(x => x.Resolve(attrs) == null).Select(x => x.Target)
+                    )
+                    .Distinct()
+                    .ToArray();
                 // Scaled gold and income are shown as facts only; the economy rules keep using the fixed amounts.
                 var scaledGold = safe.Select(p => Scaled(p, "Gold")).DefaultIfEmpty(0).Max();
                 var scaledIncome = safe.Select(p => Scaled(p, "Income")).DefaultIfEmpty(0).Max();
-                var health = picks.Select(p => p.MaxHealth + Scaled(p, "HealthMax")).DefaultIfEmpty(0).Max();
-                var regen = picks.Select(p => p.HealthRegen + Scaled(p, "HealthRegen")).DefaultIfEmpty(0).Max();
-                var eventXp = picks.Select(p => p.Experience + Scaled(p, "Experience")).DefaultIfEmpty(0).Max();
-                var upgrade = picks.Any(p => p.Upgrade);
+                var health = picks
+                    .Select(p => p.MaxHealth + Scaled(p, "HealthMax"))
+                    .DefaultIfEmpty(0)
+                    .Max();
+                var regen = picks
+                    .Select(p => p.HealthRegen + Scaled(p, "HealthRegen"))
+                    .DefaultIfEmpty(0)
+                    .Max();
+                var eventXp = picks
+                    .Select(p => p.Experience + Scaled(p, "Experience"))
+                    .DefaultIfEmpty(0)
+                    .Max();
+                var upgrade = allPicks.Any(p => p.Upgrade);
                 var offer = pool.Upgrades(candidate.Template);
-                int? eligible = offer == null ? null
-                    : offer.CardType == "Skill" ? input.SkillTiers?.Count(t => offer.FromTiers.Count == 0 || offer.FromTiers.Contains(TierName(t)))
-                    : input.OwnedTiers?.Count(t => offer.FromTiers.Count == 0 || offer.FromTiers.Contains(TierName(t)));
+                int? eligible =
+                    offer == null ? null
+                    : offer.CardType == "Skill"
+                        ? input.SkillTiers?.Count(t =>
+                            offer.FromTiers.Count == 0 || offer.FromTiers.Contains(TierName(t))
+                        )
+                    : input.OwnedTiers?.Count(t =>
+                        offer.FromTiers.Count == 0 || offer.FromTiers.Contains(TierName(t))
+                    );
                 var economy = bestGold > 0 || bestIncome > 0;
                 options.Add(
-                    new EncounterOption(candidate.Template, candidate.Instance, economy ? EncounterOptionKind.Economy : EncounterOptionKind.Other, null, 0, 0, null, facts?.Experience, bestGold > 0 ? bestGold : null, economy ? null : shop.Reason ?? gift.Reason ?? (facts == null ? "not_in_data" : "no_basis"))
+                    new EncounterOption(
+                        candidate.Template,
+                        candidate.Instance,
+                        economy ? EncounterOptionKind.Economy : EncounterOptionKind.Other,
+                        null,
+                        0,
+                        0,
+                        null,
+                        facts?.Experience,
+                        bestGold > 0 ? bestGold : null,
+                        economy
+                            ? null
+                            : shop.Reason
+                                ?? gift.Reason
+                                ?? (facts == null ? "not_in_data" : "no_basis")
+                    )
                     {
                         Income = bestIncome > 0 ? bestIncome : null,
                         MaxHealth = health > 0 ? health : null,
                         Upgrade = upgrade,
-                        UpgradeCards = upgrade && picks.Where(p => p.Upgrade).All(p => p.UpgradeAny) && input.OwnedTiers is { } owned ? owned.Count(t => t < 3) : null,
-                        Enchant = picks.Any(p => p.Enchant),
+                        UpgradeCards =
+                            upgrade
+                            && allPicks.Where(p => p.Upgrade).All(p => p.UpgradeAny)
+                            && input.OwnedTiers is { } owned
+                                ? owned.Count(t => t < 3)
+                                : null,
+                        Enchant = allPicks.Any(p => p.Enchant),
                         IncomeLoss = loss,
-                        MaxHealthShare = health > 0 && attrs != null && attrs.TryGetValue("HealthMax", out var hpMax) && hpMax > 0 ? (double)health / hpMax : null,
+                        MaxHealthShare =
+                            health > 0
+                            && attrs != null
+                            && attrs.TryGetValue("HealthMax", out var hpMax)
+                            && hpMax > 0
+                                ? (double)health / hpMax
+                                : null,
                         EventExperience = eventXp > 0 ? eventXp : null,
                         HealthRegen = regen > 0 ? regen : null,
+                        GivenItemKinds = pool.GivenItems(candidate.Template).Count,
+                        SpawnedItemKinds = picks
+                            .SelectMany(p => p.SpawnedCards)
+                            .Where(pool.IsItem)
+                            .Distinct()
+                            .Count(),
+                        Picks = picks
+                            .Select(p => new PickFact(
+                                p.MaxHealth + Scaled(p, "HealthMax"),
+                                p.HealthRegen + Scaled(p, "HealthRegen"),
+                                p.Experience + Scaled(p, "Experience"),
+                                p.Today
+                            ))
+                            .ToArray(),
                         UnknownAmounts = unknownAmounts,
                         Upgrades = offer,
                         UpgradeEligible = eligible,
@@ -386,68 +786,166 @@ public static class EncounterChoiceAdvisor
 
         // The next-shop average with the same wanted cards (3 offers, gold + income), as NextShopOdds.
         double? next = null;
-        if (basis != null && input.Rows is { } rows && gold is { } money && NextShopOdds.PickSet(rows, input.Day, input.Current) is { } set)
+        if (
+            basis != null
+            && input.Rows is { } rows
+            && gold is { } money
+            && NextShopOdds.PickSet(rows, input.Day, input.Current) is { } set
+        )
         {
             var have = money + (input.Income ?? 0);
-            next = NextShopOdds.Compute(
-                pool,
-                rows,
-                set,
-                state,
-                day => day == input.Day ? input.DayTiers : day == input.Day + 1 ? input.TomorrowTiers : null,
-                (card, tier) => wanted.Contains(card) && pool.BuyPrice(card, tier) is { } price && price <= have
-            )?.Average;
+            next = NextShopOdds
+                .Compute(
+                    pool,
+                    rows,
+                    set,
+                    state,
+                    day =>
+                        day == input.Day ? input.DayTiers
+                        : day == input.Day + 1 ? input.TomorrowTiers
+                        : null,
+                    (card, tier) =>
+                        wanted.Contains(card)
+                        && pool.BuyPrice(card, tier) is { } price
+                        && price <= have
+                )
+                ?.Average;
         }
 
-        var items = options.Select((o, i) => (o, i)).Where(x => x.o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && x.o.Chance != null).OrderByDescending(x => x.o.Chance).ToArray();
+        var items = options
+            .Select((o, i) => (o, i))
+            .Where(x =>
+                x.o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems
+                && x.o.Chance != null
+            )
+            .OrderByDescending(x => x.o.Chance)
+            .ToArray();
         var close = Threshold(table, "encounter_close", 0.05);
         if (basis == "HeroOrder")
         {
             var (orderPick, orderLow) = Order(options, table);
             return orderPick is { } op
-                ? new EncounterChoice(options, EncounterChoiceKind.PickItem, "S38", op, kinds, threshold, basis, null) { HideNumbers = true }
-                : new EncounterChoice(options, EncounterChoiceKind.NoBasis, "S39", null, kinds, threshold, basis, null) { HideNumbers = true, OrderLow = orderLow };
+                ? new EncounterChoice(
+                    options,
+                    EncounterChoiceKind.PickItem,
+                    "S38",
+                    op,
+                    kinds,
+                    threshold,
+                    basis,
+                    null
+                )
+                {
+                    HideNumbers = true,
+                }
+                : new EncounterChoice(
+                    options,
+                    EncounterChoiceKind.NoBasis,
+                    "S39",
+                    null,
+                    kinds,
+                    threshold,
+                    basis,
+                    null
+                )
+                {
+                    HideNumbers = true,
+                    OrderLow = orderLow,
+                };
         }
         // A best item below this (with rerolls when there are, else the first screen) is not suggested.
         var itemMinimum = Threshold(table, "encounter_item_minimum", 0.20);
         var best = items.FirstOrDefault();
         var runner = items.Length > 1 ? items[1] : default;
-        var economyBest = options.Select((o, i) => (o, i)).Where(x => x.o.Kind == EncounterOptionKind.Economy && !x.o.IncomeLoss).OrderByDescending(x => (x.o.Gold ?? 0) + 3 * (x.o.Income ?? 0)).ThenBy(x => x.i).ToArray();
+        var economyBest = options
+            .Select((o, i) => (o, i))
+            .Where(x => x.o.Kind == EncounterOptionKind.Economy && !x.o.IncomeLoss)
+            .OrderByDescending(x => (x.o.Gold ?? 0) + 3 * (x.o.Income ?? 0))
+            .ThenBy(x => x.i)
+            .ToArray();
         // With a place that gives gold, rerolls (which spend gold) are left out: the first screen is compared.
         var firstScreen = economyBest.Length > 0;
-        var low = items.Length > 0 && (firstScreen ? best.o.Chance : best.o.RerollChance ?? best.o.Chance) < itemMinimum;
+        var low =
+            items.Length > 0
+            && (firstScreen ? best.o.Chance : best.o.RerollChance ?? best.o.Chance) < itemMinimum;
         var known = new EncounterChoiceFacts(
             Monsters: options.Count > 0 && options.All(o => o.Kind == EncounterOptionKind.Monster),
-            Better: items.Length > 0 && !low && best.o.Chance > 0 && next is { } n1 && best.o.Chance >= n1,
+            Better: items.Length > 0
+                && !low
+                && best.o.Chance > 0
+                && next is { } n1
+                && best.o.Chance >= n1,
             Close: items.Length > 1 && best.o.Chance - runner.o.Chance < close,
-            Worse: items.Length > 0 && (low || best.o.Chance <= 0 || next is { } n2 && best.o.Chance < n2),
+            Worse: items.Length > 0
+                && (low || best.o.Chance <= 0 || next is { } n2 && best.o.Chance < n2),
             Economy: economyBest.Length > 0
         );
         var rule = table?.PickEncounter(known);
         if (rule == null)
-            return new EncounterChoice(options, EncounterChoiceKind.Unknown, "table-error", null, kinds, threshold, basis, next) { ItemMinimum = itemMinimum, FloorFirstScreen = firstScreen };
+            return new EncounterChoice(
+                options,
+                EncounterChoiceKind.Unknown,
+                "table-error",
+                null,
+                kinds,
+                threshold,
+                basis,
+                next
+            )
+            {
+                ItemMinimum = itemMinimum,
+                FloorFirstScreen = firstScreen,
+                WantedCount = wanted.Count,
+                BelowThreshold = below,
+            };
         int? pick = rule.Kind switch
         {
             EncounterChoiceKind.PickItem => best.i,
             EncounterChoiceKind.PickEconomy => economyBest[0].i,
             _ => null,
         };
-        return new EncounterChoice(options, rule.Kind, rule.Id, pick, kinds, threshold, basis, next, rule.Kind == EncounterChoiceKind.Close ? runner.i : null) { ItemMinimum = itemMinimum, FloorFirstScreen = firstScreen };
+        return new EncounterChoice(
+            options,
+            rule.Kind,
+            rule.Id,
+            pick,
+            kinds,
+            threshold,
+            basis,
+            next,
+            rule.Kind == EncounterChoiceKind.Close ? runner.i : null
+        )
+        {
+            ItemMinimum = itemMinimum,
+            FloorFirstScreen = firstScreen,
+            WantedCount = wanted.Count,
+            BelowThreshold = below,
+        };
     }
 
-    private static string T(string en, string ko) => L.Resolve(new LocalizedTextSet(en, en, null, en, en, ko, en));
+    private static string T(string en, string ko) =>
+        L.Resolve(new LocalizedTextSet(en, en, null, en, en, ko, en));
 
     private static string N(int value) => value.ToString(CultureInfo.InvariantCulture);
 
-    private static string F(string format, params object[] args) => string.Format(CultureInfo.InvariantCulture, format, args);
+    private static string F(string format, params object[] args) =>
+        string.Format(CultureInfo.InvariantCulture, format, args);
 
     private static string Percent(double chance) => N((int)Math.Round(chance * 100)) + "%";
 
-    private static string Trim(string text, int max = 40) => text.Length <= max ? text : text.Substring(0, max - 1) + "…";
+    private static string Trim(string text, int max = 40) =>
+        text.Length <= max ? text : text.Substring(0, max - 1) + "…";
 
     // The value written is the one compared with the floor (first screen when a gold-giving place is there).
     private static string LowText(EncounterOption best, double value, Func<Guid, string> nameOf) =>
-        F(T("every fitting-card chance is low (best: {0} {1})", "맞는 카드가 나올 확률이 모두 낮음(가장 높은 곳 {0} {1})"), nameOf(best.Template), Percent(value));
+        F(
+            T(
+                "every fitting-card chance is low (best: {0} {1})",
+                "맞는 카드가 나올 확률이 모두 낮음(가장 높은 곳 {0} {1})"
+            ),
+            nameOf(best.Template),
+            Percent(value)
+        );
 
     /// <summary>
     /// Whole-hero order mode (S38/S39). Shops against shops by order (gap at least encounter_close). Free
@@ -455,19 +953,46 @@ public static class EncounterChoiceAdvisor
     /// above the best free. Floor: a pick below encounter_item_minimum is not made (the 0-20% bin came out
     /// at 13% on the distinct showings); Low says every item chance was below it.
     /// </summary>
-    public static (int? Pick, bool Low) Order(IReadOnlyList<EncounterOption> options, ShopRules? table)
+    public static (int? Pick, bool Low) Order(
+        IReadOnlyList<EncounterOption> options,
+        ShopRules? table
+    )
     {
-        var items = options.Select((o, i) => (o, i)).Where(x => x.o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && x.o.Chance != null).OrderByDescending(x => x.o.Chance).ToArray();
+        var items = options
+            .Select((o, i) => (o, i))
+            .Where(x =>
+                x.o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems
+                && x.o.Chance != null
+            )
+            .OrderByDescending(x => x.o.Chance)
+            .ToArray();
         var close = Threshold(table, "encounter_close", 0.05);
         var floor = Threshold(table, "encounter_item_minimum", 0.20);
-        var shops = items.Where(x => x.o.Kind == EncounterOptionKind.Shop && x.o.Chance > 0).ToArray();
-        var frees = items.Where(x => x.o.Kind == EncounterOptionKind.FreeItems && x.o.Chance > 0).ToArray();
+        var shops = items
+            .Where(x => x.o.Kind == EncounterOptionKind.Shop && x.o.Chance > 0)
+            .ToArray();
+        var frees = items
+            .Where(x => x.o.Kind == EncounterOptionKind.FreeItems && x.o.Chance > 0)
+            .ToArray();
         int? pick = null;
-        if (frees.Length > 0 && (shops.Length == 0 || frees[0].o.Chance >= shops[0].o.Chance + Threshold(table, "hero_order_free_margin", 0.25)))
+        if (
+            frees.Length > 0
+            && (
+                shops.Length == 0
+                || frees[0].o.Chance
+                    >= shops[0].o.Chance + Threshold(table, "hero_order_free_margin", 0.25)
+            )
+        )
             pick = frees[0].i;
-        else if (shops.Length > 0
+        else if (
+            shops.Length > 0
             && (shops.Length == 1 || shops[0].o.Chance - shops[1].o.Chance >= close)
-            && (frees.Length == 0 || shops[0].o.Chance >= frees[0].o.Chance + Threshold(table, "hero_order_shop_margin", 0.05)))
+            && (
+                frees.Length == 0
+                || shops[0].o.Chance
+                    >= frees[0].o.Chance + Threshold(table, "hero_order_shop_margin", 0.05)
+            )
+        )
             pick = shops[0].i;
         var low = items.Length > 0 && items.All(x => (x.o.Chance ?? 0) < floor);
         if (pick is { } p && options[p].Chance < floor)
@@ -475,26 +1000,50 @@ public static class EncounterChoiceAdvisor
         return (pick, low);
     }
 
-    private static IReadOnlyList<string> FreeOverShopsLines(EncounterChoice choice, Func<Guid, string> nameOf)
+    private static IReadOnlyList<string> FreeOverShopsLines(
+        EncounterChoice choice,
+        Func<Guid, string> nameOf
+    )
     {
         var at = choice.Pick ?? choice.FreeOverShops ?? 0;
         var free = choice.Options[at];
         var noCard = choice.NothingAffordable
             ? T("no card the gold can buy", "지금 골드로 살 수 있는 카드가 없음")
             : T("no fitting card the gold can buy", "지금 골드로 살 맞는 카드가 없음");
-        var sells = free.Chance == 0
-            ? T("not a fitting card, sells for gold", "맞는 카드는 아님, 팔면 골드")
-            : T("a free item sells for gold", "무료 아이템은 팔아도 골드");
+        var sells =
+            free.Chance == 0
+                ? T("not a fitting card, sells for gold", "맞는 카드는 아님, 팔면 골드")
+                : T("a free item sells for gold", "무료 아이템은 팔아도 골드");
         string first;
         if (choice.Pick != null)
-            first = F(T("Suggest {0}", "{0} 추천"), nameOf(free.Template)) + " · " + noCard + ", " + sells;
+            first =
+                F(T("Suggest {0}", "{0} 추천"), nameOf(free.Template))
+                + " · "
+                + noCard
+                + ", "
+                + sells;
         else
         {
-            var unknown = choice.Options.Where(o => o.Kind is not (EncounterOptionKind.Shop or EncounterOptionKind.FreeItems)).Select(o => nameOf(o.Template)).ToArray();
-            first = F(T("Rather than the shops: {0}", "상점보다는 {0}"), nameOf(free.Template)) + " · " + noCard + ", " + sells + " · "
+            var unknown = choice
+                .Options.Where(o =>
+                    o.Kind is not (EncounterOptionKind.Shop or EncounterOptionKind.FreeItems)
+                )
+                .Select(o => nameOf(o.Template))
+                .ToArray();
+            first =
+                F(T("Rather than the shops: {0}", "상점보다는 {0}"), nameOf(free.Template))
+                + " · "
+                + noCard
+                + ", "
+                + sells
+                + " · "
                 + F(T("{0}: not comparable", "{0}: 비교 불가"), string.Join(", ", unknown));
         }
-        var parts = choice.Options.Select((o, i) => (o, i)).Where(x => x.i != at).Select(x => nameOf(x.o.Template) + ": " + Short(x.o, nameOf, choice.HideNumbers)).ToArray();
+        var parts = choice
+            .Options.Select((o, i) => (o, i))
+            .Where(x => x.i != at)
+            .Select(x => nameOf(x.o.Template) + ": " + Short(x.o, nameOf, choice.HideNumbers))
+            .ToArray();
         return parts.Length == 0 ? new[] { first } : new[] { first, string.Join(" · ", parts) };
     }
 
@@ -503,44 +1052,122 @@ public static class EncounterChoiceAdvisor
     /// tier the gold can buy, from 5%. Numbers only below 30% (the checked bins) and not in order mode;
     /// left out when the line would pass two 1080p lines.
     /// </summary>
-    private static string MergeFact(EncounterChoice choice, string line, Func<Guid, string> nameOf, bool hide)
+    private static string MergeFact(
+        EncounterChoice choice,
+        string line,
+        Func<Guid, string> nameOf,
+        bool hide
+    )
     {
-        var best = choice.Options.Where(o => o.Kind == EncounterOptionKind.Shop && o.MergeChance >= 0.05).OrderByDescending(o => o.MergeChance).FirstOrDefault();
+        var best = choice
+            .Options.Where(o => o.Kind == EncounterOptionKind.Shop && o.MergeChance >= 0.05)
+            .OrderByDescending(o => o.MergeChance)
+            .FirstOrDefault();
         if (best == null)
             return string.Empty;
-        var fact = " · " + (hide || best.MergeChance >= 0.30
-            ? F(T("a card to upgrade may show at {0}", "등급 올릴 카드가 나올 수 있음 {0}"), nameOf(best.Template))
-            : F(T("chance of a card to upgrade {0} {1}", "등급 올릴 카드가 나올 확률 {0} {1}"), nameOf(best.Template), Percent(best.MergeChance!.Value)));
-        return LineWrap.Wrap(line + fact, t => t.Length * 12f, 1920).Split('\n').Length <= 2 ? fact : string.Empty;
+        var fact =
+            " · "
+            + (
+                hide || best.MergeChance >= 0.30
+                    ? F(
+                        T("a card to upgrade may show at {0}", "등급 올릴 카드가 나올 수 있음 {0}"),
+                        nameOf(best.Template)
+                    )
+                    : F(
+                        T(
+                            "chance of a card to upgrade {0} {1}",
+                            "등급 올릴 카드가 나올 확률 {0} {1}"
+                        ),
+                        nameOf(best.Template),
+                        Percent(best.MergeChance!.Value)
+                    )
+            );
+        return LineWrap.Wrap(line + fact, t => t.Length * 12f, 1920).Split('\n').Length <= 2
+            ? fact
+            : string.Empty;
     }
 
-    private static IReadOnlyList<string> OrderLines(EncounterChoice choice, Func<Guid, string> nameOf)
+    private static IReadOnlyList<string> OrderLines(
+        EncounterChoice choice,
+        Func<Guid, string> nameOf
+    )
     {
         var basis = " · " + T("whole-hero basis", "영웅 전체 기준");
-        bool Item(EncounterOption o) => o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && o.Chance != null;
+        bool Item(EncounterOption o) =>
+            o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && o.Chance != null;
         var comparedCount = choice.Options.Count(Item);
         string first;
         if (choice.Pick is { } p && comparedCount <= 1)
         {
             // Nothing else was compared: "most likely" would be a comparison that was not made.
-            var others = choice.Options.Where((o, i) => i != p).Select(o => nameOf(o.Template)).ToArray();
-            first = F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[p].Template)) + " · " + T("a fitting card may show", "맞는 카드가 나올 가능성 있음") + basis
-                + (others.Length > 0 ? " · " + T("not compared", "비교 못 함") + ": " + string.Join(", ", others) : string.Empty);
+            var others = choice
+                .Options.Where((o, i) => i != p)
+                .Select(o => nameOf(o.Template))
+                .ToArray();
+            first =
+                F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[p].Template))
+                + " · "
+                + T("a fitting card may show", "맞는 카드가 나올 가능성 있음")
+                + basis
+                + (
+                    others.Length > 0
+                        ? " · " + T("not compared", "비교 못 함") + ": " + string.Join(", ", others)
+                        : string.Empty
+                );
             return new[] { first };
         }
-        first = choice.Pick is { } q
-            ? F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[q].Template)) + " · " + T("most likely to show a fitting card", "맞는 카드가 나올 가능성이 가장 큼") + basis
+        first =
+            choice.Pick is { } q
+                ? F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[q].Template))
+                    + " · "
+                    + T("most likely to show a fitting card", "맞는 카드가 나올 가능성이 가장 큼")
+                    + basis
             : choice.OrderLow
-                ? T("Cannot judge", "판단 불가") + " · " + T("every fitting-card chance is low", "맞는 카드가 나올 가능성이 모두 낮음") + basis
-                : T("Cannot judge", "판단 불가") + " · " + T("the candidates are too close to order", "후보끼리 차이가 작아 순서를 정할 수 없음") + basis;
+                ? T("Cannot judge", "판단 불가")
+                    + " · "
+                    + T("every fitting-card chance is low", "맞는 카드가 나올 가능성이 모두 낮음")
+                    + basis
+            : T("Cannot judge", "판단 불가")
+                + " · "
+                + T(
+                    "the candidates are too close to order",
+                    "후보끼리 차이가 작아 순서를 정할 수 없음"
+                )
+                + basis;
         if (choice.Pick == null)
             first += MergeFact(choice, first, nameOf, true);
-        var parts = choice.Options.Select((o, i) => (o, i)).Where(x => x.i != choice.Pick).Select(x => nameOf(x.o.Template) + ": " + Short(x.o, nameOf, true)).ToArray();
+        var parts = choice
+            .Options.Select((o, i) => (o, i))
+            .Where(x => x.i != choice.Pick)
+            .Select(x => nameOf(x.o.Template) + ": " + Short(x.o, nameOf, true))
+            .ToArray();
         return parts.Length == 0 ? new[] { first } : new[] { first, string.Join(" · ", parts) };
     }
 
+    // A 0 from the buy threshold (no card passes it) is not shown as 0%: the weak-fit chance or "no new fitting card".
+    private static string FitText(EncounterOption option, double chance)
+    {
+        if (chance > 0 || option.Wanted > 0)
+            return chance > 0
+                ? F(T("new fitting card {0}", "새 맞는 카드 {0}"), Percent(chance))
+                : T("no fitting card the gold can buy", "살 수 있는 맞는 카드 없음");
+        return option.WeakChance is { } w && w > 0
+            ? F(T("loosely fitting card {0}", "조금 맞는 카드 {0}"), Percent(w))
+            : T("no new fitting card", "새로 맞는 카드 없음");
+    }
+
+    // Upgrade of an owned card beside the new-card chance; 30% and over keeps its number hidden (merge rule).
+    private static string? MergeText(EncounterOption option) =>
+        option.MergeChance is not { } m || m < 0.05 ? null
+        : m >= 0.30 ? T("upgrade likely", "등급 올리기 가능성 높음")
+        : F(T("upgrade {0}", "등급 올리기 {0}"), Percent(m));
+
     /// <summary>What is known about one candidate, short (the badge above it and the second line).</summary>
-    public static string Short(EncounterOption option, Func<Guid, string>? nameOf = null, bool hideNumbers = false)
+    public static string Short(
+        EncounterOption option,
+        Func<Guid, string>? nameOf = null,
+        bool hideNumbers = false
+    )
     {
         if (hideNumbers && option.Kind is EncounterOptionKind.Shop)
             return T("shop", "상점");
@@ -550,15 +1177,32 @@ public static class EncounterChoiceAdvisor
         switch (option.Kind)
         {
             case EncounterOptionKind.Shop:
-                facts.Add(option.Chance is { } c ? F(T("fitting card {0}", "맞는 카드 {0}"), Percent(c)) : T("shop", "상점"));
-                if (option.RerollChance is { } r)
+                facts.Add(option.Chance is { } c ? FitText(option, c) : T("shop", "상점"));
+                if (option.RerollChance is { } r && option.Chance > 0)
                     facts.Add(F(T("with reroll {0}", "새로고침 포함 {0}"), Percent(r)));
+                if (MergeText(option) is { } m)
+                    facts.Add(m);
                 break;
             case EncounterOptionKind.FreeItems:
                 if (option.FixedCard is { } fixedCard && nameOf != null && option.Chance is { } fc)
-                    facts.Add(T("free", "무료") + ", " + nameOf(fixedCard) + ": " + (fc > 0 ? T("fitting card", "맞는 카드") : T("not a fitting card", "맞는 카드 아님")));
+                    facts.Add(
+                        T("free", "무료")
+                            + ", "
+                            + nameOf(fixedCard)
+                            + ": "
+                            + (
+                                fc > 0
+                                    ? T("fitting card", "맞는 카드")
+                                    : T("not a fitting card", "맞는 카드 아님")
+                            )
+                    );
                 else
-                    facts.Add(T("free", "무료") + (option.Chance is { } f ? ", " + F(T("fitting card {0}", "맞는 카드 {0}"), Percent(f)) : string.Empty));
+                    facts.Add(
+                        T("free", "무료")
+                            + (option.Chance is { } f ? ", " + FitText(option, f) : string.Empty)
+                    );
+                if (MergeText(option) is { } fm)
+                    facts.Add(fm);
                 break;
             case EncounterOptionKind.PaidItems:
                 facts.Add(T("items · price unknown", "아이템 · 가격 모름"));
@@ -578,37 +1222,113 @@ public static class EncounterChoiceAdvisor
                     facts.Add(F(T("gold +{0}", "골드 +{0}"), N(eg)));
                 if (option.Income is { } ei)
                     facts.Add(F(T("income +{0}", "수입 +{0}"), N(ei)));
-                if (option.MaxHealth is { } hp)
-                    facts.Add(F(T("max health +{0}", "최대 체력 +{0}"), N(hp)) + (option.MaxHealthShare is { } share ? $" (+{share * 100:0.0}%)" : string.Empty));
-                if (option.ScaledGold is { } sg)
-                    facts.Add(F(T("gold +{0}", "골드 +{0}"), N(sg)));
-                if (option.ScaledIncome is { } si)
-                    facts.Add(F(T("income +{0}", "수입 +{0}"), N(si)));
-                if (option.HealthRegen is { } rg)
-                    facts.Add(F(T("health regen +{0}", "체력 재생 +{0}"), N(rg)));
-                if (option.EventExperience is { } ex)
-                    facts.Add(F(T("{0} xp", "경험치 {0}"), N(ex)));
+                // One pick is taken: values from different picks are joined as "A / B (one of)".
+                var hpMax =
+                    option.MaxHealth is { } h0 && option.MaxHealthShare is { } sh0 && h0 > 0
+                        ? h0 / sh0
+                        : (double?)null;
+                string? PickText(PickFact p)
+                {
+                    var bits = new List<string>();
+                    if (p.MaxHealth > 0)
+                        bits.Add(
+                            F(T("max health +{0}", "최대 체력 +{0}"), N(p.MaxHealth))
+                                + (
+                                    hpMax is { } hm
+                                        ? $" (+{p.MaxHealth / hm * 100:0.0}%)"
+                                        : string.Empty
+                                )
+                        );
+                    if (p.HealthRegen > 0)
+                        bits.Add(F(T("health regen +{0}", "체력 재생 +{0}"), N(p.HealthRegen)));
+                    if (p.Experience > 0)
+                        bits.Add(F(T("{0} xp", "경험치 {0}"), N(p.Experience)));
+                    if (bits.Count == 0)
+                        return null;
+                    return (p.Today ? T("today only ", "오늘만 ") : string.Empty)
+                        + string.Join(", ", bits);
+                }
+                var pickTexts = option
+                    .Picks.Select(PickText)
+                    .Where(x => x != null)
+                    .Distinct()
+                    .ToArray();
+                if (
+                    pickTexts.Length == 1
+                    && option.Picks.Count(p => PickText(p) != null) == option.Picks.Count
+                )
+                    facts.Add(pickTexts[0]!);
+                else if (pickTexts.Length >= 1)
+                    facts.Add(
+                        string.Join(" / ", pickTexts)
+                            + (option.Picks.Count > 1 ? T(" (one of)", " 중 하나") : string.Empty)
+                    );
+                if (option.GivenItemKinds > 0)
+                    facts.Add(
+                        F(
+                            T(
+                                "free items from {0} kinds, value unknown",
+                                "무료 아이템({0}종 중), 값 모름"
+                            ),
+                            N(option.GivenItemKinds)
+                        )
+                    );
+                if (option.SpawnedItemKinds > 0)
+                    facts.Add(
+                        F(
+                            T(
+                                "items from {0} kinds, value unknown",
+                                "아이템 받기({0}종 중), 값 모름"
+                            ),
+                            N(option.SpawnedItemKinds)
+                        )
+                    );
                 foreach (var what in option.UnknownAmounts)
-                    facts.Add(what switch
-                    {
-                        "HealthMax" => T("max health: value unknown", "최대 체력: 값 모름"),
-                        "Gold" => T("gold: value unknown", "골드: 값 모름"),
-                        "Income" => T("income: value unknown", "수입: 값 모름"),
-                        "HealthRegen" => T("health regen: value unknown", "체력 재생: 값 모름"),
-                        _ => T("xp: value unknown", "경험치: 값 모름"),
-                    });
+                    facts.Add(
+                        what switch
+                        {
+                            "HealthMax" => T("max health: value unknown", "최대 체력: 값 모름"),
+                            "Gold" => T("gold: value unknown", "골드: 값 모름"),
+                            "Income" => T("income: value unknown", "수입: 값 모름"),
+                            "HealthRegen" => T("health regen: value unknown", "체력 재생: 값 모름"),
+                            _ => T("xp: value unknown", "경험치: 값 모름"),
+                        }
+                    );
                 // Upgraded copies of my own cards; the price is not in the data read here.
                 if (option.Upgrades is { } up)
                 {
-                    var shown = option.UpgradeEligible is { } el ? Math.Min(el, up.MaxShown) : up.MaxShown;
-                    facts.Add(up.CardType == "Skill"
-                        ? option.UpgradeEligible == 0
-                            ? T("no skill to upgrade", "올릴 스킬 없음")
-                            : F(T("upgrade one of {0} of my skills, cost unknown", "내 스킬 {0}개 중 하나 등급 올리기, 비용 값 모름"), N(shown))
-                        : F(T("upgrade one of {0} of my items, cost unknown", "내 아이템 {0}개 중 하나 등급 올리기, 비용 값 모름"), N(shown)));
+                    var shown = option.UpgradeEligible is { } el
+                        ? Math.Min(el, up.MaxShown)
+                        : up.MaxShown;
+                    facts.Add(
+                        up.CardType == "Skill"
+                            ? option.UpgradeEligible == 0
+                                ? T("no skill to upgrade", "올릴 스킬 없음")
+                                : F(
+                                    T(
+                                        "upgrade one of {0} of my skills, cost unknown",
+                                        "내 스킬 {0}개 중 하나 등급 올리기, 비용 값 모름"
+                                    ),
+                                    N(shown)
+                                )
+                            : F(
+                                T(
+                                    "upgrade one of {0} of my items, cost unknown",
+                                    "내 아이템 {0}개 중 하나 등급 올리기, 비용 값 모름"
+                                ),
+                                N(shown)
+                            )
+                    );
                 }
                 if (option.Upgrade)
-                    facts.Add(T("upgrade", "등급 올리기") + (option.UpgradeCards is { } u ? F(T(" ({0} of my cards)", " (내 카드 {0}장 해당)"), N(u)) : string.Empty));
+                    facts.Add(
+                        T("upgrade", "등급 올리기")
+                            + (
+                                option.UpgradeCards is { } u
+                                    ? F(T(" ({0} of my cards)", " (내 카드 {0}장 해당)"), N(u))
+                                    : string.Empty
+                            )
+                    );
                 if (option.Enchant)
                     facts.Add(T("enchant", "강화"));
                 if (option.IncomeLoss)
@@ -625,42 +1345,109 @@ public static class EncounterChoiceAdvisor
     /// At most two lines: the suggestion (or why not) with its numbers, then every candidate's facts;
     /// after a suggestion the candidates it was not compared with are named as such.
     /// </summary>
-    public static IReadOnlyList<string> Describe(EncounterChoice choice, Func<Guid, string> nameOf, Func<Guid, string?>? describe = null)
+    public static IReadOnlyList<string> Describe(
+        EncounterChoice choice,
+        Func<Guid, string> nameOf,
+        Func<Guid, string?>? describe = null
+    )
     {
         if (choice.Rule == "S42")
             return FreeOverShopsLines(choice, nameOf);
         if (choice.HideNumbers)
             return OrderLines(choice, nameOf);
-        var hero = choice.Basis == "Hero" ? " · " + T("whole-hero basis", "영웅 전체 기준") : string.Empty;
+        var hero =
+            choice.Basis == "Hero" ? " · " + T("whole-hero basis", "영웅 전체 기준") : string.Empty;
         // The next-shops average is not shown (the same odds ran low: 50 shops, predicted 15%, seen 32%, 95% 20-46%).
         var nextText = string.Empty;
         string first;
         switch (choice.Kind)
         {
             case EncounterChoiceKind.PickItem when choice.Pick is { } i:
-                first = F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[i].Template)) + " · " + Short(choice.Options[i], nameOf) + nextText + hero;
+                first =
+                    F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[i].Template))
+                    + " · "
+                    + Short(choice.Options[i], nameOf)
+                    + nextText
+                    + hero;
                 break;
             case EncounterChoiceKind.PickEconomy when choice.Pick is { } e:
-                var top = choice.Options.Where(o => o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && o.Chance != null).OrderByDescending(o => o.Chance).FirstOrDefault();
-                first = F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[e].Template)) + " · " + Short(choice.Options[e])
-                    + (top == null ? string.Empty
-                        : top.Chance <= 0 ? " · " + T("no fitting card the gold can buy", "살 수 있는 맞는 카드 없음")
-                        : choice.FloorValue(top) < choice.ItemMinimum ? " · " + LowText(top, choice.FloorValue(top), nameOf)
-                        : " · " + F(T("best item chance {0} below the next shops", "아이템 최고 {0}가 다음 상점보다 낮음"), Percent(top.Chance!.Value)) + nextText)
+                var top = choice
+                    .Options.Where(o =>
+                        o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems
+                        && o.Chance != null
+                    )
+                    .OrderByDescending(o => o.Chance)
+                    .FirstOrDefault();
+                first =
+                    F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[e].Template))
+                    + " · "
+                    + Short(choice.Options[e])
+                    + (
+                        top == null ? string.Empty
+                        : top.Chance <= 0
+                            ? " · "
+                                + T("no fitting card the gold can buy", "살 수 있는 맞는 카드 없음")
+                        : choice.FloorValue(top) < choice.ItemMinimum
+                            ? " · " + LowText(top, choice.FloorValue(top), nameOf)
+                        : " · "
+                            + F(
+                                T(
+                                    "best item chance {0} below the next shops",
+                                    "아이템 최고 {0}가 다음 상점보다 낮음"
+                                ),
+                                Percent(top.Chance!.Value)
+                            )
+                            + nextText
+                    )
                     + hero;
                 break;
             case EncounterChoiceKind.Close when choice.Pick == null:
-                var items = choice.Options.Where(o => o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && o.Chance != null).OrderByDescending(o => o.Chance).Take(2).ToArray();
-                first = T("Cannot judge", "판단 불가") + " · " + F(T("{0} {1} and {2} {3} are close", "{0} {1}와 {2} {3}가 비슷함"), nameOf(items[0].Template), Percent(items[0].Chance!.Value), nameOf(items[1].Template), Percent(items[1].Chance!.Value)) + hero;
+                var items = choice
+                    .Options.Where(o =>
+                        o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems
+                        && o.Chance != null
+                    )
+                    .OrderByDescending(o => o.Chance)
+                    .Take(2)
+                    .ToArray();
+                first =
+                    T("Cannot judge", "판단 불가")
+                    + " · "
+                    + F(
+                        T("{0} {1} and {2} {3} are close", "{0} {1}와 {2} {3}가 비슷함"),
+                        nameOf(items[0].Template),
+                        Percent(items[0].Chance!.Value),
+                        nameOf(items[1].Template),
+                        Percent(items[1].Chance!.Value)
+                    )
+                    + hero;
                 break;
             case EncounterChoiceKind.MonsterOnly:
-                first = T("Cannot judge · monsters only (rewards shown)", "판단 불가 · 몬스터만 있음(보상만 표시)");
+                first = T(
+                    "Cannot judge · monsters only (rewards shown)",
+                    "판단 불가 · 몬스터만 있음(보상만 표시)"
+                );
                 break;
             case EncounterChoiceKind.NoBasis:
-                var bestItem = choice.Options.Where(o => o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && o.Chance > 0).OrderByDescending(choice.FloorValue).FirstOrDefault();
-                first = bestItem != null && choice.FloorValue(bestItem) < choice.ItemMinimum
-                    ? T("Cannot judge", "판단 불가") + " · " + LowText(bestItem, choice.FloorValue(bestItem), nameOf) + hero
-                    : T("Cannot judge · no basis to compare these candidates", "판단 불가 · 이 후보들을 비교할 근거 없음") + nextText + hero;
+                var bestItem = choice
+                    .Options.Where(o =>
+                        o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems
+                        && o.Chance > 0
+                    )
+                    .OrderByDescending(choice.FloorValue)
+                    .FirstOrDefault();
+                first =
+                    bestItem != null && choice.FloorValue(bestItem) < choice.ItemMinimum
+                        ? T("Cannot judge", "판단 불가")
+                            + " · "
+                            + LowText(bestItem, choice.FloorValue(bestItem), nameOf)
+                            + hero
+                        : T(
+                            "Cannot judge · no basis to compare these candidates",
+                            "판단 불가 · 이 후보들을 비교할 근거 없음"
+                        )
+                            + nextText
+                            + hero;
                 first += MergeFact(choice, first, nameOf, false);
                 break;
             default:
@@ -674,7 +1461,11 @@ public static class EncounterChoiceAdvisor
             var o = choice.Options[i];
             if (i == choice.Pick)
                 continue;
-            var numbered = o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems or EncounterOptionKind.Economy;
+            var numbered =
+                o.Kind
+                is EncounterOptionKind.Shop
+                    or EncounterOptionKind.FreeItems
+                    or EncounterOptionKind.Economy;
             if (choice.Pick != null && !numbered)
                 compared.Add(nameOf(o.Template));
             else

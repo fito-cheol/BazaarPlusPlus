@@ -3,18 +3,35 @@ using Newtonsoft.Json.Linq;
 namespace BazaarPlusPlus.Game.ChoiceGuide;
 
 /// <summary>A board item as the game shows it now: template, tier (0 Bronze .. 4 Legendary) and current attributes.</summary>
-public sealed record PowerCard(Guid Template, int Tier, IReadOnlyDictionary<string, double> Attributes);
+public sealed record PowerCard(
+    Guid Template,
+    int Tier,
+    IReadOnlyDictionary<string, double> Attributes
+);
 
 /// <summary>An owned skill: template and tier (0 Bronze .. 4 Legendary).</summary>
 public sealed record PowerSkill(Guid Template, int Tier);
 
-public sealed record PowerInput(string Hero, int Day, int Level, int MaxHealth, IReadOnlyList<PowerCard> Board, IReadOnlyList<PowerSkill> Skills);
+public sealed record PowerInput(
+    string Hero,
+    int Day,
+    int Level,
+    int MaxHealth,
+    IReadOnlyList<PowerCard> Board,
+    IReadOnlyList<PowerSkill> Skills
+);
 
 /// <summary>
 /// Change kind ("max_health", "skill_upgrade", "grandmaster"), the offense and defense changes in percent and their sum
 /// (first-order: small changes add), and why parts could not be worked out (each entry one skill or card).
 /// </summary>
-public sealed record PowerResult(string Kind, double OffensePercent, double DefensePercent, double TotalPercent, IReadOnlyList<string> Unsolved)
+public sealed record PowerResult(
+    string Kind,
+    double OffensePercent,
+    double DefensePercent,
+    double TotalPercent,
+    IReadOnlyList<string> Unsolved
+)
 {
     /// <summary>Grandmaster: upgrade pairs counted and pairs left out because a skill in them could not be worked out.</summary>
     public int Pairs { get; init; }
@@ -35,14 +52,37 @@ public static class PowerEstimate
     /// <summary>Seconds of shield and heal counted into defense (a fixed assumption, not measured).</summary>
     public const double Horizon = 20;
 
-    private static readonly string[] TierNames = { "Bronze", "Silver", "Gold", "Diamond", "Legendary" };
-    private static readonly string[] Handled = { "DamageAmount", "BurnApplyAmount", "PoisonApplyAmount", "ShieldApplyAmount", "HealAmount", "RegenApplyAmount", "CritChance", "Multicast", "PercentCooldownReduction", "FlatCooldownReduction", "CooldownMax" };
+    private static readonly string[] TierNames =
+    {
+        "Bronze",
+        "Silver",
+        "Gold",
+        "Diamond",
+        "Legendary",
+    };
+    private static readonly string[] Handled =
+    {
+        "DamageAmount",
+        "BurnApplyAmount",
+        "PoisonApplyAmount",
+        "ShieldApplyAmount",
+        "HealAmount",
+        "RegenApplyAmount",
+        "CritChance",
+        "Multicast",
+        "PercentCooldownReduction",
+        "FlatCooldownReduction",
+        "CooldownMax",
+    };
 
-    private static double A(IReadOnlyDictionary<string, double> a, string k, double d = 0) => a.TryGetValue(k, out var v) ? v : d;
+    private static double A(IReadOnlyDictionary<string, double> a, string k, double d = 0) =>
+        a.TryGetValue(k, out var v) ? v : d;
 
-    private static double Cooldown(IReadOnlyDictionary<string, double> a) => Math.Max(0.5, A(a, "CooldownMax") / 1000.0);
+    private static double Cooldown(IReadOnlyDictionary<string, double> a) =>
+        Math.Max(0.5, A(a, "CooldownMax") / 1000.0);
 
-    public static double Offense(IEnumerable<PowerCard> board) => board.Sum(c => OffenseOf(c.Attributes));
+    public static double Offense(IEnumerable<PowerCard> board) =>
+        board.Sum(c => OffenseOf(c.Attributes));
 
     private static double OffenseOf(IReadOnlyDictionary<string, double> a)
     {
@@ -50,7 +90,9 @@ public static class PowerEstimate
             return 0;
         var multicast = Math.Max(1, A(a, "Multicast", 1));
         var crit = 1 + Math.Clamp(A(a, "CritChance"), 0, 100) / 100.0;
-        return ((A(a, "DamageAmount") * crit) + A(a, "BurnApplyAmount") + A(a, "PoisonApplyAmount")) * multicast / Cooldown(a);
+        return ((A(a, "DamageAmount") * crit) + A(a, "BurnApplyAmount") + A(a, "PoisonApplyAmount"))
+            * multicast
+            / Cooldown(a);
     }
 
     private static double SustainOf(IReadOnlyDictionary<string, double> a)
@@ -58,10 +100,13 @@ public static class PowerEstimate
         if (A(a, "CooldownMax") <= 0)
             return 0;
         var multicast = Math.Max(1, A(a, "Multicast", 1));
-        return (A(a, "ShieldApplyAmount") + A(a, "HealAmount") + A(a, "RegenApplyAmount")) * multicast / Cooldown(a);
+        return (A(a, "ShieldApplyAmount") + A(a, "HealAmount") + A(a, "RegenApplyAmount"))
+            * multicast
+            / Cooldown(a);
     }
 
-    public static double Defense(int maxHealth, IEnumerable<PowerCard> board) => maxHealth + board.Sum(c => SustainOf(c.Attributes)) * Horizon;
+    public static double Defense(int maxHealth, IEnumerable<PowerCard> board) =>
+        maxHealth + board.Sum(c => SustainOf(c.Attributes)) * Horizon;
 
     /// <summary>Max health + amount (Snack Time).</summary>
     public static PowerResult MaxHealth(PowerInput input, int amount)
@@ -78,7 +123,10 @@ public static class PowerEstimate
         var changed = Apply(pool, input, skill, unsolved);
         if (changed == null)
             return new PowerResult("skill_upgrade", 0, 0, 0, unsolved);
-        double o0 = Offense(input.Board), o1 = Offense(changed), d0 = Defense(input.MaxHealth, input.Board), d1 = Defense(input.MaxHealth, changed);
+        double o0 = Offense(input.Board),
+            o1 = Offense(changed),
+            d0 = Defense(input.MaxHealth, input.Board),
+            d1 = Defense(input.MaxHealth, changed);
         var off = o0 > 0 ? 100 * (o1 - o0) / o0 : 0;
         var def = d0 > 0 ? 100 * (d1 - d0) / d0 : 0;
         return new PowerResult("skill_upgrade", off, def, off + def, unsolved);
@@ -89,7 +137,12 @@ public static class PowerEstimate
     /// one's gain (one eligible skill: its gain). Pairs with a skill not worked out are left out and counted.
     /// Gold below the price (when both are known) gives 0.
     /// </summary>
-    public static PowerResult Grandmaster(MerchantPool pool, PowerInput input, int? gold = null, int? price = null)
+    public static PowerResult Grandmaster(
+        MerchantPool pool,
+        PowerInput input,
+        int? gold = null,
+        int? price = null
+    )
     {
         if (gold is { } g && price is { } p && g < p)
             return new PowerResult("grandmaster", 0, 0, 0, new[] { "gold below price" });
@@ -101,17 +154,39 @@ public static class PowerEstimate
         int left = 0;
         if (eligible.Count == 1)
         {
-            if (Solved(0)) pairs.Add(gains[0]); else left++;
+            if (Solved(0))
+                pairs.Add(gains[0]);
+            else
+                left++;
         }
         for (var i = 0; i < eligible.Count; i++)
-            for (var j = i + 1; j < eligible.Count; j++)
+        for (var j = i + 1; j < eligible.Count; j++)
+        {
+            if (!Solved(i) || !Solved(j))
             {
-                if (!Solved(i) || !Solved(j)) { left++; continue; }
-                pairs.Add(gains[i].TotalPercent >= gains[j].TotalPercent ? gains[i] : gains[j]);
+                left++;
+                continue;
             }
+            pairs.Add(gains[i].TotalPercent >= gains[j].TotalPercent ? gains[i] : gains[j]);
+        }
         if (pairs.Count == 0)
-            return new PowerResult("grandmaster", 0, 0, 0, unsolved.Count > 0 ? unsolved : new List<string> { "no eligible skill" }) { PairsLeftOut = left };
-        return new PowerResult("grandmaster", pairs.Average(x => x.OffensePercent), pairs.Average(x => x.DefensePercent), pairs.Average(x => x.TotalPercent), unsolved)
+            return new PowerResult(
+                "grandmaster",
+                0,
+                0,
+                0,
+                unsolved.Count > 0 ? unsolved : new List<string> { "no eligible skill" }
+            )
+            {
+                PairsLeftOut = left,
+            };
+        return new PowerResult(
+            "grandmaster",
+            pairs.Average(x => x.OffensePercent),
+            pairs.Average(x => x.DefensePercent),
+            pairs.Average(x => x.TotalPercent),
+            unsolved
+        )
         {
             Pairs = pairs.Count,
             PairsLeftOut = left,
@@ -119,7 +194,12 @@ public static class PowerEstimate
     }
 
     // The board after the skill moves up one tier, or null when nothing can be worked out.
-    private static List<PowerCard>? Apply(MerchantPool pool, PowerInput input, PowerSkill skill, List<string> unsolved)
+    private static List<PowerCard>? Apply(
+        MerchantPool pool,
+        PowerInput input,
+        PowerSkill skill,
+        List<string> unsolved
+    )
     {
         var name = skill.Template.ToString()[..8];
         if (pool.SkillData(skill.Template) is not { } data || skill.Tier < 0 || skill.Tier >= 4)
@@ -129,9 +209,17 @@ public static class PowerEstimate
         }
         var now = TierAttributes(data, skill.Tier);
         var next = TierAttributes(data, skill.Tier + 1);
-        var board = input.Board.Select(c => c with { Attributes = new Dictionary<string, double>(c.Attributes) }).ToList();
+        var board = input
+            .Board.Select(c => c with { Attributes = new Dictionary<string, double>(c.Attributes) })
+            .ToList();
         var any = false;
-        foreach (var aura in (data["Auras"] as JObject)?.Properties().Select(p => p.Value).OfType<JObject>() ?? Enumerable.Empty<JObject>())
+        foreach (
+            var aura in (data["Auras"] as JObject)
+                ?.Properties()
+                .Select(p => p.Value)
+                .OfType<JObject>()
+                ?? Enumerable.Empty<JObject>()
+        )
         {
             var action = aura["Action"] as JObject;
             if ((string?)action?["$type"] != "TAuraActionCardModifyAttribute")
@@ -155,7 +243,12 @@ public static class PowerEstimate
                 unsolved.Add($"{name}: {attr}");
                 continue;
             }
-            var sign = (string?)action["Operation"] switch { "Add" => 1, "Subtract" => -1, _ => 0 };
+            var sign = (string?)action["Operation"] switch
+            {
+                "Add" => 1,
+                "Subtract" => -1,
+                _ => 0,
+            };
             if (sign == 0)
             {
                 unsolved.Add($"{name}: operation {(string?)action["Operation"]}");
@@ -178,7 +271,8 @@ public static class PowerEstimate
         return any || unsolved.Count == 0 ? board : null;
     }
 
-    private static bool TierDiffers(Dictionary<string, double> a, Dictionary<string, double> b) => a.Keys.Union(b.Keys).Any(k => A(a, k) != A(b, k));
+    private static bool TierDiffers(Dictionary<string, double> a, Dictionary<string, double> b) =>
+        a.Keys.Union(b.Keys).Any(k => A(a, k) != A(b, k));
 
     private static Dictionary<string, double> TierAttributes(JObject data, int tier)
     {
@@ -192,12 +286,19 @@ public static class PowerEstimate
         return result;
     }
 
-    private static double? Delta(JObject? value, Dictionary<string, double> now, Dictionary<string, double> next)
+    private static double? Delta(
+        JObject? value,
+        Dictionary<string, double> now,
+        Dictionary<string, double> next
+    )
     {
         var type = (string?)value?["$type"];
         if (type == "TFixedValue")
             return 0;
-        if (type != "TReferenceValueCardAttribute" || (string?)value!["Target"]?["$type"] != "TTargetCardSelf")
+        if (
+            type != "TReferenceValueCardAttribute"
+            || (string?)value!["Target"]?["$type"] != "TTargetCardSelf"
+        )
             return null;
         var key = (string?)value["AttributeType"];
         if (key == null)
@@ -205,7 +306,10 @@ public static class PowerEstimate
         var d = A(next, key) - A(now, key);
         if (value["Modifier"] is JObject m)
         {
-            if ((string?)m["ModifyMode"] != "Multiply" || (string?)m["Value"]?["$type"] != "TFixedValue")
+            if (
+                (string?)m["ModifyMode"] != "Multiply"
+                || (string?)m["Value"]?["$type"] != "TFixedValue"
+            )
                 return null;
             d *= (double)m["Value"]!["Value"]!;
         }
@@ -229,18 +333,29 @@ public static class PowerEstimate
     }
 
     // The player's own board items an aura targets, or null with why.
-    private static List<PowerCard>? Targets(MerchantPool pool, List<PowerCard> board, JObject? target, out string why)
+    private static List<PowerCard>? Targets(
+        MerchantPool pool,
+        List<PowerCard> board,
+        JObject? target,
+        out string why
+    )
     {
         why = "";
         switch ((string?)target?["$type"])
         {
-            case "TTargetCardSection" when (string?)target!["TargetSection"] is "SelfHand" or "SelfBoard":
+            case "TTargetCardSection"
+                when (string?)target!["TargetSection"] is "SelfHand" or "SelfBoard":
                 var list = new List<PowerCard>();
                 foreach (var c in board)
                 {
                     var m = Matches(pool, c, target["Conditions"] as JObject);
-                    if (m == null) { why = "condition"; return null; }
-                    if (m.Value) list.Add(c);
+                    if (m == null)
+                    {
+                        why = "condition";
+                        return null;
+                    }
+                    if (m.Value)
+                        list.Add(c);
                 }
                 return list;
             case "TTargetCardSelf":
@@ -259,16 +374,33 @@ public static class PowerEstimate
         switch ((string?)cond["$type"])
         {
             case "TCardConditionalAnd":
-                var all = (cond["Conditions"] as JArray)?.OfType<JObject>().Select(c => Matches(pool, card, c)).ToList() ?? new();
+                var all =
+                    (cond["Conditions"] as JArray)
+                        ?.OfType<JObject>()
+                        .Select(c => Matches(pool, card, c))
+                        .ToList()
+                    ?? new();
                 return all.Any(x => x == null) ? null : all.All(x => x == true);
             case "TCardConditionalOr":
-                var any = (cond["Conditions"] as JArray)?.OfType<JObject>().Select(c => Matches(pool, card, c)).ToList() ?? new();
-                return any.Any(x => x == true) ? true : any.Any(x => x == null) ? null : false;
+                var any =
+                    (cond["Conditions"] as JArray)
+                        ?.OfType<JObject>()
+                        .Select(c => Matches(pool, card, c))
+                        .ToList()
+                    ?? new();
+                return any.Any(x => x == true) ? true
+                    : any.Any(x => x == null) ? null
+                    : false;
             case "TCardConditionalTag":
             case "TCardConditionalHiddenTag":
                 var have = (string?)cond["$type"] == "TCardConditionalTag" ? tags : hidden;
-                var want = (cond["Tags"] as JArray)?.Select(t => (string?)t).Where(t => t != null).ToList() ?? new();
-                var r = (string?)cond["Operator"] == "All" ? want.All(have.Contains) : want.Any(have.Contains);
+                var want =
+                    (cond["Tags"] as JArray)?.Select(t => (string?)t).Where(t => t != null).ToList()
+                    ?? new();
+                var r =
+                    (string?)cond["Operator"] == "All"
+                        ? want.All(have.Contains)
+                        : want.Any(have.Contains);
                 return cond["IsNot"]?.Type == JTokenType.Boolean && (bool)cond["IsNot"]! ? !r : r;
             case "TCardConditionalCanCrit":
                 return A(card.Attributes, "DamageAmount") > 0;

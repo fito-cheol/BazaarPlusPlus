@@ -28,7 +28,14 @@ public enum MerchantPoolKind
 }
 
 /// <summary>Encounter card facts from the data: its type, whether the pick is free, and the amounts it names.</summary>
-public sealed record EncounterFacts(string? Type, bool Free, int? Experience, int? CombatGold, int? CombatExperience, int? Limit)
+public sealed record EncounterFacts(
+    string? Type,
+    bool Free,
+    int? Experience,
+    int? CombatGold,
+    int? CombatExperience,
+    int? Limit
+)
 {
     /// <summary>RerollRules of the selection (merchants): allowed rerolls, first cost, cost increase.</summary>
     public int Rerolls { get; init; }
@@ -46,16 +53,32 @@ public sealed record EncounterFacts(string? Type, bool Free, int? Experience, in
 /// fixed gold, income and max health, and whether it upgrades or enchants cards. Amounts that are not
 /// a fixed number in the data are not read (left at 0, <see cref="Unread"/> set).
 /// </summary>
-public sealed record EncounterEffect(Guid Card, int Gold, int Income, int IncomeLoss, int MaxHealth, bool Upgrade, bool UpgradeAny, bool Enchant, bool Unread)
+public sealed record EncounterEffect(
+    Guid Card,
+    int Gold,
+    int Income,
+    int IncomeLoss,
+    int MaxHealth,
+    bool Upgrade,
+    bool UpgradeAny,
+    bool Enchant,
+    bool Unread
+)
 {
     /// <summary>Fixed experience from the card's abilities (not ExperienceAwardUponSelection).</summary>
     public int Experience { get; init; }
+
+    /// <summary>The attribute change lasts only until the end of the day (Duration UntilEndOfDay: Jules' Cafe Relax).</summary>
+    public bool Today { get; init; }
 
     /// <summary>Fixed health regeneration from the abilities (Regenerative Tincture).</summary>
     public int HealthRegen { get; init; }
 
     /// <summary>Amounts that scale with a player attribute (Snack Time: max health + Level × 20).</summary>
     public IReadOnlyList<ScaledAmount> Scaled { get; init; } = Array.Empty<ScaledAmount>();
+
+    /// <summary>Card ids an ability spawns or deals from a fixed id list (Gumball Machine: four gumballs).</summary>
+    public IReadOnlyList<Guid> SpawnedCards { get; init; } = Array.Empty<Guid>();
 
     /// <summary>Action types in the abilities that are not read (for counting why an event shows no facts).</summary>
     public IReadOnlyList<string> OtherActions { get; init; } = Array.Empty<string>();
@@ -65,7 +88,14 @@ public sealed record EncounterEffect(Guid Card, int Gold, int Income, int Income
 /// Target attribute (Gold, Income, HealthMax, Experience) changes by Sign × round(Source attribute × Factor + Add).
 /// Resolved against the player's attributes when they are known; otherwise shown as "value unknown".
 /// </summary>
-public sealed record ScaledAmount(string Target, int Sign, string Source, double Factor, double Add, bool Round)
+public sealed record ScaledAmount(
+    string Target,
+    int Sign,
+    string Source,
+    double Factor,
+    double Add,
+    bool Round
+)
 {
     public int? Resolve(IReadOnlyDictionary<string, int>? attributes)
     {
@@ -80,9 +110,18 @@ public sealed record ScaledAmount(string Target, int Sign, string Source, double
 public sealed record UpgradeOffer(string CardType, int MaxShown, IReadOnlyList<string> FromTiers);
 
 /// <summary>Cards an encounter hands out (Kind Shop = items), or its skills; Unknown with the rule it could not read.</summary>
-public sealed record GiftResult(MerchantPoolKind Kind, IReadOnlyList<MerchantCard> Cards, IReadOnlyList<Guid> Skills, string? Reason = null);
+public sealed record GiftResult(
+    MerchantPoolKind Kind,
+    IReadOnlyList<MerchantCard> Cards,
+    IReadOnlyList<Guid> Skills,
+    string? Reason = null
+);
 
-public sealed record MerchantPoolResult(MerchantPoolKind Kind, IReadOnlyList<MerchantGroup> Groups, string? Reason = null);
+public sealed record MerchantPoolResult(
+    MerchantPoolKind Kind,
+    IReadOnlyList<MerchantGroup> Groups,
+    string? Reason = null
+);
 
 /// <summary>
 /// Works out what a merchant can offer from the card data: its spawn groups with prerequisites
@@ -96,7 +135,15 @@ public sealed class MerchantPool
 {
     private static readonly string[] TierNames = { "Bronze", "Silver", "Gold", "Diamond" };
 
-    private sealed record Item(string? Size, string[] Heroes, string[] Tags, string[] HiddenTags, int StartTier, int[] Tiers, int?[] OwnPrice)
+    private sealed record Item(
+        string? Size,
+        string[] Heroes,
+        string[] Tags,
+        string[] HiddenTags,
+        int StartTier,
+        int[] Tiers,
+        int?[] OwnPrice
+    )
     {
         public int?[] OwnSell { get; init; } = new int?[4];
     }
@@ -109,7 +156,9 @@ public sealed class MerchantPool
     private readonly Dictionary<Guid, EncounterEffect> _effects = new();
     private readonly Dictionary<Guid, UpgradeOffer> _upgradeOffers = new();
     private readonly Dictionary<Guid, JObject> _skillData = new();
+    private readonly HashSet<Guid> _itemCards = new();
     private readonly Dictionary<Guid, Guid[]> _steps = new();
+    private readonly Dictionary<(Guid Encounter, Guid Step), JObject[]> _stepPrerequisites = new();
     private readonly Dictionary<string, string> _strings = new(StringComparer.Ordinal);
     private readonly int?[,] _standard = new int?[3, 4];
     private readonly int?[,] _standardSell = new int?[3, 4];
@@ -119,11 +168,15 @@ public sealed class MerchantPool
     {
         var sizes = new[] { "Small", "Medium", "Large" };
         for (var s = 0; s < 3; s++)
-            for (var t = 0; t < 4; t++)
-            {
-                _standard[s, t] = Int(Child(Child(Child(standardPrices, "ItemBuyPrices"), sizes[s]), TierNames[t]));
-                _standardSell[s, t] = Int(Child(Child(Child(standardPrices, "ItemSellPrices"), sizes[s]), TierNames[t]));
-            }
+        for (var t = 0; t < 4; t++)
+        {
+            _standard[s, t] = Int(
+                Child(Child(Child(standardPrices, "ItemBuyPrices"), sizes[s]), TierNames[t])
+            );
+            _standardSell[s, t] = Int(
+                Child(Child(Child(standardPrices, "ItemSellPrices"), sizes[s]), TierNames[t])
+            );
+        }
     }
 
     /// <summary>Builds a pool from parsed cards (tests and tools).</summary>
@@ -142,28 +195,46 @@ public sealed class MerchantPool
     public static JToken? Child(JToken? token, string key) =>
         token is JObject o && o.TryGetValue(key, out var v) && v.Type != JTokenType.Null ? v : null;
 
-    private static string? Str(JToken? token) => token is JValue { Type: JTokenType.String } v ? (string?)v : null;
+    private static string? Str(JToken? token) =>
+        token is JValue { Type: JTokenType.String } v ? (string?)v : null;
 
     private static int? Int(JToken? token) =>
-        token is JValue { Type: JTokenType.Integer or JTokenType.Float } v ? (int)Convert.ToDouble(v.Value, System.Globalization.CultureInfo.InvariantCulture) : null;
+        token is JValue { Type: JTokenType.Integer or JTokenType.Float } v
+            ? (int)Convert.ToDouble(v.Value, System.Globalization.CultureInfo.InvariantCulture)
+            : null;
 
     private static double? Num(JToken? token) =>
-        token is JValue { Type: JTokenType.Integer or JTokenType.Float } v ? Convert.ToDouble(v.Value, System.Globalization.CultureInfo.InvariantCulture) : null;
+        token is JValue { Type: JTokenType.Integer or JTokenType.Float } v
+            ? Convert.ToDouble(v.Value, System.Globalization.CultureInfo.InvariantCulture)
+            : null;
 
-    private static bool Bool(JToken? token) => token is JValue { Type: JTokenType.Boolean } v && (bool)v;
+    private static bool Bool(JToken? token) =>
+        token is JValue { Type: JTokenType.Boolean } v && (bool)v;
 
-    private static IEnumerable<JObject> Objects(JToken? token) => token is JArray a ? a.OfType<JObject>() : Enumerable.Empty<JObject>();
+    private static IEnumerable<JObject> Objects(JToken? token) =>
+        token is JArray a ? a.OfType<JObject>() : Enumerable.Empty<JObject>();
 
     private static IEnumerable<string> Strings(JToken? token) =>
-        token is JArray a ? a.OfType<JValue>().Where(v => v.Type == JTokenType.String).Select(v => (string)v!) : Enumerable.Empty<string>();
+        token is JArray a
+            ? a.OfType<JValue>().Where(v => v.Type == JTokenType.String).Select(v => (string)v!)
+            : Enumerable.Empty<string>();
 
-    private string[] Interned(JToken? token) => Strings(token).Select(s => _strings.TryGetValue(s, out var x) ? x : _strings[s] = s).ToArray();
+    private string[] Interned(JToken? token) =>
+        Strings(token)
+            .Select(s => _strings.TryGetValue(s, out var x) ? x : _strings[s] = s)
+            .ToArray();
 
     public static int TierIndex(string? name) => Array.IndexOf(TierNames, name);
 
     private static void StripNulls(JContainer token)
     {
-        foreach (var property in token.DescendantsAndSelf().OfType<JProperty>().Where(p => p.Value.Type == JTokenType.Null).ToList())
+        foreach (
+            var property in token
+                .DescendantsAndSelf()
+                .OfType<JProperty>()
+                .Where(p => p.Value.Type == JTokenType.Null)
+                .ToList()
+        )
             property.Remove();
     }
 
@@ -175,19 +246,34 @@ public sealed class MerchantPool
     {
         SkillConditions.Add(id, card);
         _tags[id] = (Interned(Child(card, "Tags")), Interned(Child(card, "HiddenTags")));
-        if (Str(Child(card, "$type")) == "TCardItem" && Str(Child(card, "SpawningEligibility")) == "Always")
+        if (
+            Str(Child(card, "$type")) == "TCardItem"
+            && Str(Child(card, "SpawningEligibility")) == "Always"
+        )
         {
             var start = Math.Max(0, TierIndex(Str(Child(card, "StartingTier"))));
             var tiers = Child(card, "Tiers") as JObject;
-            var listed = tiers?.Properties().Where(p => p.Value.Type != JTokenType.Null).Select(p => TierIndex(p.Name)).Where(t => t >= start).OrderBy(t => t).ToArray()
+            var listed =
+                tiers
+                    ?.Properties()
+                    .Where(p => p.Value.Type != JTokenType.Null)
+                    .Select(p => TierIndex(p.Name))
+                    .Where(t => t >= start)
+                    .OrderBy(t => t)
+                    .ToArray()
                 ?? Array.Empty<int>();
             var prices = new int?[4];
             var sells = new int?[4];
-            int? price = null, sell = null;
+            int? price = null,
+                sell = null;
             for (var t = 0; t < 4; t++)
             {
-                prices[t] = price = Int(Child(Child(Child(tiers, TierNames[t]), "Attributes"), "BuyPrice")) ?? price;
-                sells[t] = sell = Int(Child(Child(Child(tiers, TierNames[t]), "Attributes"), "SellPrice")) ?? sell;
+                prices[t] = price =
+                    Int(Child(Child(Child(tiers, TierNames[t]), "Attributes"), "BuyPrice"))
+                    ?? price;
+                sells[t] = sell =
+                    Int(Child(Child(Child(tiers, TierNames[t]), "Attributes"), "SellPrice"))
+                    ?? sell;
             }
             _items[id] = new Item(
                 Str(Child(card, "Size")) is { } size ? string.Intern(size) : null,
@@ -203,6 +289,8 @@ public sealed class MerchantPool
             };
         }
         var type = Str(Child(card, "$type"));
+        if (type == "TCardItem")
+            _itemCards.Add(id);
         if (type == "TCardSkill")
         {
             _skills.Add(id);
@@ -223,7 +311,12 @@ public sealed class MerchantPool
                 Int(Child(card, "ExperienceAwardUponSelection")),
                 Int(Child(card, "RewardCombatGold")),
                 Int(Child(card, "RewardCombatXp")),
-                Int(Child(Child(Child(Child(card, "SelectionContext"), "SpawnContext"), "Limit"), "Value"))
+                Int(
+                    Child(
+                        Child(Child(Child(card, "SelectionContext"), "SpawnContext"), "Limit"),
+                        "Value"
+                    )
+                )
             )
             {
                 Rerolls = Int(Child(reroll, "TotalAllowedRerolls")) ?? 0,
@@ -234,7 +327,21 @@ public sealed class MerchantPool
             _effects[id] = Effect(id, card);
             if (ReadUpgradeOffer(card) is { } offer)
                 _upgradeOffers[id] = offer;
-            _steps[id] = Objects(Child(Child(Child(card, "SelectionContext"), "SpawnContext"), "Groups"))
+            foreach (
+                var g in Objects(
+                    Child(Child(Child(card, "SelectionContext"), "SpawnContext"), "Groups")
+                )
+            )
+            foreach (
+                var f in Objects(Child(g, "Filters"))
+                    .Where(f => Str(Child(f, "$type")) == "TSpawnFilterIdList")
+            )
+            foreach (var t in Strings(Child(f, "Ids")))
+                if (Guid.TryParse(t, out var stepId))
+                    _stepPrerequisites[(id, stepId)] = Objects(Child(g, "Prerequisites")).ToArray();
+            _steps[id] = Objects(
+                    Child(Child(Child(card, "SelectionContext"), "SpawnContext"), "Groups")
+                )
                 .SelectMany(g => Objects(Child(g, "Filters")))
                 .Where(f => Str(Child(f, "$type")) == "TSpawnFilterIdList")
                 .SelectMany(f => Strings(Child(f, "Ids")))
@@ -303,7 +410,9 @@ public sealed class MerchantPool
             {
                 if (!Objects(Child(group, "Prerequisites")).All(p => Prerequisite(p, state)))
                     continue;
-                var behaviors = Objects(Child(group, "Behaviors")).Select(b => Str(Child(b, "$type"))).ToArray();
+                var behaviors = Objects(Child(group, "Behaviors"))
+                    .Select(b => Str(Child(b, "$type")))
+                    .ToArray();
                 if (behaviors.Contains("TSpawnBehaviorTier"))
                     throw new UnknownRule("TSpawnBehaviorTier");
                 var ignoreHero = behaviors.Contains("TSpawnBehaviorIgnoreHero");
@@ -324,7 +433,10 @@ public sealed class MerchantPool
                                 break;
                             anyItem = true;
                             foreach (var pair in _items)
-                                if ((ignoreHero || pair.Value.Heroes.Any(state.Heroes.Contains)) && Matches(constraints, pair.Value))
+                                if (
+                                    (ignoreHero || pair.Value.Heroes.Any(state.Heroes.Contains))
+                                    && Matches(constraints, pair.Value)
+                                )
                                     ids.Add(pair.Key);
                             break;
                         case "TSpawnFilterUpgrade":
@@ -334,10 +446,22 @@ public sealed class MerchantPool
                     }
                 }
                 anyItem |= ids.Count > 0;
-                groups.Add(new MerchantGroup(Num(Child(group, "RandomWeight")) ?? 0, ids.Select(id => new MerchantCard(id, _items[id].Tiers) { StartTier = _items[id].StartTier }).ToArray()));
+                groups.Add(
+                    new MerchantGroup(
+                        Num(Child(group, "RandomWeight")) ?? 0,
+                        ids.Select(id => new MerchantCard(id, _items[id].Tiers)
+                            {
+                                StartTier = _items[id].StartTier,
+                            })
+                            .ToArray()
+                    )
+                );
             }
             if (!anyItem)
-                return new MerchantPoolResult(MerchantPoolKind.NotShop, Array.Empty<MerchantGroup>());
+                return new MerchantPoolResult(
+                    MerchantPoolKind.NotShop,
+                    Array.Empty<MerchantGroup>()
+                );
             // No random weights: an event that lays out fixed choices in order, not a merchant.
             return groups.Sum(g => g.Weight) > 0
                 ? new MerchantPoolResult(MerchantPoolKind.Shop, groups)
@@ -349,12 +473,17 @@ public sealed class MerchantPool
         }
         catch (UnknownRule rule)
         {
-            return new MerchantPoolResult(MerchantPoolKind.Unknown, Array.Empty<MerchantGroup>(), rule.Message);
+            return new MerchantPoolResult(
+                MerchantPoolKind.Unknown,
+                Array.Empty<MerchantGroup>(),
+                rule.Message
+            );
         }
     }
 
     /// <summary>What the card data says about an encounter (null: not an encounter card).</summary>
-    public EncounterFacts? Encounter(Guid id) => _encounters.TryGetValue(id, out var facts) ? facts : null;
+    public EncounterFacts? Encounter(Guid id) =>
+        _encounters.TryGetValue(id, out var facts) ? facts : null;
 
     public bool IsSkill(Guid id) => _skills.Contains(id);
 
@@ -363,9 +492,20 @@ public sealed class MerchantPool
     {
         if (!_contexts.TryGetValue(encounter, out var context))
             return false;
-        return context.Descendants().OfType<JObject>().Any(o =>
-            (Str(Child(o, "$type")) == "ConstraintCardType" && Strings(Child(o, "Types")).Contains("Skill"))
-            || (Str(Child(o, "$type")) == "TSpawnFilterIdList" && Strings(Child(o, "Ids")).Any(t => Guid.TryParse(t, out var g) && _skills.Contains(g))));
+        return context
+            .Descendants()
+            .OfType<JObject>()
+            .Any(o =>
+                (
+                    Str(Child(o, "$type")) == "ConstraintCardType"
+                    && Strings(Child(o, "Types")).Contains("Skill")
+                )
+                || (
+                    Str(Child(o, "$type")) == "TSpawnFilterIdList"
+                    && Strings(Child(o, "Ids"))
+                        .Any(t => Guid.TryParse(t, out var g) && _skills.Contains(g))
+                )
+            );
     }
 
     /// <summary>
@@ -377,7 +517,11 @@ public sealed class MerchantPool
     public GiftResult Gift(Guid encounter, MerchantState state)
     {
         if (!_contexts.TryGetValue(encounter, out var context))
-            return new GiftResult(MerchantPoolKind.NotShop, Array.Empty<MerchantCard>(), Array.Empty<Guid>());
+            return new GiftResult(
+                MerchantPoolKind.NotShop,
+                Array.Empty<MerchantCard>(),
+                Array.Empty<Guid>()
+            );
         try
         {
             if (Str(Child(context, "$type")) != "TSpawnContextQuery")
@@ -400,7 +544,10 @@ public sealed class MerchantPool
                         case "TSpawnBehaviorTier":
                             if (Bool(Child(behavior, "IsNot")))
                                 throw new UnknownRule("tier IsNot");
-                            onlyTiers = Strings(Child(behavior, "Tiers")).Select(TierIndex).Where(t => t >= 0).ToArray();
+                            onlyTiers = Strings(Child(behavior, "Tiers"))
+                                .Select(TierIndex)
+                                .Where(t => t >= 0)
+                                .ToArray();
                             break;
                         case "TSpawnBehaviorIncludeCommonAndHero":
                             heroes.Add("Common");
@@ -419,9 +566,14 @@ public sealed class MerchantPool
                 }
                 void AddItem(Guid id)
                 {
-                    var tiers = onlyTiers == null ? _items[id].Tiers.ToArray() : _items[id].Tiers.Intersect(onlyTiers).ToArray();
+                    var tiers =
+                        onlyTiers == null
+                            ? _items[id].Tiers.ToArray()
+                            : _items[id].Tiers.Intersect(onlyTiers).ToArray();
                     if (tiers.Length > 0)
-                        cards[id] = cards.TryGetValue(id, out var have) ? have.Union(tiers).ToArray() : tiers;
+                        cards[id] = cards.TryGetValue(id, out var have)
+                            ? have.Union(tiers).ToArray()
+                            : tiers;
                 }
                 foreach (var filter in Objects(Child(group, "Filters")))
                 {
@@ -447,7 +599,10 @@ public sealed class MerchantPool
                             if (!Mentions(constraints, "Item"))
                                 throw new UnknownRule("query without items");
                             foreach (var pair in _items)
-                                if ((ignoreHero || pair.Value.Heroes.Any(heroes.Contains)) && Matches(constraints, pair.Value, gift: true))
+                                if (
+                                    (ignoreHero || pair.Value.Heroes.Any(heroes.Contains))
+                                    && Matches(constraints, pair.Value, gift: true)
+                                )
                                     AddItem(pair.Key);
                             break;
                         default:
@@ -458,16 +613,38 @@ public sealed class MerchantPool
             if (cards.Count > 0 && skills.Count > 0)
                 throw new UnknownRule("items and skills");
             if (cards.Count > 0)
-                return new GiftResult(MerchantPoolKind.Shop, cards.Select(p => new MerchantCard(p.Key, p.Value) { StartTier = _items[p.Key].StartTier }).ToArray(), Array.Empty<Guid>());
-            return new GiftResult(MerchantPoolKind.NotShop, Array.Empty<MerchantCard>(), skills.ToArray());
+                return new GiftResult(
+                    MerchantPoolKind.Shop,
+                    cards
+                        .Select(p => new MerchantCard(p.Key, p.Value)
+                        {
+                            StartTier = _items[p.Key].StartTier,
+                        })
+                        .ToArray(),
+                    Array.Empty<Guid>()
+                );
+            return new GiftResult(
+                MerchantPoolKind.NotShop,
+                Array.Empty<MerchantCard>(),
+                skills.ToArray()
+            );
         }
         catch (NotShopRule)
         {
-            return new GiftResult(MerchantPoolKind.NotShop, Array.Empty<MerchantCard>(), Array.Empty<Guid>());
+            return new GiftResult(
+                MerchantPoolKind.NotShop,
+                Array.Empty<MerchantCard>(),
+                Array.Empty<Guid>()
+            );
         }
         catch (UnknownRule rule)
         {
-            return new GiftResult(MerchantPoolKind.Unknown, Array.Empty<MerchantCard>(), Array.Empty<Guid>(), rule.Message);
+            return new GiftResult(
+                MerchantPoolKind.Unknown,
+                Array.Empty<MerchantCard>(),
+                Array.Empty<Guid>(),
+                rule.Message
+            );
         }
     }
 
@@ -477,19 +654,31 @@ public sealed class MerchantPool
             yield break;
         yield return a;
         foreach (var inner in Objects(Child(a, "Actions")))
-            foreach (var x in Actions(inner))
-                yield return x;
+        foreach (var x in Actions(inner))
+            yield return x;
     }
+
+    /// <summary>Item cards an event hands out from its selection list (Rest: seven drinks and Mystery Flavor), else empty.</summary>
+    public IReadOnlyList<Guid> GivenItems(Guid encounter) =>
+        _steps.TryGetValue(encounter, out var ids)
+            ? ids.Where(_itemCards.Contains).ToArray()
+            : Array.Empty<Guid>();
+
+    /// <summary>True when the card is an item card.</summary>
+    public bool IsItem(Guid card) => _itemCards.Contains(card);
 
     /// <summary>A skill's auras, abilities and tier attributes as in the data (Auras, Abilities, Tiers), or null.</summary>
     public JObject? SkillData(Guid skill) => _skillData.TryGetValue(skill, out var d) ? d : null;
 
     /// <summary>A card's tags and hidden tags from the data.</summary>
     public (IReadOnlyList<string> Tags, IReadOnlyList<string> HiddenTags) TagsOf(Guid card) =>
-        _tags.TryGetValue(card, out var t) ? (t.Tags, t.HiddenTags) : (Array.Empty<string>(), Array.Empty<string>());
+        _tags.TryGetValue(card, out var t)
+            ? (t.Tags, t.HiddenTags)
+            : (Array.Empty<string>(), Array.Empty<string>());
 
     /// <summary>The encounter's upgraded copies of owned cards, or null (UpgradeOffer).</summary>
-    public UpgradeOffer? Upgrades(Guid encounter) => _upgradeOffers.TryGetValue(encounter, out var o) ? o : null;
+    public UpgradeOffer? Upgrades(Guid encounter) =>
+        _upgradeOffers.TryGetValue(encounter, out var o) ? o : null;
 
     // Groups with a TSpawnFilterUpgrade: the card type, the tiers they take, the sum of their limits.
     private static UpgradeOffer? ReadUpgradeOffer(JObject card)
@@ -497,7 +686,11 @@ public sealed class MerchantPool
         string? kind = null;
         var shown = 0;
         var tiers = new List<string>();
-        foreach (var g in Objects(Child(Child(Child(card, "SelectionContext"), "SpawnContext"), "Groups")))
+        foreach (
+            var g in Objects(
+                Child(Child(Child(card, "SelectionContext"), "SpawnContext"), "Groups")
+            )
+        )
         {
             var filters = Objects(Child(g, "Filters")).ToList();
             var up = filters.FirstOrDefault(f => Str(Child(f, "$type")) == "TSpawnFilterUpgrade");
@@ -506,116 +699,239 @@ public sealed class MerchantPool
             kind ??= Str(Child(up, "CardType"));
             shown += Int(Child(Child(g, "Limit"), "Value")) ?? 1;
             foreach (var q in filters.Where(f => Str(Child(f, "$type")) == "TSpawnFilterQuery"))
-                foreach (var c in Objects(Child(Child(q, "Constraints"), "Constraints")).Where(c => Str(Child(c, "$type")) == "ConstraintTier"))
-                    tiers.AddRange(Strings(Child(c, "Tiers")).Where(t => !tiers.Contains(t)));
+            foreach (
+                var c in Objects(Child(Child(q, "Constraints"), "Constraints"))
+                    .Where(c => Str(Child(c, "$type")) == "ConstraintTier")
+            )
+                tiers.AddRange(Strings(Child(c, "Tiers")).Where(t => !tiers.Contains(t)));
         }
         return kind == null ? null : new UpgradeOffer(kind, shown, tiers);
     }
 
     private static EncounterEffect Effect(Guid id, JObject card)
     {
-        int gold = 0, income = 0, loss = 0, health = 0, xp = 0, regen = 0;
-        bool upgrade = false, any = false, enchant = false, unread = false;
+        int gold = 0,
+            income = 0,
+            loss = 0,
+            health = 0,
+            xp = 0,
+            regen = 0;
+        bool upgrade = false,
+            any = false,
+            enchant = false,
+            unread = false;
         var scaled = new List<ScaledAmount>();
         var other = new List<string>();
+        var today = false;
+        var spawned = new List<Guid>();
         var abilities = Child(card, "Abilities") as JObject;
-        foreach (var ability in abilities?.Properties().Select(p => p.Value).OfType<JObject>() ?? Enumerable.Empty<JObject>())
-            foreach (var action in Actions(Child(ability, "Action")))
+        foreach (
+            var ability in abilities?.Properties().Select(p => p.Value).OfType<JObject>()
+                ?? Enumerable.Empty<JObject>()
+        )
+        foreach (var action in Actions(Child(ability, "Action")))
+        {
+            var type = Str(Child(action, "$type"));
+            if (
+                type == "TActionPlayerModifyAttribute"
+                && Str(Child(action, "AttributeType"))
+                    is "Gold"
+                        or "Income"
+                        or "HealthMax"
+                        or "Experience"
+                        or "HealthRegen"
+            )
             {
-                var type = Str(Child(action, "$type"));
-                if (type == "TActionPlayerModifyAttribute" && Str(Child(action, "AttributeType")) is "Gold" or "Income" or "HealthMax" or "Experience" or "HealthRegen")
+                if (Str(Child(Child(action, "Duration"), "DurationType")) == "UntilEndOfDay")
+                    today = true;
+                var sign =
+                    Str(Child(action, "Operation")) == "Subtract" ? -1
+                    : Str(Child(action, "Operation")) == "Add" ? 1
+                    : 0;
+                var valueNode = Child(action, "Value");
+                if (
+                    sign != 0
+                    && Str(Child(valueNode, "$type")) == "TReferenceValuePlayerAttributeUnscaled"
+                    && Str(Child(Child(valueNode, "Target"), "TargetMode")) == "Player"
+                    && Str(Child(valueNode, "AttributeType")) is { } source
+                )
                 {
-                    var sign = Str(Child(action, "Operation")) == "Subtract" ? -1 : Str(Child(action, "Operation")) == "Add" ? 1 : 0;
-                    var valueNode = Child(action, "Value");
-                    if (sign != 0 && Str(Child(valueNode, "$type")) == "TReferenceValuePlayerAttributeUnscaled"
-                        && Str(Child(Child(valueNode, "Target"), "TargetMode")) == "Player" && Str(Child(valueNode, "AttributeType")) is { } source)
+                    // Player attribute × fixed factor (Snack Time: Level × 20); any other modifier is not guessed.
+                    var mod = Child(valueNode, "Modifier");
+                    double factor = 1,
+                        add = 0;
+                    var round = true;
+                    if (mod is JObject m)
                     {
-                        // Player attribute × fixed factor (Snack Time: Level × 20); any other modifier is not guessed.
-                        var mod = Child(valueNode, "Modifier");
-                        double factor = 1, add = 0;
-                        var round = true;
-                        if (mod is JObject m)
+                        var fixedValue =
+                            Str(Child(Child(m, "Value"), "$type")) == "TFixedValue"
+                                ? Num(Child(Child(m, "Value"), "Value"))
+                                : null;
+                        if (
+                            fixedValue is not { } fv
+                            || Str(Child(m, "ModifyMode")) is not ("Multiply" or "Add")
+                        )
                         {
-                            var fixedValue = Str(Child(Child(m, "Value"), "$type")) == "TFixedValue" ? Num(Child(Child(m, "Value"), "Value")) : null;
-                            if (fixedValue is not { } fv || Str(Child(m, "ModifyMode")) is not ("Multiply" or "Add"))
-                            {
-                                unread = true;
-                                continue;
-                            }
-                            if (Str(Child(m, "ModifyMode")) == "Multiply") factor = fv; else add = fv;
-                            round = Bool(Child(m, "ShouldRound"));
+                            unread = true;
+                            continue;
                         }
-                        scaled.Add(new ScaledAmount(Str(Child(action, "AttributeType"))!, sign, source, factor, add, round));
-                        continue;
+                        if (Str(Child(m, "ModifyMode")) == "Multiply")
+                            factor = fv;
+                        else
+                            add = fv;
+                        round = Bool(Child(m, "ShouldRound"));
                     }
-                    var value = Str(Child(valueNode, "$type")) == "TFixedValue" ? Int(Child(valueNode, "Value")) : null;
-                    if (value is not { } v || sign == 0)
-                    {
-                        unread = true;
-                        continue;
-                    }
-                    switch (Str(Child(action, "AttributeType")))
-                    {
-                        case "Gold":
-                            gold += sign * v;
-                            break;
-                        case "Income":
-                            if (sign < 0)
-                                loss += v;
-                            else
-                                income += v;
-                            break;
-                        case "Experience":
-                            xp += sign * v;
-                            break;
-                        case "HealthRegen":
-                            regen += sign * v;
-                            break;
-                        default:
-                            health += sign * v;
-                            break;
-                    }
+                    scaled.Add(
+                        new ScaledAmount(
+                            Str(Child(action, "AttributeType"))!,
+                            sign,
+                            source,
+                            factor,
+                            add,
+                            round
+                        )
+                    );
+                    continue;
                 }
-                else if (type == "TActionCardUpgrade")
+                var value =
+                    Str(Child(valueNode, "$type")) == "TFixedValue"
+                        ? Int(Child(valueNode, "Value"))
+                        : null;
+                if (value is not { } v || sign == 0)
                 {
-                    upgrade = true;
-                    any |= Child(Child(action, "Target"), "Conditions") == null;
+                    unread = true;
+                    continue;
                 }
-                else if (type != null && type.StartsWith("TActionCardEnchant", StringComparison.Ordinal))
-                    enchant = true;
-                else if (type != null && !other.Contains(type))
-                    other.Add(type == "TActionPlayerModifyAttribute" ? type + ":" + Str(Child(action, "AttributeType")) : type);
+                switch (Str(Child(action, "AttributeType")))
+                {
+                    case "Gold":
+                        gold += sign * v;
+                        break;
+                    case "Income":
+                        if (sign < 0)
+                            loss += v;
+                        else
+                            income += v;
+                        break;
+                    case "Experience":
+                        xp += sign * v;
+                        break;
+                    case "HealthRegen":
+                        regen += sign * v;
+                        break;
+                    default:
+                        health += sign * v;
+                        break;
+                }
             }
-        return new EncounterEffect(id, gold, income, loss, health, upgrade, any, enchant, unread) { Experience = xp, HealthRegen = regen, Scaled = scaled, OtherActions = other };
+            else if (type == "TActionCardUpgrade")
+            {
+                upgrade = true;
+                any |= Child(Child(action, "Target"), "Conditions") == null;
+            }
+            else if (
+                type != null
+                && type.StartsWith("TActionCardEnchant", StringComparison.Ordinal)
+            )
+                enchant = true;
+            else if (
+                type == "TActionGameSpawnCards"
+                && Objects(Child(Child(action, "SpawnContext"), "Groups")).ToArray()
+                    is { Length: > 0 } groups
+                && groups
+                    .SelectMany(g => Objects(Child(g, "Filters")))
+                    .All(f => Str(Child(f, "$type")) == "TSpawnFilterIdList")
+            )
+            {
+                foreach (
+                    var t in groups
+                        .SelectMany(g => Objects(Child(g, "Filters")))
+                        .SelectMany(f => Strings(Child(f, "Ids")))
+                )
+                    if (Guid.TryParse(t, out var sid) && !spawned.Contains(sid))
+                        spawned.Add(sid);
+            }
+            else if (type == "TActionGameDealCards")
+            {
+                // Deals the step's own next cards (Gumball Machine's follow-up steps): not a reward by itself.
+            }
+            else if (type != null && !other.Contains(type))
+                other.Add(
+                    type == "TActionPlayerModifyAttribute"
+                        ? type + ":" + Str(Child(action, "AttributeType"))
+                        : type
+                );
+        }
+        return new EncounterEffect(id, gold, income, loss, health, upgrade, any, enchant, unread)
+        {
+            Experience = xp,
+            HealthRegen = regen,
+            Scaled = scaled,
+            OtherActions = other,
+            Today = today,
+            SpawnedCards = spawned,
+        };
     }
 
     /// <summary>
     /// The effects a player can pick at an event: one per step it leads to (the event's own effect
     /// when it has no steps). Steps that lead to further steps are followed one level.
     /// </summary>
-    public IReadOnlyList<EncounterEffect> Choices(Guid encounter)
+    public IReadOnlyList<EncounterEffect> Choices(Guid encounter) => Choices(encounter, null, null);
+
+    /// <summary>
+    /// The picks whose group prerequisites hold now (skill tiers 0 Bronze .. 4 Legendary, day). A prerequisite that
+    /// cannot be read drops its pick (Grandmaster's "No Upgrades Available" only shows with 0 Bronze-Gold skills).
+    /// With no skill tiers and no day given, every pick is kept as before.
+    /// </summary>
+    public IReadOnlyList<EncounterEffect> Choices(
+        Guid encounter,
+        IReadOnlyList<int>? skillTiers,
+        int? day
+    )
     {
         if (!_steps.TryGetValue(encounter, out var steps) || steps.Length == 0)
-            return _effects.TryGetValue(encounter, out var own) ? new[] { own } : Array.Empty<EncounterEffect>();
+            return _effects.TryGetValue(encounter, out var own)
+                ? new[] { own }
+                : Array.Empty<EncounterEffect>();
         var list = new List<EncounterEffect>();
-        foreach (var step in steps.Where(_effects.ContainsKey))
+        bool Holds(Guid step) =>
+            (skillTiers == null && day == null)
+            || !_stepPrerequisites.TryGetValue((encounter, step), out var pre)
+            || pre.All(p => StepPrerequisite(p, skillTiers, day) == true);
+        foreach (var step in steps.Where(_effects.ContainsKey).Where(Holds))
         {
             var effect = _effects[step];
             if (_steps.TryGetValue(step, out var next) && next.Any(_effects.ContainsKey))
-                list.AddRange(next.Where(_effects.ContainsKey).Select(n => _effects[n] with { Card = step, Gold = effect.Gold + _effects[n].Gold, Income = effect.Income + _effects[n].Income, IncomeLoss = effect.IncomeLoss + _effects[n].IncomeLoss }));
+                list.AddRange(
+                    next.Where(_effects.ContainsKey)
+                        .Select(n =>
+                            _effects[n] with
+                            {
+                                Card = step,
+                                Gold = effect.Gold + _effects[n].Gold,
+                                Income = effect.Income + _effects[n].Income,
+                                IncomeLoss = effect.IncomeLoss + _effects[n].IncomeLoss,
+                            }
+                        )
+                );
             else
                 list.Add(effect);
         }
         return list;
     }
 
-    private static bool Overlaps(IEnumerable<string> have, JToken? wanted) => Strings(wanted).Any(have.Contains);
+    private static bool Overlaps(IEnumerable<string> have, JToken? wanted) =>
+        Strings(wanted).Any(have.Contains);
 
     private static bool Mentions(JObject constraint, string type) =>
         Str(Child(constraint, "$type")) switch
         {
-            "ConstraintCardType" => Strings(Child(constraint, "Types")).Contains(type) != Bool(Child(constraint, "IsNot")),
-            "ConstraintAnd" => Objects(Child(constraint, "Constraints")).Where(c => Str(Child(c, "$type")) == "ConstraintCardType").All(c => Mentions(c, type)),
+            "ConstraintCardType" => Strings(Child(constraint, "Types")).Contains(type)
+                != Bool(Child(constraint, "IsNot")),
+            "ConstraintAnd" => Objects(Child(constraint, "Constraints"))
+                .Where(c => Str(Child(c, "$type")) == "ConstraintCardType")
+                .All(c => Mentions(c, type)),
             "ConstraintOr" => Objects(Child(constraint, "Constraints")).Any(c => Mentions(c, type)),
             _ => true,
         };
@@ -625,14 +941,21 @@ public sealed class MerchantPool
     {
         bool result = Str(Child(constraint, "$type")) switch
         {
-            "ConstraintAnd" => Objects(Child(constraint, "Constraints")).All(c => Matches(c, card, gift)),
-            "ConstraintOr" => Objects(Child(constraint, "Constraints")).Any(c => Matches(c, card, gift)),
-            "ConstraintTier" when gift => Strings(Child(constraint, "Tiers")).Any(t => TierIndex(t) is var i && i >= 0 && card.Tiers.Contains(i)),
+            "ConstraintAnd" => Objects(Child(constraint, "Constraints"))
+                .All(c => Matches(c, card, gift)),
+            "ConstraintOr" => Objects(Child(constraint, "Constraints"))
+                .Any(c => Matches(c, card, gift)),
+            "ConstraintTier" when gift => Strings(Child(constraint, "Tiers"))
+                .Any(t => TierIndex(t) is var i && i >= 0 && card.Tiers.Contains(i)),
             "ConstraintCardType" => Strings(Child(constraint, "Types")).Contains("Item"),
-            "ConstraintSize" => card.Size != null && Strings(Child(constraint, "Sizes")).Contains(card.Size),
+            "ConstraintSize" => card.Size != null
+                && Strings(Child(constraint, "Sizes")).Contains(card.Size),
             "ConstraintHero" => Overlaps(card.Heroes, Child(constraint, "Heroes")),
             "ConstraintTag" => Overlaps(card.Tags, Child(constraint, "Tags")),
-            "ConstraintHiddenTag" => Overlaps(card.HiddenTags, Child(constraint, "Tags") ?? Child(constraint, "HiddenTags")),
+            "ConstraintHiddenTag" => Overlaps(
+                card.HiddenTags,
+                Child(constraint, "Tags") ?? Child(constraint, "HiddenTags")
+            ),
             "ConstraintEnchantmentEligible" => throw new NotShopRule(),
             var other => throw new UnknownRule(other ?? "constraint"),
         };
@@ -652,17 +975,83 @@ public sealed class MerchantPool
 
     private bool Condition(JObject condition, Guid id)
     {
-        var tags = _tags.TryGetValue(id, out var t) ? t : (Array.Empty<string>(), Array.Empty<string>());
-        JToken? Wanted() => Child(condition, "Tags") ?? (Child(condition, "Tag") is { } one ? new JArray(one) : null);
+        var tags = _tags.TryGetValue(id, out var t)
+            ? t
+            : (Array.Empty<string>(), Array.Empty<string>());
+        JToken? Wanted() =>
+            Child(condition, "Tags")
+            ?? (Child(condition, "Tag") is { } one ? new JArray(one) : null);
         bool result = Str(Child(condition, "$type")) switch
         {
-            "TCardConditionalId" => Guid.TryParse(Str(Child(condition, "Id")), out var want) && want == id,
+            "TCardConditionalId" => Guid.TryParse(Str(Child(condition, "Id")), out var want)
+                && want == id,
             "TCardConditionalHiddenTag" => Overlaps(tags.Item2, Wanted()),
             "TCardConditionalTag" => Overlaps(tags.Item1, Wanted()),
-            "TCardConditionalOr" => Objects(Child(condition, "Conditions")).Any(c => Condition(c, id)),
+            "TCardConditionalOr" => Objects(Child(condition, "Conditions"))
+                .Any(c => Condition(c, id)),
             var other => throw new UnknownRule(other ?? "condition"),
         };
         return result != Bool(Child(condition, "IsNot"));
+    }
+
+    // Step prerequisites: day, and a count of owned skills by tier; anything else is unknown (null).
+    private static bool? StepPrerequisite(
+        JObject prerequisite,
+        IReadOnlyList<int>? skillTiers,
+        int? day
+    )
+    {
+        try
+        {
+            switch (Str(Child(prerequisite, "$type")))
+            {
+                case "TPrerequisiteRun"
+                    when day is { } d
+                        && Child(prerequisite, "Conditions") is JObject run
+                        && Str(Child(run, "$type")) == "TRunConditionalCurrentDay":
+                    return Compare(
+                        Str(Child(run, "ComparisonOperator")),
+                        d,
+                        Int(Child(run, "CurrentDay")) ?? 0
+                    );
+                case "TPrerequisiteCardCount"
+                    when skillTiers != null
+                        && Str(Child(Child(prerequisite, "Subject"), "TargetSection"))
+                            is "AbsolutePlayerSkills"
+                                or "SelfSkills":
+                    var cond = Child(Child(prerequisite, "Subject"), "Conditions") as JObject;
+                    int count;
+                    if (cond == null)
+                        count = skillTiers.Count;
+                    else if (Str(Child(cond, "$type")) == "TCardConditionalTier")
+                    {
+                        var tiers = Strings(Child(cond, "Tiers"))
+                            .Select(t =>
+                                Array.IndexOf(
+                                    new[] { "Bronze", "Silver", "Gold", "Diamond", "Legendary" },
+                                    t
+                                )
+                            )
+                            .ToHashSet();
+                        count = skillTiers.Count(t =>
+                            tiers.Contains(t) != Bool(Child(cond, "IsNot"))
+                        );
+                    }
+                    else
+                        return null;
+                    return Compare(
+                        Str(Child(prerequisite, "Comparison")),
+                        count,
+                        Int(Child(prerequisite, "Amount")) ?? 0
+                    );
+                default:
+                    return null;
+            }
+        }
+        catch (UnknownRule)
+        {
+            return null;
+        }
     }
 
     private bool Prerequisite(JObject prerequisite, MerchantState state)
@@ -673,7 +1062,11 @@ public sealed class MerchantPool
                 var run = Child(prerequisite, "Conditions") as JObject;
                 if (Str(Child(run, "$type")) != "TRunConditionalCurrentDay")
                     throw new UnknownRule(Str(Child(run, "$type")) ?? "run");
-                return Compare(Str(Child(run, "ComparisonOperator")), state.Day, Int(Child(run, "CurrentDay")) ?? 0);
+                return Compare(
+                    Str(Child(run, "ComparisonOperator")),
+                    state.Day,
+                    Int(Child(run, "CurrentDay")) ?? 0
+                );
             case "TPrerequisiteCardCount":
                 var subject = Child(prerequisite, "Subject");
                 var section = Str(Child(subject, "TargetSection"));
@@ -683,8 +1076,14 @@ public sealed class MerchantPool
                     "AbsolutePlayerHandAndStash" => state.Items,
                     _ => throw new UnknownRule("section " + section),
                 };
-                var count = Child(subject, "Conditions") is JObject conditions ? ids.Count(id => Condition(conditions, id)) : ids.Count;
-                return Compare(Str(Child(prerequisite, "Comparison")), count, Int(Child(prerequisite, "Amount")) ?? 0);
+                var count = Child(subject, "Conditions") is JObject conditions
+                    ? ids.Count(id => Condition(conditions, id))
+                    : ids.Count;
+                return Compare(
+                    Str(Child(prerequisite, "Comparison")),
+                    count,
+                    Int(Child(prerequisite, "Amount")) ?? 0
+                );
             default:
                 throw new UnknownRule(Str(Child(prerequisite, "$type")) ?? "prerequisite");
         }

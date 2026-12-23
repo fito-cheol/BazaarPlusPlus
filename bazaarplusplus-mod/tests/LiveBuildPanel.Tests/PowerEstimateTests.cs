@@ -15,6 +15,7 @@ public sealed class PowerEstimateTests
             "Target": { "$type": "TTargetCardSection", "TargetSection": "SelfHand", "Conditions": { "$type": "TCardConditionalTag", "Tags": ["Weapon"], "Operator": "Any" } } } } },
           "Tiers": { "Bronze": { "Attributes": { "Custom_0": 10 } }, "Silver": { "Attributes": { "Custom_0": 20 } }, "Gold": { "Attributes": { "Custom_0": 30 } }, "Diamond": { "Attributes": { "Custom_0": 40 } } } }
         """;
+
     // A skill that only fires when an item is used.
     private const string Triggered = """
         { "$type": "TCardSkill", "Abilities": { "0": { "Trigger": { "$type": "TTriggerOnItemUsed" }, "Action": { "$type": "TActionPlayerBurnApply" } } },
@@ -24,13 +25,43 @@ public sealed class PowerEstimateTests
 
     private static (MerchantPool, PowerInput) Setup()
     {
-        var pool = new MerchantPool(new Dictionary<Guid, JObject> { [G(1)] = JObject.Parse(Aura), [G(2)] = JObject.Parse(Triggered), [G(10)] = JObject.Parse(Weapon), [G(11)] = JObject.Parse("""{ "$type": "TCardItem", "Tags": ["Tool"] }""") });
+        var pool = new MerchantPool(
+            new Dictionary<Guid, JObject>
+            {
+                [G(1)] = JObject.Parse(Aura),
+                [G(2)] = JObject.Parse(Triggered),
+                [G(10)] = JObject.Parse(Weapon),
+                [G(11)] = JObject.Parse("""{ "$type": "TCardItem", "Tags": ["Tool"] }"""),
+            }
+        );
         var board = new[]
         {
-            new PowerCard(G(10), 0, new Dictionary<string, double> { ["DamageAmount"] = 100, ["CooldownMax"] = 5000 }), // 20 per second
-            new PowerCard(G(11), 0, new Dictionary<string, double> { ["ShieldApplyAmount"] = 50, ["CooldownMax"] = 5000 }), // 10 shield per second
+            new PowerCard(
+                G(10),
+                0,
+                new Dictionary<string, double> { ["DamageAmount"] = 100, ["CooldownMax"] = 5000 }
+            ), // 20 per second
+            new PowerCard(
+                G(11),
+                0,
+                new Dictionary<string, double>
+                {
+                    ["ShieldApplyAmount"] = 50,
+                    ["CooldownMax"] = 5000,
+                }
+            ), // 10 shield per second
         };
-        return (pool, new PowerInput("Vanessa", 5, 6, 1000, board, new[] { new PowerSkill(G(1), 0), new PowerSkill(G(2), 0) }));
+        return (
+            pool,
+            new PowerInput(
+                "Vanessa",
+                5,
+                6,
+                1000,
+                board,
+                new[] { new PowerSkill(G(1), 0), new PowerSkill(G(2), 0) }
+            )
+        );
     }
 
     [Fact]
@@ -63,7 +94,13 @@ public sealed class PowerEstimateTests
         var gm = PowerEstimate.Grandmaster(pool, input);
         Assert.Equal(0, gm.Pairs);
         Assert.Equal(1, gm.PairsLeftOut);
-        var one = PowerEstimate.Grandmaster(pool, input with { Skills = new[] { new PowerSkill(G(1), 0) } });
+        var one = PowerEstimate.Grandmaster(
+            pool,
+            input with
+            {
+                Skills = new[] { new PowerSkill(G(1), 0) },
+            }
+        );
         Assert.Equal(10, one.TotalPercent, 6);
         Assert.Equal(0, PowerEstimate.Grandmaster(pool, input, gold: 3, price: 5).TotalPercent);
     }
