@@ -67,18 +67,22 @@ public sealed class EngineFighter(GameData data) : IFighter
     /// 조합끼리 승패가 갈리거나 하나라도 막히면 그 전투는 계산 불가로 본다(시드 단위, 엔진의 WinRange보다 엄격함).
     /// 갈리지 않으면 기본 조합 결과를 쓴다.
     /// </summary>
-    private SimulationResult Sim(BattleData battle, int seed) => Sim(battle, seed, out _);
+    private SimulationResult Sim(BattleData battle, int seed) => Sim(battle, seed, out _, out _);
+
+    private SimulationResult Sim(BattleData battle, int seed, out double foeHealth) => Sim(battle, seed, out foeHealth, out _);
 
     /// <summary>Sim과 같고, 기본 조합 계산이 끝났을 때 상대 체력 비율(0~1)도 낸다(계산 불가면 NaN).</summary>
-    private SimulationResult Sim(BattleData battle, int seed, out double foeHealth)
+    private SimulationResult Sim(BattleData battle, int seed, out double foeHealth, out double myHealth)
     {
         foeHealth = double.NaN;
+        myHealth = double.NaN;
         SimulationResult r;
         try
         {
             var engine = new Engine(battle, data.Cards, seed);
             r = engine.Run();
             foeHealth = Math.Clamp(engine.Opponent.V[Attr.Health] / Math.Max(1.0, engine.Opponent.V[Attr.HealthMax]), 0, 1);
+            myHealth = Math.Clamp(engine.Player.V[Attr.Health] / Math.Max(1.0, engine.Player.V[Attr.HealthMax]), 0, 1);
         }
         catch (UnsupportedEffectException e)
         {
@@ -226,8 +230,19 @@ public sealed class EngineFighter(GameData data) : IFighter
     /// </summary>
     public (double? Score, string? Reason) Evaluate(RunState s, IReadOnlyList<Opponent> opponents, int seeds, int baseSeed)
     {
-        double sum = 0;
+        var d = EvaluateFull(s, opponents, seeds, baseSeed);
+        return (d.Score, d.Reason);
+    }
+
+    /// <summary>
+    /// Evaluate와 같은 전투로 낸 점수와 함께 승 비율, 이긴 전투의 내 남은 체력 비율 평균, 진 전투에서 상대에게 입힌 체력 비율 평균(없으면 NaN).
+    /// 승률이 같은 후보끼리 가를 때만 쓴다(RUNAI_TIEBREAK).
+    /// </summary>
+    public EvalDetail EvaluateFull(RunState s, IReadOnlyList<Opponent> opponents, int seeds, int baseSeed)
+    {
+        double sum = 0, wins = 0, myHp = 0, foeDmg = 0;
         var total = 0;
+        var losses = 0;
         for (var i = 0; i < opponents.Count; i++)
             for (var k = 0; k < seeds; k++)
             {
@@ -235,20 +250,30 @@ public sealed class EngineFighter(GameData data) : IFighter
                 double foe;
                 try
                 {
-                    r = Sim(Build(s, opponents[i]), baseSeed + i * 7919 + k, out foe);
+                    r = Sim(Build(s, opponents[i]), baseSeed + i * 7919 + k, out foe, out var mine);
+                    if (r.Outcome == Outcome.PlayerWins && !double.IsNaN(mine))
+                        myHp += mine;
                 }
                 catch (Exception e)
                 {
-                    return (null, "예외 " + e.GetType().Name);
+                    return new EvalDetail(null, "예외 " + e.GetType().Name);
                 }
                 if (r.Outcome == Outcome.Unsupported)
-                    return (null, r.Reason ?? "?");
+                    return new EvalDetail(null, r.Reason ?? "?");
                 total++;
+                if (r.Outcome == Outcome.PlayerWins)
+                    wins++;
+                else
+                {
+                    losses++;
+                    foeDmg += double.IsNaN(foe) ? 0 : 1 - foe;
+                }
                 // 진 전투: 버틴 시간 × 0.3에 MarginWeight × (상대에게 입힌 체력 비율)을 더한다. 진 전투 점수는 0.3 + MarginWeight < 1로 이긴 전투(1)를 넘지 않는다.
                 sum += r.Outcome == Outcome.PlayerWins ? 1
                     : 0.3 * Math.Min(1.0, r.Frames / 600.0) + (MarginWeight > 0 && !double.IsNaN(foe) ? MarginWeight * (1 - foe) : 0);
             }
-        return total == 0 ? (null, "상대 없음") : (sum / total, null);
+        return total == 0 ? new EvalDetail(null, "상대 없음")
+            : new EvalDetail(sum / total, null, wins / total, wins > 0 ? myHp / wins : double.NaN, losses > 0 ? foeDmg / losses : double.NaN);
     }
 
     /// <summary>
@@ -334,3 +359,6 @@ public sealed record WinEstimate(double? Mean, double? Low, double? High, int Op
         ? $"{m:P0}({Low:P0}~{High:P0}, 상대 {Opponents}×{Seeds})"
         : $"판단 불가({Reason}, 막힘 {Blocked:P0})";
 }
+
+/// <summary>앞보기 평가 하나: 점수(막히면 null)와 승 비율·이긴 전투 남은 체력·진 전투 입힌 피해.</summary>
+public sealed record EvalDetail(double? Score, string? Reason, double Win = double.NaN, double MyHp = double.NaN, double FoeDmg = double.NaN);

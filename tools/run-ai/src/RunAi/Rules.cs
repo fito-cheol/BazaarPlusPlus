@@ -206,6 +206,18 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         foreach (var start in sockets)
             if (Enumerable.Range(start, size).All(x => sockets.Contains(x) && !used.Contains(x)))
                 return start;
+        // 보관함은 빈 칸 합이 모자라지 않으면 앞으로 당겨 정리하고 넣는다(2026-12-23): 기록 2020bf00#21에서 빈 칸이 2·3·8번뿐인데
+        // 큰 아이템이 들어갔다(81c7a046#298, 2020bf00#207도 같음). 정리는 칸 순서를 지키고, 보관함 자리는 전투에 쓰이지 않는다.
+        if (section == "Stash" && sockets.Length - used.Count >= size)
+        {
+            var next = 0;
+            foreach (var c in s.Items.Where(i => i.Section == "Stash" && i != ignore).OrderBy(i => i.Socket).ToList())
+            {
+                c.Socket = next;
+                next += c.Size;
+            }
+            return next + size <= sockets.Length ? next : -1;
+        }
         return -1;
     }
 

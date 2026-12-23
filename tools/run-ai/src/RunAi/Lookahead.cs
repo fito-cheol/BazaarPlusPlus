@@ -188,7 +188,7 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
 
     public string Name => "ai" + Environment.GetEnvironmentVariable("RUNAI_TAG");
 
-    private readonly Dictionary<string, (double? Score, string? Reason)> _cache = [];
+    private readonly Dictionary<string, EvalDetail> _cache = [];
     private int _rerolls;
     /// <summary>칸 만들기 계획: 같은 상점에서 남은 판매 카드 id와 그다음 살 아이템.</summary>
     private (string Key, Queue<string> Sells, string Template)? _room;
@@ -597,13 +597,25 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     };
 
     /// <summary>판 가치. 계산 불가면 Value=null(숫자를 만들지 않음)과 막은 효과. 같은 보드는 캐시한다.</summary>
+    /// <summary>Evaluate가 쓴 전투 결과(캐시). 같은 보드면 다시 돌리지 않는다.</summary>
+    public EvalDetail Detail(RunState s, int opponents, int seeds, int seedBase = 1000)
+    {
+        Evaluate(s, opponents, seeds, seedBase);
+        return _cache.TryGetValue(BoardKey(s, opponents, seeds, seedBase), out var d) ? d : new EvalDetail(null, "캐시 없음");
+    }
+
+    private static string BattleKey(RunState s) =>
+        string.Join(",", s.Items.Where(i => i.Section == "Hand").OrderBy(i => i.Socket).Select(i => $"{i.Template[..8]}{i.Tier}@{i.Socket}"))
+        + "|" + string.Join(",", s.Skills.Select(i => $"{i.Template[..8]}{i.Tier}").Order()) + $"|{s.HealthMax}";
+
+    private static string BoardKey(RunState s, int opponents, int seeds, int seedBase) => BattleKey(s) + $"|{s.Day}|{opponents}x{seeds}|{seedBase}";
+
     public (double? Value, string? Reason) Evaluate(RunState s, int opponents, int seeds, int seedBase = 1000)
     {
-        var board = string.Join(",", s.Items.Where(i => i.Section == "Hand").OrderBy(i => i.Socket).Select(i => $"{i.Template[..8]}{i.Tier}@{i.Socket}"))
-            + "|" + string.Join(",", s.Skills.Select(i => $"{i.Template[..8]}{i.Tier}").Order()) + $"|{s.HealthMax}|{s.Day}|{opponents}x{seeds}|{seedBase}";
+        var board = BoardKey(s, opponents, seeds, seedBase);
         if (!_cache.TryGetValue(board, out var detail))
         {
-            detail = fighter.Evaluate(s, Pool.NearDay(s.Day, opponents), seeds, seedBase + s.Day);
+            detail = fighter.EvaluateFull(s, Pool.NearDay(s.Day, opponents), seeds, seedBase + s.Day);
             _cache[board] = detail;
         }
         if (detail.Score is not { } score)
@@ -742,6 +754,37 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             if (TopTie(flat)) Interlocked.Increment(ref StepTiesFlat);
             if (TopTie(deep)) Interlocked.Increment(ref StepTiesDeep);
             if (nestedCount > 0) Interlocked.Increment(ref StepScreensNested);
+            var tied = scored.Where(x => s.Offers[x.Action.Index].Kind is "Step" or "Encounter" && x.Value >= bestValue - 0.0005).ToList();
+            if (tied.Count >= 2)
+            {
+                var details = tied.Select(x => Detail(x.After, opponents, seeds)).ToList();
+                var kind = tied.Select(x => BattleKey(x.After)).Distinct().Count() == 1 ? "후보가 전투에 영향 없음"
+                    : details.All(d => d.Win >= 1) ? "모두 이김"
+                    : details.All(d => d.Win <= 0) ? "모두 짐"
+                    : "그 밖";
+                TieKinds.AddOrUpdate($"{(nestedCount > 0 ? "뒤 화면 잼" : "뒤 화면 안 잼")} / {kind}", 1, (_, n) => n + 1);
+            }
+        }
+        // 승률이 같은 후보 가르기(RUNAI_TIEBREAK=1, 기본 끔, BPP 2026-12-23): 값이 같은(0.0005 안) 후보끼리만
+        // ① 이긴 전투의 내 남은 체력 비율 ② 진 전투에서 상대에게 입힌 체력 비율 순으로 견준다. 값에 더하지 않는다.
+        if (TieBreak && best != null && _nested == 0)
+        {
+            var tied = scored.Where(x => x.Value >= bestValue - 0.0005).ToList();
+            if (tied.Count >= 2)
+            {
+                static double Z(double v) => double.IsNaN(v) ? -1 : v;
+                var ranked = tied.Select(x => (x, d: Detail(x.After, opponents, seeds)))
+                    .OrderByDescending(t => Z(t.d.MyHp)).ThenByDescending(t => Z(t.d.FoeDmg)).ToList();
+                var top = ranked[0];
+                var second = ranked[1];
+                if (Math.Abs(Z(top.d.MyHp) - Z(second.d.MyHp)) < 1e-9 && Math.Abs(Z(top.d.FoeDmg) - Z(second.d.FoeDmg)) < 1e-9)
+                    Interlocked.Increment(ref TieUnbroken);
+                else
+                {
+                    Interlocked.Increment(ref TieBroken);
+                    (best, bestValue, bestAfter) = (top.x.Action, top.x.Value, top.x.After);
+                }
+            }
         }
         var roomPick = baseValue is { } ? RoomCandidate(s, legal, rng, opponents, seeds) : null;
         if (Environment.GetEnvironmentVariable("RUNAI_ROOM_DEBUG") == "1" && roomPick != null)
@@ -806,6 +849,13 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     public bool NestedPicks { get; init; } = Knob("RUNAI_NESTED_PICKS", 1) == 1;
 
     [ThreadStatic] private static int _nested;
+
+    /// <summary>값이 같은 후보를 남은 체력·입힌 피해로 가를지(RUNAI_TIEBREAK, 기본 0). RUNAI_MARGIN과 다르다: 값에 섞지 않는다.</summary>
+    public bool TieBreak { get; init; } = Knob("RUNAI_TIEBREAK", 0) == 1;
+
+    /// <summary>값이 같은 단계·만남 화면의 원인별 수, 가르기로 가른 수와 가를 수 없던 수.</summary>
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> TieKinds = new();
+    public static int TieBroken, TieUnbroken;
 
     /// <summary>뒤 화면을 몇 번 뽑아 평균할지(RUNAI_NESTED_DRAWS, 기본 8). 후보마다 같은 난수 묶음(nestedBase + k)을 쓴다.</summary>
     public int NestedDraws { get; init; } = Knob("RUNAI_NESTED_DRAWS", 8);

@@ -220,6 +220,9 @@ IAgent MakeAgent(string name, Rules rules, EngineFighter fighter) => name switch
 
 void PrintUnknown()
 {
+    foreach (var (k, v) in LookaheadAgent.TieKinds.OrderBy(x => x.Key))
+        Console.WriteLine($"  값 같은 화면 {k} {v}");
+    Console.WriteLine($"  동률 가르기: 가름 {LookaheadAgent.TieBroken}, 가를 수 없음 {LookaheadAgent.TieUnbroken}");
     Console.WriteLine($"  「N초 동안」 효과 카드가 든 실제 전투 {EngineFighter.TimedFights}");
     Console.WriteLine($"  단계·만남 후보 화면 {LookaheadAgent.StepScreens}, 뒤 화면을 잰 화면 {LookaheadAgent.StepScreensNested}, 1등 값 같음: 고른 직후 {LookaheadAgent.StepTiesFlat} / 뒤 화면까지 {LookaheadAgent.StepTiesDeep}");
     foreach (var (k, v) in Spawner.Unknown.OrderByDescending(x => x.Value).Take(40))
