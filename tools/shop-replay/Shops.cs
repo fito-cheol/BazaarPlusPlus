@@ -107,6 +107,9 @@ static class Shops
         // a candidate that does worse than the current one.
         var rankShops = new HashSet<string>();
         var rankRows = new List<(bool Early, Dictionary<string, double> Hit)>();
+        // Three-shop chance study: every screen, plus merchant odds inputs on each shop's first screen.
+        var scr = new List<(string Run, string Shop, int Day, (Guid Id, int? Price)[] Offers, int? Gold, int Budget, Guid[] Owned, IReadOnlyList<IReadOnlyCollection<Guid>> Builds,
+            double? Avg, bool Save, IReadOnlyList<MerchantGroup>? Groups, IReadOnlyList<double>? Tiers, int Slots)>();
         var rankDays = new List<(int Day, string Shop, double Now, double Random)>();
         // First screens that said "save gold": day, the stated 3-shop chance, what was bought there.
         var saveFirsts = new List<(string Run, string Shop, int Day, double? Chance, string? Bought, string Rule)>();
@@ -174,6 +177,15 @@ static class Shops
                         var input = new NextShopOdds.Input(builds40, owned, hero!, day.Value, skills, gold.Value + income, encounter, tiers.Where(t => t.Key == day || t.Key == day + 1).ToDictionary(t => t.Key, t => t.Value)) { Gold = gold };
                         var next = NextShopOdds.Run(pool, rows, input, setting.Rules);
                         action = ShopActionAdvisor.Recommend(builds40, owned, offers, gold, free, null, null, place, day, next?.Average, setting.Rules, setting.Tiers ? ownedTiers : null);
+                        // stderr only: the rule with the three-shop chance scaled to what was seen (3-shop study, all anchors:
+                        // predicted 15%, seen 32% on first screens, 40% with rerolls). Rules unchanged.
+                        if (setting.Name == "table" && next?.Average is { } na && !testRuns.Any(file.StartsWith))
+                            foreach (var (tag, k) in new[] { ("x2.1", 0.32 / 0.15), ("x2.7", 0.40 / 0.15) })
+                            {
+                                var c3 = Math.Min(0.999, ShopActionAdvisor.WithinShops(na, 3) * k);
+                                var alt = ShopActionAdvisor.Recommend(builds40, owned, offers, gold, free, null, null, place, day, 1 - Math.Pow(1 - c3, 1.0 / 3), setting.Rules, setting.Tiers ? ownedTiers : null);
+                                Console.Error.WriteLine($"CORR\t{tag}\t{file}\t{day}\t{(int?)record["hour"]}\t{encounter}\t{action.Rule}\t{alt.Rule}\t{ShopActionAdvisor.WithinShops(na, 3):F3}\t{c3:F3}");
+                            }
                         // stderr only: would the gold check turn this "save gold" into facts? (no reroll state in the dump)
                         if (setting.Name == "table" && next?.MaxWantedPrice is { } dear)
                             (dearestByDay.TryGetValue(day.Value, out var dl) ? dl : dearestByDay[day.Value] = new List<int>()).Add(dear);
@@ -309,13 +321,22 @@ static class Shops
                 {
                     var t = results["table"];
                     var visitKey = $"{file}|{day}|{(int?)record["hour"]}|{encounter}";
-                    if (!visits.Any(v => v.Shop == visitKey) && !testRuns.Any(file.StartsWith))
+                    var firstOfShop = !visits.Any(v => v.Shop == visitKey);
+                    if (!firstOfShop && !testRuns.Any(file.StartsWith))
+                        scr.Add((file, visitKey, day ?? 0, offers.Select(o => (o.TemplateId, o.Price)).ToArray(), gold, (gold ?? 0) + income, owned, builds40, null, false, null, null, 0));
+                    if (firstOfShop && !testRuns.Any(file.StartsWith))
                     {
                         double? avg = null;
                         if (gold != null && day != null)
                         {
                             var nextInput = new NextShopOdds.Input(builds40, owned, hero!, day.Value, skills, gold.Value + income, encounter, tiers.Where(x => x.Key == day || x.Key == day + 1).ToDictionary(x => x.Key, x => x.Value));
                             avg = NextShopOdds.Run(pool, rows, nextInput, settings.First(x => x.Name == "table").Rules)?.Average;
+                        }
+                        {
+                            var rsx = pool.Resolve(encounter, state);
+                            var tx = day is { } dd && tiers.TryGetValue(dd, out var tt) ? tt : null;
+                            scr.Add((file, visitKey, day ?? 0, offers.Select(o => (o.TemplateId, o.Price)).ToArray(), gold, (gold ?? 0) + income, owned, builds40, avg, t.Kind == ShopActionKind.SaveGold,
+                                rsx is { Kind: MerchantPoolKind.Shop } ? rsx.Groups : null, tx, Math.Max(1, pool.Encounter(encounter)?.Limit ?? 3)));
                         }
                         if (t.Kind == ShopActionKind.SaveGold)
                             saveFirsts.Add((file, visitKey, day ?? 0, t.SaveChanceValue, Guid.TryParse((string?)record["bought"], out var bg) ? name(bg) : null, t.Rule ?? "?"));
@@ -564,6 +585,60 @@ static class Shops
                                 }) ? "fitting card seen" : "none seen";
                         }
                         Console.Error.WriteLine($"SAVEG\t{x.Run}\t{x.Day}\t{x.Rule}\t{x.Chance:F3}\t{x.Bought}\t{seen}");
+                    }
+                    {
+                        // Each anchor: a shop's first screen with a predicted average; the next 3 other shops of the run.
+                        // One change at a time against the base (later first screens, anchor's wanted list, anchor's gold + income).
+                        var firstsS = scr.Where(x => x.Slots > 0).ToList();
+                        var screensOf = scr.GroupBy(x => x.Shop).ToDictionary(g => g.Key, g => g.ToList());
+                        foreach (var (label, keepA) in new (string, Func<int, bool>)[] { ("save gold anchors", i => firstsS[i].Save), ("save gold, day 4+", i => firstsS[i].Save && firstsS[i].Day >= 4), ("all anchors", _ => true), ("all, day 4+", i => firstsS[i].Day >= 4) })
+                        {
+                            var rowsC = new List<(double Pred, bool Base, bool Reroll, bool Gold, bool Owned, double? Select, string Run)>();
+                            for (var i = 0; i < firstsS.Count; i++)
+                            {
+                                var a = firstsS[i];
+                                if (a.Avg is not { } avg || !keepA(i))
+                                    continue;
+                                var later = firstsS.Skip(i + 1).Where(v => v.Run == a.Run).Take(3).ToList();
+                                if (later.Count < 3)
+                                    continue;
+                                bool Hit(IEnumerable<(Guid Id, int? Price)> offs, IReadOnlyList<IReadOnlyCollection<Guid>> b, Guid[] own, int limit)
+                                {
+                                    var list = offs.ToList();
+                                    var w = ShopActionAdvisor.Wanted(b, own, list.Select(o => o.Id), rulesTable);
+                                    return list.Any(o => w.Contains(o.Id) && (o.Price == null || o.Price <= limit));
+                                }
+                                var baseHit = later.Any(v => Hit(v.Offers, a.Builds, a.Owned, a.Budget));
+                                var reroll = later.Any(v => screensOf[v.Shop].Any(sc => Hit(sc.Offers, a.Builds, a.Owned, a.Budget)));
+                                var goldHit = later.Any(v => Hit(v.Offers, a.Builds, a.Owned, v.Gold ?? a.Budget));
+                                var ownHit = later.Any(v => Hit(v.Offers, v.Builds, v.Owned, a.Budget));
+                                // Selection: the anchor's wanted list at the merchants actually visited, against the average merchant.
+                                double? sel = null;
+                                if (later.All(v => v.Groups != null && v.Tiers != null))
+                                {
+                                    var offered = later.SelectMany(v => v.Groups!.SelectMany(g => g.Cards).Select(c => c.TemplateId)).Distinct().ToArray();
+                                    var w = ShopActionAdvisor.Wanted(a.Builds, a.Owned, offered, rulesTable);
+                                    var miss = 1.0;
+                                    foreach (var v in later)
+                                        miss *= 1 - (MerchantOdds.AtLeastOne(v.Groups!, v.Tiers!, (id, t) => w.Contains(id) && (pool.BuyPrice(id, t) is not { } p || p <= a.Budget), v.Slots) ?? 0);
+                                    sel = 1 - miss;
+                                }
+                                rowsC.Add((ShopActionAdvisor.WithinShops(avg, 3), baseHit, reroll, goldHit, ownHit, sel, a.Run));
+                            }
+                            if (rowsC.Count == 0)
+                                continue;
+                            var rnd = new Random(7);
+                            string Ci(Func<(double Pred, bool Base, bool Reroll, bool Gold, bool Owned, double? Select, string Run), double> f, List<(double Pred, bool Base, bool Reroll, bool Gold, bool Owned, double? Select, string Run)> rs)
+                            {
+                                var b = Enumerable.Range(0, 4000).Select(_ => Enumerable.Range(0, rs.Count).Average(_ => f(rs[rnd.Next(rs.Count)]))).OrderBy(x => x).ToArray();
+                                return $"{rs.Average(f):P0} (95% {b[100]:P0}-{b[3899]:P0})";
+                            }
+                            var withSel = rowsC.Where(x => x.Select != null).ToList();
+                            Console.Error.WriteLine($"3-shop study, {label}: shops {rowsC.Count}, runs {rowsC.Select(x => x.Run).Distinct().Count()}; predicted {Ci(x => x.Pred, rowsC)}");
+                            Console.Error.WriteLine($"   actual base {Ci(x => x.Base ? 1 : 0, rowsC)}; +rerolls {Ci(x => x.Reroll ? 1 : 0, rowsC)}; later gold {Ci(x => x.Gold ? 1 : 0, rowsC)}; later owned cards {Ci(x => x.Owned ? 1 : 0, rowsC)}");
+                            if (withSel.Count > 0)
+                                Console.Error.WriteLine($"   chosen merchants ({withSel.Count} shops): predicted at the merchants visited {Ci(x => x.Select!.Value, withSel)} vs average-merchant {Ci(x => x.Pred, withSel)}, actual base {Ci(x => x.Base ? 1 : 0, withSel)}");
+                        }
                     }
                     Console.Error.WriteLine($"days 1-3 first screens with similar-build badges: {earlySimilarScreens}, with a new-card badge below 20%: {earlyBadgeScreens} ({earlyLowBadges} badges)");
                 }
