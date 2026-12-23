@@ -84,7 +84,9 @@ public sealed partial class Rules
                     s.Free ? 0 : o.TryGetProperty("buy", out var buy) && buy.ValueKind == JsonValueKind.Number ? buy.GetInt32()
                         : data.CardPrice(template, type, type == "Skill" ? 2 : GameData.SizeOf(GameData.Str(o, "size")), tier, buy: true)),
                 _ when state == "Choice" => new Offer("Encounter", template, GameData.Str(data.Card(template), "InternalName"), 0, 0),
-                _ => new Offer("Step", template, GameData.Str(data.Card(template), "InternalName"), tier, 0),
+                // 단계 가격은 기록 화면의 buy 값(예: Apothecary 5, Upgrade (Aldric) 7).
+                _ => new Offer("Step", template, GameData.Str(data.Card(template), "InternalName"), tier,
+                    o.TryGetProperty("buy", out var stepBuy) && stepBuy.ValueKind == JsonValueKind.Number ? stepBuy.GetInt32() : 0),
             };
             if (offer == null)
                 continue;

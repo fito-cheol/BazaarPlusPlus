@@ -169,7 +169,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
 
     public bool CanTake(RunState s, Offer o)
     {
-        var price = s.Free || s.Phase == Phase.Pick ? 0 : o.Price;
+        var price = o.Kind == "Step" ? o.Price : s.Free || s.Phase == Phase.Pick ? 0 : o.Price;
         if (s.Gold < price)
             return false;
         return o.Kind switch
@@ -280,7 +280,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     {
         var o = s.Offers[index];
         s.Offers.RemoveAt(index);
-        if (s.Phase == Phase.Shop && !s.Free)
+        if (o.Kind == "Step" || (s.Phase == Phase.Shop && !s.Free))
             s.Gold -= o.Price;
         switch (o.Kind)
         {
@@ -629,15 +629,20 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         var def = data.Card(p.Template);
         var type = GameData.Str(def, "Type");
         var kind = type switch { "Item" => "Item", "Skill" => "Skill", "EncounterStep" => "Step", _ => "Step" };
-        var price = free ? 0 : kind switch
+        // 단계 카드는 화면 규칙과 상관없이 자기 Attributes.BuyPrice를 낸다(2026-12-23). 기록: Ask for the Good Stuff 등 3번 −5,
+        // Hire a Teacher −20, Make a Wish 3 −4. Upgrade (Aldric)는 자료 10, 기록 −7이라 할인 규칙은 모름.
+        var price = kind == "Step" ? StepPrice(def) : free ? 0 : kind switch
         {
             "Item" => data.CardPrice(p.Template, "Item", GameData.SizeOf(GameData.Str(def, "Size")), p.Tier, buy: true),
             "Skill" => data.CardPrice(p.Template, "Skill", 2, p.Tier, buy: true),
-            // 단계 카드는 자기 BuyPrice를 쓴다. 대부분 이벤트는 SelectionIsFree가 없어 0으로 본다(추정).
             _ => 0,
         };
         return new Offer(kind, p.Template, GameData.Str(def, "InternalName"), p.Tier, price);
     }
+
+    private static int StepPrice(JsonElement def) =>
+        def.TryGetProperty("Attributes", out var a) && a.ValueKind == JsonValueKind.Object
+        && a.TryGetProperty("BuyPrice", out var b) && b.ValueKind == JsonValueKind.Number ? (int)b.GetDouble() : 0;
 
     private void RunStep(RunState s, string stepId, Random rng)
     {
