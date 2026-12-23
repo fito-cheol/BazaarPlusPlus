@@ -39,7 +39,7 @@ switch (args.FirstOrDefault())
     case "tenwin":
         return RunTenWin(args[1], args[2], args[3], int.Parse(args[4]));
     case "cardfx":
-        return CardFx(args[1], args[2], args[3], int.Parse(args[4]), args.Length > 5 ? int.Parse(args[5]) : int.MaxValue);
+        return CardFx(args[1], args[2], args[3], int.Parse(args[4]), args.Length > 5 ? args[5] : null);
     case "eventval":
         return EventVal(args[1], args[2], args[3]);
     case "shopcf2":
@@ -1426,14 +1426,16 @@ int EventVal(string poolPath, string runsCsv, string outPath)
 }
 
 
-// 카드별 「한 등급 올릴 때」 효과: 개발용 판 카드(스킬·아이템)마다 그 영웅이 쓸 수 있는 보드 K개에서
-// (그 카드를 지금 등급으로 가진 보드) 대 (한 등급 올린 보드)를 하루(모자라면 이틀) 안쪽 기록 상대와 짝으로 잰다.
-// 보드에 그 카드가 없으면 같은 등급으로 넣고(스킬은 그냥 더하고, 아이템은 빈 칸이 있을 때만) 잰다. 봉인 판은 보드·상대 모두 뺀다. 게임 밖 전용.
-int CardFx(string poolPath, string runsCsv, string outPath, int perCard, int limit)
+// 카드별 효과: 카드(템플릿, 등급)마다 그 영웅이 쓸 수 있는 개발용 보드 K개에서 하루(모자라면 이틀) 안쪽 기록 상대와 짝으로 잰다.
+//   add = (그 카드가 있는 보드) − (없는 보드): 가진 카드는 빼서 칸을 비우고, 없는 카드는 빈 칸(스킬은 그냥)에 넣는다.
+//   up  = (한 등급 올린 보드) − (그 카드가 있는 보드), Diamond 아래만.
+// 대상은 개발용 보드의 카드와 extra 파일([{template, tier}])의 카드. 봉인 판이 풀에 있으면 멈춘다. 게임 밖 전용.
+int CardFx(string poolPath, string runsCsv, string outPath, int perCard, string? extraPath)
 {
     var runs = runsCsv.Split(',');
     var pool = FoePool.Read(poolPath).Select(x => (id: x.Id, run: x.Run, day: x.Day)).ToList();
-    var boards = pool.Where(x => runs.Contains(x.run)).ToList();
+    var exclude = (Environment.GetEnvironmentVariable("CARDFX_EXCLUDE") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet();
+    var boards = pool.Where(x => runs.Contains(x.run) && !exclude.Contains(x.id)).ToList();
     string[] tiers = ["Bronze", "Silver", "Gold", "Diamond", "Legendary"];
     int W(string size) => size switch { "Large" => 3, "Medium" => 2, _ => 1 };
     var cache = new Dictionary<string, (BattleData b, JsonElement cards)>();
@@ -1447,12 +1449,12 @@ int CardFx(string poolPath, string runsCsv, string outPath, int perCard, int lim
             return cache[id] = (BaseBoard.From(battle, cs), cs);
         }
     }
-    foreach (var bd in boards) Based(bd.id);
-    // 잴 카드: 개발용 보드에 나온 (템플릿, 등급), Diamond 아래
-    var targets = boards.SelectMany(bd => Based(bd.id).b.Cards.Where(c => c.IsPlayer && c.Section != "Stash" && c.Type is "Item" or "Skill")
-            .Select(c => (c.Template, c.Type, c.Tier, c.Name, c.Size, heroes: c.Heroes)))
-        .Where(t => Array.IndexOf(tiers, t.Tier) is >= 0 and < 3)
-        .GroupBy(t => (t.Template, t.Tier)).Select(g => g.First()).Take(limit).ToList();
+    foreach (var bd in pool) Based(bd.id);
+    var targets = boards.SelectMany(bd => Based(bd.id).b.Cards.Where(c => c.IsPlayer && c.Section != "Stash" && c.Type is "Item" or "Skill").Select(c => (c.Template, c.Tier)))
+        .ToList();
+    if (extraPath != null)
+        targets.AddRange(JsonDocument.Parse(File.ReadAllText(extraPath)).RootElement.EnumerateArray().Select(x => (x.GetProperty("template").GetString()!, x.GetProperty("tier").GetString()!)));
+    targets = [.. targets.Where(t => Array.IndexOf(tiers, t.Item2) >= 0).Distinct()];
     Console.WriteLine($"카드 {targets.Count}개, 보드 {boards.Count}개");
     Dictionary<string, int> TierAttrs(JsonElement def, string tier)
     {
@@ -1477,43 +1479,55 @@ int CardFx(string poolPath, string runsCsv, string outPath, int perCard, int lim
     var watchAll = System.Diagnostics.Stopwatch.StartNew();
     Parallel.ForEach(targets, new ParallelOptions { MaxDegreeOfParallelism = int.Parse(Environment.GetEnvironmentVariable("POWER_THREADS") ?? "4") }, t =>
     {
-        var to = tiers[Array.IndexOf(tiers, t.Tier) + 1];
+        var (tpl, tier) = t;
+        var ti = Array.IndexOf(tiers, tier);
+        var to = ti < 3 ? tiers[ti + 1] : null;
         var samples = new List<object>(); var skipped = new Dictionary<string, int>();
         void Skip(string why) { skipped[why] = skipped.GetValueOrDefault(why) + 1; }
-        // 그 카드를 가진 보드 먼저, 그다음 영웅이 쓸 수 있는 보드(판·날 순서로 고정)
-        var order = boards.OrderByDescending(bd => Based(bd.id).b.Cards.Any(c => c.IsPlayer && c.Template == t.Template && c.Section != "Stash"))
+        string type = "", name = "";
+        var order = boards.OrderByDescending(bd => Based(bd.id).b.Cards.Any(c => c.IsPlayer && c.Template == tpl && c.Section != "Stash"))
             .ThenBy(bd => bd.run).ThenBy(bd => bd.day).ToList();
         foreach (var bd in order)
         {
             if (samples.Count >= perCard) break;
             var (me, cards) = Based(bd.id);
-            if (!cards.TryGetProperty(t.Template, out var def) || !def.GetProperty("Tiers").TryGetProperty(to, out _)) { Skip($"GameData에 {to} 없음"); continue; }
+            if (!cards.TryGetProperty(tpl, out var def) || !def.GetProperty("Tiers").TryGetProperty(tier, out _)) { Skip($"GameData에 {tier} 없음"); continue; }
+            type = def.GetProperty("Type").GetString()!; name = def.GetProperty("InternalName").GetString()!;
+            if (type is not ("Item" or "Skill")) { Skip("아이템·스킬 아님"); break; }
             var heroes = Compiler.Strings(def, "Heroes").ToList();
             var hero = me.PlayerHero == "TheDragons" ? "Hero8" : me.PlayerHero ?? ""; // 전투 기록은 TheDragons, 카드 자료는 Hero8
             if (heroes.Count > 0 && !heroes.Contains(hero) && !heroes.Contains("Common")) { Skip("다른 영웅 카드"); continue; }
-            var low = Copy(me);
-            var have = low.Cards.Where(c => c.IsPlayer && c.Section != "Stash" && c.Template == t.Template).ToList();
-            CardData x;
-            string how;
-            if (have.Count == 1 && have[0].Tier == t.Tier) { x = have[0]; how = "가진 카드"; }
+            var with = Copy(me);
+            var have = with.Cards.Where(c => c.IsPlayer && c.Section != "Stash" && c.Template == tpl).ToList();
+            CardData x; BattleData without; string how;
+            if (have.Count == 1 && have[0].Tier == tier)
+            {
+                x = have[0]; how = "가진 카드";
+                without = Copy(me); without.Cards.RemoveAll(c => c.Id == x.Id);
+            }
             else if (have.Count > 0) { Skip("같은 카드가 다른 등급이거나 둘 이상"); continue; }
             else
             {
-                x = new() { Id = "fx_" + t.Template[..8], Template = t.Template, Name = t.Name, Type = t.Type, IsPlayer = true, Section = "Hand", Size = t.Size, Tier = t.Tier,
-                    Tags = [.. Compiler.Strings(def, "Tags")], HiddenTags = [.. Compiler.Strings(def, "HiddenTags")], Heroes = heroes, Attrs = TierAttrs(def, t.Tier), AttrsAreBase = true, Socket = -1 };
-                if (t.Type == "Item")
+                var size = def.GetProperty("Size").GetString()!;
+                x = new() { Id = "fx_" + tpl[..8], Template = tpl, Name = name, Type = type, IsPlayer = true, Section = "Hand", Size = size, Tier = tier,
+                    Tags = [.. Compiler.Strings(def, "Tags")], HiddenTags = [.. Compiler.Strings(def, "HiddenTags")], Heroes = heroes, Attrs = TierAttrs(def, tier), AttrsAreBase = true, Socket = -1 };
+                if (type == "Item")
                 {
-                    var hand = low.Cards.Where(c => c.IsPlayer && c.Section == "Hand" && c.Type == "Item").ToList();
-                    var st = Enumerable.Range(0, 11 - W(t.Size)).Where(s0 => hand.All(c => c.Socket + W(c.Size) <= s0 || s0 + W(t.Size) <= c.Socket)).DefaultIfEmpty(-1).First();
+                    var hand = with.Cards.Where(c => c.IsPlayer && c.Section == "Hand" && c.Type == "Item").ToList();
+                    var st = Enumerable.Range(0, 11 - W(size)).Where(s0 => hand.All(c => c.Socket + W(c.Size) <= s0 || s0 + W(size) <= c.Socket)).DefaultIfEmpty(-1).First();
                     if (st < 0) { Skip("빈 칸 없음"); continue; }
                     x.Socket = st;
                 }
-                low.Cards.Add(x); how = "넣음";
+                with.Cards.Add(x); how = "넣음"; without = me;
             }
-            var high = Copy(low); var y = high.Cards.First(c => c.Id == x.Id);
-            var cur = TierAttrs(def, t.Tier); var up = TierAttrs(def, to);
-            foreach (var k in up.Keys) y.Attrs[k] = y.Attrs.GetValueOrDefault(k, cur.GetValueOrDefault(k)) + up[k] - cur.GetValueOrDefault(k);
-            y.Tier = to;
+            BattleData? high = null;
+            if (to != null && def.GetProperty("Tiers").TryGetProperty(to, out _))
+            {
+                high = Copy(with); var y = high.Cards.First(c => c.Id == x.Id);
+                var cur = TierAttrs(def, tier); var up = TierAttrs(def, to);
+                foreach (var k in up.Keys) y.Attrs[k] = y.Attrs.GetValueOrDefault(k, cur.GetValueOrDefault(k)) + up[k] - cur.GetValueOrDefault(k);
+                y.Tier = to;
+            }
             var foes = pool.Where(f => f.id != bd.id && Math.Abs(f.day - bd.day) <= 1).ToList();
             if (foes.Count < 5) foes = pool.Where(f => f.id != bd.id && Math.Abs(f.day - bd.day) <= 2).ToList();
             if (foes.Count < 5) { Skip("상대 부족"); continue; }
@@ -1536,12 +1550,14 @@ int CardFx(string poolPath, string runsCsv, string outPath, int perCard, int lim
                     catch { return (-1, double.NaN); }
                 })];
             }
-            var a = Play(low); var h = Play(high);
-            if (a.Any(q => q.Win < 0) || h.Any(q => q.Win < 0)) { Skip("엔진 오류"); continue; }
-            samples.Add(new { board = bd.id, how, n = plan.Count, rate = h.Average(q => (double)q.Win) - a.Average(q => (double)q.Win), margin = h.Zip(a).Average(z => z.First.Margin - z.Second.Margin) });
+            var w = Play(with); var o = Play(without); var h = high == null ? null : Play(high);
+            if (w.Any(q => q.Win < 0) || o.Any(q => q.Win < 0) || (h?.Any(q => q.Win < 0) ?? false)) { Skip("엔진 오류"); continue; }
+            double M((int Win, double Margin)[] a, (int Win, double Margin)[] b) => a.Zip(b).Average(z => z.First.Margin - z.Second.Margin) * 100;
+            double R((int Win, double Margin)[] a, (int Win, double Margin)[] b) => (a.Average(q => (double)q.Win) - b.Average(q => (double)q.Win)) * 100;
+            samples.Add(new { run = bd.run, how, n = plan.Count, add = M(w, o), addWin = R(w, o), up = h == null ? (double?)null : M(h, w), upWin = h == null ? (double?)null : R(h, w) });
         }
-        lock (rows) rows.Add(new { template = t.Template, type = t.Type, from = t.Tier, to, name = t.Name, samples, skipped });
-        Console.WriteLine($"{rows.Count}/{targets.Count} {watchAll.Elapsed.TotalSeconds:0}초");
+        lock (rows) rows.Add(new { template = tpl, type, name, tier, to, samples, skipped });
+        if (rows.Count % 20 == 0) Console.WriteLine($"{rows.Count}/{targets.Count} {watchAll.Elapsed.TotalSeconds:0}초");
     });
     File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals, WriteIndented = true }));
     return 0;
