@@ -110,6 +110,12 @@ switch (args.FirstOrDefault())
             Directory.CreateDirectory(diagDir);
             File.WriteAllLines(Path.Combine(diagDir, Path.GetFileName(path)), LookaheadAgent.DiagRecords);
         }
+        if (Environment.GetEnvironmentVariable("RUNAI_FLIPLOG") == "1")
+        {
+            var flipDir = Path.Combine(local, "fliplog");
+            Directory.CreateDirectory(flipDir);
+            File.WriteAllLines(Path.Combine(flipDir, Path.GetFileName(path)), LookaheadAgent.FlipRecords);
+        }
         // 앞보기 평가 전투와 실제 전투를 합친 계산 불가 이유.
         PrintUnknown();
         return 0;

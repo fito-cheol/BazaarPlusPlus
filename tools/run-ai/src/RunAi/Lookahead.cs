@@ -263,8 +263,15 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         return s.Phase switch
         {
             Phase.Choice => ChooseEncounter(s, legal, rng),
-            _ => Diagnose(s, legal, ChooseTake(s, legal, rng, Opponents, Seeds)),
+            _ => FlipThen(s, legal, Diagnose(s, legal, ChooseTake(s, legal, rng, Opponents, Seeds))),
         };
+    }
+
+    private (GameAction, string) FlipThen(RunState s, IReadOnlyList<GameAction> legal, (GameAction, string) chosen)
+    {
+        if (FlipLog)
+            FlipCheck(s, legal, chosen.Item1);
+        return chosen;
     }
 
     /// <summary>
@@ -615,15 +622,45 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         var board = BoardKey(s, opponents, seeds, seedBase);
         if (!_cache.TryGetValue(board, out var detail))
         {
-            detail = fighter.EvaluateFull(s, Pool.NearDay(s.Day, opponents), seeds, seedBase + s.Day);
+            detail = fighter.EvaluateFull(s, Pool.NearDay(s.Day + ScoreDays[0], opponents), seeds, seedBase + s.Day);
             _cache[board] = detail;
         }
         if (detail.Score is not { } score)
             return (null, detail.Reason);
+        for (var k = 1; k < ScoreDays.Length; k++)
+        {
+            if (ScoreAt(s, opponents, seeds, seedBase, ScoreDays[k]) is not { } more)
+                return (null, "뒷날 상대 점수 없음");
+            score += more;
+        }
+        score /= ScoreDays.Length;
         var stashValue = s.Items.Where(i => i.Section == "Stash").Sum(i => (i.Tier + 1) * i.Size) * 0.002;
         return (score + GoldValue(s, s.Gold) + s.Level * 0.01 + stashValue + s.Pending.Count * 0.02
             + TiedWeight * Tied(s) + GrowthWeight * Growth(s) + RuleBonus(s) + IncomeWorth(s)
             + (BuildFitWeight > 0 ? BuildFitWeight * BuildFit(s) : 0), null);
+    }
+
+    /// <summary>오늘에서 shift일 뒤 근처 기록 상대로 잰 전투 점수(캐시함).</summary>
+    private double? ScoreAt(RunState s, int opponents, int seeds, int seedBase, int shift)
+    {
+        var key = BoardKey(s, opponents, seeds, seedBase) + $"|+{shift}";
+        if (!_cache.TryGetValue(key, out var d))
+        {
+            d = fighter.EvaluateFull(s, Pool.NearDay(s.Day + shift, opponents), seeds, seedBase + s.Day);
+            _cache[key] = d;
+        }
+        return d.Score;
+    }
+
+    /// <summary>뒤집힘 기록용: Evaluate와 같은 값이되 전투 점수만 shift일 뒤 상대 하나로 잰다.</summary>
+    private double? EvaluateAt(RunState s, int shift)
+    {
+        if (Evaluate(s, Opponents, Seeds).Value is not { } total)
+            return null;
+        if (ScoreAt(s, Opponents, Seeds, 1000, ScoreDays[0]) is not { } first || ScoreAt(s, Opponents, Seeds, 1000, shift) is not { } at)
+            return null;
+        var avg = ScoreDays.Select(k => ScoreAt(s, Opponents, Seeds, 1000, k) ?? 0).Average();
+        return total - avg + at;
     }
 
     private int Tied(RunState s) => s.Items.Sum(rules.SellPrice);
@@ -877,11 +914,44 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     public int NestedDraws { get; init; } = Knob("RUNAI_NESTED_DRAWS", 8);
 
     /// <summary>
-    /// 뒤 화면을 재는 조건 넓히기(RUNAI_NESTED_WIDE, 기본 끔, BPP 2026-12-23): 설명의 「Choose」 대신, 들어가면 보드·스킬·골드·경험치(수입·레벨·최대 체력 포함) 중
+    /// 뒤 화면을 재는 조건 넓히기(RUNAI_NESTED_WIDE, 기본 켬(BPP 2026-12-23 결정), 0이면 끔): 설명의 「Choose」 대신, 들어가면 보드·스킬·골드·경험치(수입·레벨·최대 체력 포함) 중
     /// 하나라도 바뀌거나 새 화면이 열릴 수 있는 단계는 모두 잰다. 상점은 진열을 뽑아 지금 골드로 가장 나은 한 번의 구매까지, 이벤트는 고르기와 결과까지 본다.
     /// 뽑기는 앞보기 자기 난수(판 진행 난수와 다른 묶음)로 NestedDraws번 평균한다.
     /// </summary>
-    public bool NestedWide { get; init; } = Knob("RUNAI_NESTED_WIDE", 0) == 1;
+    public bool NestedWide { get; init; } = Knob("RUNAI_NESTED_WIDE", 1) == 1;
+
+    /// <summary>
+    /// 점수를 잴 상대 날짜(RUNAI_SCORE_DAYS, 기본 「0」 = 오늘 근처 상대만, BPP 2026-12-23): 「0,2,4」면 오늘·2일 뒤·4일 뒤 근처 기록 상대로
+    /// 각각 전투 점수를 재고 똑같은 무게로 평균한다. 스킬·인챈트처럼 판 끝까지 남는 것의 값이 바로 다음 전투만 보면 빠지는지 보는 손잡이다.
+    /// 실제 PvP 상대를 바꾸는 RUNAI_OPP_SPREAD와는 다르다.
+    /// </summary>
+    public int[] ScoreDays { get; init; } = (Environment.GetEnvironmentVariable("RUNAI_SCORE_DAYS") ?? "0")
+        .Split(',', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToArray();
+
+    /// <summary>뒤집힘 기록(RUNAI_FLIPLOG=1): 스킬·인챈트를 고를 수 있었는데 고르지 않은 화면에서 고른 것과 안 고른 것의 값을 오늘·2일 뒤·4일 뒤 상대로 따로 잰다.</summary>
+    public bool FlipLog { get; init; } = Knob("RUNAI_FLIPLOG", 0) == 1;
+    public static readonly System.Collections.Concurrent.ConcurrentQueue<string> FlipRecords = new();
+
+    private void FlipCheck(RunState s, IReadOnlyList<GameAction> legal, GameAction chosen)
+    {
+        bool Lasting(GameAction a) => a.Kind is "Pick" or "Buy" && a.Index >= 0 && a.Index < s.Offers.Count && s.Offers[a.Index].Kind is "Skill" or "Enchant";
+        if (s.Phase is not (Phase.Pick or Phase.Shop) || Lasting(chosen))
+            return;
+        var alts = legal.Where(Lasting).ToList();
+        if (alts.Count == 0)
+            return;
+        double?[] Values(GameAction a)
+        {
+            var c = s.Clone();
+            rules.Apply(c, a, NoFight.Instance, new Random(1));
+            return [EvaluateAt(c, 0), EvaluateAt(c, 2), EvaluateAt(c, 4)];
+        }
+        var mine = Values(chosen);
+        var others = alts.Select(a => new { kind = s.Offers[a.Index].Kind, name = s.Offers[a.Index].Name, v = Values(a) }).ToList();
+        var chosenName = chosen.Index >= 0 && chosen.Index < s.Offers.Count && chosen.Kind is "Pick" or "Buy" ? s.Offers[chosen.Index].Name : chosen.Kind;
+        FlipRecords.Enqueue(System.Text.Json.JsonSerializer.Serialize(new { run = _runId, day = s.Day, hour = s.Hour, phase = s.Phase.ToString(), chosen = chosenName, chosenKind = chosen.Kind, mine, others }));
+    }
+
 
     /// <summary>고른 뒤 새 고르기 화면이 열렸나: 고르기·상점 상태이고, 진열이 고르기 전 화면에서 고른 것을 뺀 나머지와 다르면 새 화면이다.</summary>
     private static bool Opened(RunState s, GameAction a, RunState c)
