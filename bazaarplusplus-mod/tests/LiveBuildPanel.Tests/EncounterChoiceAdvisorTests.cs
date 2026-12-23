@@ -423,7 +423,7 @@ public sealed class EncounterChoiceAdvisorTests
         Assert.Null(choice.Pick);
         Assert.Equal(1, choice.FreeOverShops);
         Assert.Equal(
-            "Rather than the shops: " + G(60) + " · no card the gold can buy, a free item sells for gold. Not comparable with " + G(61),
+            "Rather than the shops: " + G(60) + " · no card the gold can buy, a free item sells for gold · " + G(61) + ": not comparable",
             EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]
         );
     }

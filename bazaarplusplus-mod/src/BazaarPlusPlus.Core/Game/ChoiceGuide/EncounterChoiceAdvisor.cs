@@ -423,8 +423,8 @@ public static class EncounterChoiceAdvisor
         else
         {
             var unknown = choice.Options.Where(o => o.Kind is not (EncounterOptionKind.Shop or EncounterOptionKind.FreeItems)).Select(o => nameOf(o.Template)).ToArray();
-            first = F(T("Rather than the shops: {0}", "상점보다는 {0}"), nameOf(free.Template)) + " · " + noCard + ", " + sells + ". "
-                + F(T("Not comparable with {0}", "{0}과는 비교 불가"), string.Join(", ", unknown));
+            first = F(T("Rather than the shops: {0}", "상점보다는 {0}"), nameOf(free.Template)) + " · " + noCard + ", " + sells + " · "
+                + F(T("{0}: not comparable", "{0}: 비교 불가"), string.Join(", ", unknown));
         }
         var parts = choice.Options.Select((o, i) => (o, i)).Where(x => x.i != at).Select(x => nameOf(x.o.Template) + ": " + Short(x.o, nameOf, choice.HideNumbers)).ToArray();
         return parts.Length == 0 ? new[] { first } : new[] { first, string.Join(" · ", parts) };
