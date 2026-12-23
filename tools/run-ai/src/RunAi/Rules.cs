@@ -285,8 +285,12 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         switch (o.Kind)
         {
             case "Item":
-                Gain(s, o.Template, o.Tier);
+            {
+                var before = s.Items.Count;
+                if (Gain(s, o.Template, o.Tier) && o.Enchant != null && s.Items.Count > before)
+                    s.Items[^1].Enchant = o.Enchant;
                 break;
+            }
             case "Skill":
                 s.Skills.Add(NewCard(s, o.Template, o.Tier, "Skill", -1));
                 s.SkillGains.Add($"D{s.Day} {SkillSource(s)} {o.Name}");
@@ -695,6 +699,13 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     /// </summary>
     public void EnchantSpawned(RunState s, JsonElement ctx, Card? source, Card gained, Random rng)
     {
+        if (SpawnEnchant(ctx, source, gained.Template, rng) is { } e)
+            gained.Enchant = e;
+    }
+
+    /// <summary>EnchantSpawned와 같은 규칙으로 템플릿에 붙일 인챈트를 고른다. 조건이 없거나 붙일 것이 없으면 null.</summary>
+    public string? SpawnEnchant(JsonElement ctx, Card? source, string template, Random rng)
+    {
         var names = new List<string>();
         var inherit = false;
         void Walk(JsonElement e)
@@ -714,14 +725,12 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                     Walk(x);
         }
         Walk(ctx);
-        if (inherit && source?.Enchant is { } own && Eligible(gained, own))
-        {
-            gained.Enchant = own;
-            return;
-        }
-        var fit = names.Distinct().Where(e => Eligible(gained, e)).ToList();
-        if (fit.Count > 0)
-            gained.Enchant = fit[rng.Next(fit.Count)];
+        bool Can(string e) => data.HasCard(template) && data.Card(template).TryGetProperty("Enchantments", out var all)
+            && all.ValueKind == JsonValueKind.Object && all.TryGetProperty(e, out _);
+        if (inherit && source?.Enchant is { } own && Can(own))
+            return own;
+        var fit = names.Distinct().Where(Can).ToList();
+        return fit.Count > 0 ? fit[rng.Next(fit.Count)] : null;
     }
 
     /// <summary>카드 정의의 Enchantments에 그 인챈트가 있으면 붙일 수 있다.</summary>
@@ -840,7 +849,9 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 var deal = action.GetProperty("SpawnContext");
                 var picks = new Spawner(data).Run(deal, s, rng);
                 if (picks.Count > 0)
-                    s.Pending.Insert(0, new PendingPick("단계", picks.Select(p => ToOffer(s, p, s.Free)).ToList(), s.Free, true));
+                    // 인챈트 조건이 있는 나눠 주기(Pip - Enchanted Item Reward 등)는 후보에 인챈트를 정해 보여 준다(실제 화면에서도 보임).
+                    s.Pending.Insert(0, new PendingPick("단계", picks.Select(p => ToOffer(s, p, s.Free) is var o && o.Kind == "Item"
+                        ? o with { Enchant = SpawnEnchant(deal, null, p.Template, rng) } : o).ToList(), s.Free, true));
                 break;
             case "TActionGameSpawnCards":
                 foreach (var p in new Spawner(data).Run(action.GetProperty("SpawnContext"), s, rng))
