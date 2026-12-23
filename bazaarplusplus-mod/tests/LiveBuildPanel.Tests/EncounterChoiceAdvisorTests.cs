@@ -1057,4 +1057,26 @@ public sealed class EncounterChoiceAdvisorTests
                 Assert.Contains("+200", text);
         }
     }
+
+    [Fact]
+    public void PowerTextIsOffByDefault()
+    {
+        Assert.Equal(0, ShopRules.Current!.Thresholds["power_text"]);
+        var choice = Advise(10, TwoKinds, 0, 50, 95, 80);
+        Assert.All(choice.Options, o => Assert.True(o.HidePower));
+    }
+
+    [Fact]
+    public void NotComparedEventsKeepTheirDataFacts()
+    {
+        // Shop G(50) is suggested; the health event G(95) is not compared but keeps its fact.
+        var choice = Advise(10, TwoKinds, 0, 50, 95, 80);
+        Assert.Equal(0, choice.Pick);
+        var lines = EncounterChoiceAdvisor.Describe(choice, id => "C" + id.ToString()[^2..]);
+        var second = lines[^1];
+        Assert.Contains("not compared: C95(", second);
+        Assert.Contains("+200", second);
+        // A gold event is an economy candidate: listed with its facts as before.
+        Assert.Contains("C80: gold +5", second);
+    }
 }

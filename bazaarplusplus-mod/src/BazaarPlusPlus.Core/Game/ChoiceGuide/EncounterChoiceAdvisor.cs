@@ -293,7 +293,11 @@ public static class EncounterChoiceAdvisor
         // Ten-win share chooser: always worked out for the advice log; it decides only with encounter_share_pick 1.
         // Power text only when at least two candidates show a number (the table does not decide; a repeated
         // "not worked out" on every candidate says nothing). The advice log keeps power_*.
-        if (choice.Options.Count(o => PowerText(o.Power) is { } t && t.Contains('+')) < 2)
+        // power_text 0 (default): no power text at all (its order matched 54% in the test, no better than a coin).
+        if (
+            Threshold(rules, "power_text", 0) < 1
+            || choice.Options.Count(o => PowerText(o.Power) is { } t && t.Contains('+')) < 2
+        )
             choice = choice with
             {
                 Options = choice.Options.Select(o => o with { HidePower = true }).ToArray(),
@@ -1554,6 +1558,19 @@ public static class EncounterChoiceAdvisor
     }
 
     /// <summary>"power +4.7%", "today only power +10%", "power +2%+ (2 of 5 not worked out)", "power: not worked out".</summary>
+    // "(today only max health +326 (+10.0%))" from the data facts, or nothing when the data gives none.
+    private static string Facts(EncounterOption o, Func<Guid, string> nameOf)
+    {
+        var facts = Short(o, nameOf);
+        var none = new[]
+        {
+            T("event (no effect found in the data)", "이벤트(자료에서 효과를 못 찾음)"),
+            T("event", "이벤트"),
+            string.Empty,
+        };
+        return none.Contains(facts) ? string.Empty : "(" + facts + ")";
+    }
+
     private static string? ShownPower(EncounterOption option) =>
         option.HidePower ? null : PowerText(option.Power);
 
@@ -1737,7 +1754,7 @@ public static class EncounterChoiceAdvisor
                     or EncounterOptionKind.FreeItems
                     or EncounterOptionKind.Economy;
             if (choice.Pick != null && !numbered)
-                compared.Add(nameOf(o.Template));
+                compared.Add(nameOf(o.Template) + Facts(o, nameOf));
             else
                 parts.Add(nameOf(o.Template) + ": " + Short(o, nameOf));
         }
