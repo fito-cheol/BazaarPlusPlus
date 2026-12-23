@@ -705,7 +705,10 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         {
             var clone = s.Clone();
             var offer = s.Offers[a.Index];
-            rules.Apply(clone, a, NoFight.Instance, new Random(rng.Next()));
+            var game = new Random(rng.Next());
+            rules.Apply(clone, a, NoFight.Instance, game);
+            if (NestedPicks && _nested == 0 && offer.Kind is "Step" or "Encounter")
+                RollNested(clone, game);
             var (v, why) = Evaluate(clone, opponents, seeds);
             if (v is not { } value)
             {
@@ -763,6 +766,34 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         if (exit != null)
             return (exit, best == null ? $"잴 수 있는 후보가 없음({bv:F3}){note}" : $"사도 판 가치가 오르지 않음({bv:F3}){note}");
         return (legal[0], "남은 행동");
+    }
+
+    /// <summary>
+    /// 단계·만남 후보(이벤트 단계, 레벨업 만남)를 고른 뒤 열리는 고르기 화면을 가벼운 평가로 끝까지 골라 본 상태로 잰다
+    /// (RUNAI_NESTED_PICKS, 기본 켬, 2026-12-23). 끄면 고른 직후 상태만 재서, 뒤에 열리는 스킬·아이템 고르기가 값 0으로 잡힌다
+    /// (실제는 Tiny Furry Creature에서 스킬로 이어지는 Feed It을, 가상은 Pet It을 고름). 무작위 결과는 앞보기 자기 난수로 뽑는다.
+    /// </summary>
+    public bool NestedPicks { get; init; } = Knob("RUNAI_NESTED_PICKS", 1) == 1;
+
+    [ThreadStatic] private static int _nested;
+
+    private void RollNested(RunState clone, Random game)
+    {
+        _nested++;
+        try
+        {
+            for (var step = 0; step < 12 && clone.Phase is Phase.Shop or Phase.Pick; step++)
+            {
+                var next = rules.Legal(clone).Where(x => x.Kind is "Buy" or "Pick" or "Exit").ToList();
+                if (next.Count == 0)
+                    break;
+                var (choice, _) = ChooseTake(clone, next, game, 2, 1);
+                if (choice == Undecided)
+                    break;
+                rules.Apply(clone, choice, NoFight.Instance, game);
+            }
+        }
+        finally { _nested--; }
     }
 
     /// <summary>
