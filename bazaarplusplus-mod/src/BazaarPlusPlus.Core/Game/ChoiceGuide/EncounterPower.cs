@@ -289,8 +289,10 @@ public static class EncounterPower
     }
 
     /// <summary>
-    /// A monster, if won: the best of its items as a new card (table only; skills have no "add" rows yet and are
-    /// counted as not worked out). Whether the fight is won is not computed; the text says "if won".
+    /// A monster, if won: one card of the monster's items and skills is handed out (records, 6 dev runs: 30 wins, one
+    /// loot card each, 20 of 21 linked wins gave one of the monster's own cards), so the value is the mean over the
+    /// solved cards (a mean of the known part; skills have no "add" rows yet and are counted as not worked out).
+    /// Whether the fight is won is not computed. Not shown on screen until checked (EncounterChoiceAdvisor.PowerText).
     /// </summary>
     public static PowerValue Monster(
         MerchantPool pool,
@@ -306,16 +308,17 @@ public static class EncounterPower
                 Unit = fx == null ? "board" : "table",
                 IfWon = true,
             };
-        double? best = null;
+        var solved = new List<double>();
         var unsolved = 0;
         foreach (var x in loot)
         {
             var g = x.Skill ? null : CardGain(pool, input, x.Card, x.Tier, fx);
             if (g is { } v)
-                best = Math.Max(best ?? 0, v);
+                solved.Add(v);
             else
                 unsolved++;
         }
+        double? best = solved.Count > 0 ? solved.Average() : null;
         return new PowerValue(
             best,
             false,

@@ -1465,7 +1465,8 @@ public static class EncounterChoiceAdvisor
     /// <summary>"power +4.7%", "today only power +10%", "power +2%+ (2 of 5 not worked out)", "power: not worked out".</summary>
     public static string? PowerText(PowerValue? v)
     {
-        if (v == null)
+        // Monster values stay off screen until the loot rule is confirmed (advice log only).
+        if (v == null || v.IfWon)
             return null;
         if (v.Percent is not { } p)
             return T("power: not worked out", "전투력 계산 못 함"); // why: PowerValue.Why (advice log)
