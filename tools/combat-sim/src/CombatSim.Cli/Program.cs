@@ -38,6 +38,8 @@ switch (args.FirstOrDefault())
         return Fresh();
     case "tenwin":
         return RunTenWin(args[1], args[2], args[3], int.Parse(args[4]));
+    case "shopcf":
+        return ShopCf(args[1], args[2]);
     case "mergewin":
         return MergeWin(args[1], args[2], args.Length > 3 ? int.Parse(args[3]) : int.MaxValue);
     case "cardwin":
@@ -1027,6 +1029,123 @@ int MergeWin(string specPath, string outPath, int limit)
         }
         lock (rows) rows.Add(Row(null, merge, compare));
         Console.WriteLine($"{name} {t.GetProperty("run").GetString()} {t.GetProperty("day").GetInt32()}일 {watch.Elapsed.TotalSeconds:0}초");
+    });
+    File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals, WriteIndented = true }));
+    return 0;
+}
+
+
+// 상점 화면마다 「그때 그 카드를 샀더라면」: 다음 실제 전투 보드에 후보 하나를 진열 등급으로 넣고(칸이 모자라면 한 장 또는 이웃 두 장을 빼 봄,
+// 자리·뺄 카드는 시드 101~110으로 고르고 재기는 시드 1~30) 원래 보드와 짝지어 비교한다. 산 카드는 반대로 빼서 잰다. 게임 밖 전용.
+int ShopCf(string specPath, string outPath)
+{
+    var spec = JsonDocument.Parse(File.ReadAllText(specPath)).RootElement.EnumerateArray().ToList();
+    var rows = new List<object>();
+    string[] tiers = ["Bronze", "Silver", "Gold", "Diamond", "Legendary"];
+    int W(string size) => size switch { "Large" => 3, "Medium" => 2, _ => 1 };
+    var cache = new Dictionary<string, (BattleData based, JsonElement cards)>();
+    Parallel.ForEach(spec, new ParallelOptions { MaxDegreeOfParallelism = int.Parse(Environment.GetEnvironmentVariable("POWER_THREADS") ?? "4") }, t =>
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var bid = t.GetProperty("battle").GetString()!;
+        BattleData based; JsonElement cards;
+        lock (cache)
+        {
+            if (!cache.TryGetValue(bid, out var c))
+            {
+                var (battle, _) = Load(bid);
+                var cs = new PowerMeter(CardsAt(battle.RecordedAtMs)).Cards;
+                c = (BaseBoard.From(battle, cs), cs);
+                cache[bid] = c;
+            }
+            (based, cards) = c;
+        }
+        (int Win, double Margin)[] Play(BattleData b, IEnumerable<int> seeds) => [.. seeds.Select(k =>
+        {
+            try
+            {
+                var e = new Engine(b, cards, k);
+                var won = e.Run().Outcome == Outcome.PlayerWins ? 1 : 0;
+                double Left(Player p) => Math.Max(0, p.V[Attr.Health]) / (double)Math.Max(1, p.V[Attr.HealthMax]);
+                return (won, Left(e.Player) - Left(e.Opponent));
+            }
+            catch { return (-1, double.NaN); }
+        })];
+        var measure = Enumerable.Range(1, 30).ToArray(); var pick = Enumerable.Range(101, 10).ToArray();
+        var full = Play(based, measure); var fullPick = Play(based, pick);
+        double Score((int Win, double Margin)[] r) => r.Where(x => x.Win >= 0).Sum(x => x.Win + 0.001 * x.Margin);
+        object Diff((int Win, double Margin)[] r)
+        {
+            var ok = r.Zip(full).Where(z => z.First.Win >= 0 && z.Second.Win >= 0).ToList();
+            return new { wins = r.Count(x => x.Win == 1), fullWins = full.Count(x => x.Win == 1), n = ok.Count, errors = r.Count(x => x.Win < 0),
+                same = ok.Count(z => z.First.Win == z.Second.Win), margin = Paired.Of([.. ok.Select(z => z.First.Margin - z.Second.Margin)]) };
+        }
+        // 아이템만 자리를 차지한다. 소켓 효과와 다른 카드의 자리는 옮기지 않는다.
+        List<CardData> Hand(BattleData b) => [.. b.Cards.Where(c => c.IsPlayer && c.Section == "Hand" && c.Type == "Item").OrderBy(c => c.Socket)];
+        BattleData With(BattleData src, Func<List<CardData>, List<CardData>> change)
+        {
+            var b = JsonSerializer.Deserialize<BattleData>(JsonSerializer.Serialize(src))!;
+            var hand = Hand(b);
+            var next = change([.. hand]);
+            b.Cards.RemoveAll(c => hand.Contains(c) && !next.Contains(c)); // 남는 카드는 목록 순서 그대로
+            foreach (var c in next.Where(c => !hand.Contains(c))) b.Cards.Add(c);
+            return b;
+        }
+        bool Free(IEnumerable<CardData> items, int start, int w) => start >= 0 && start + w <= 10 && items.All(c => c.Socket + W(c.Size) <= start || start + w <= c.Socket);
+        var repack = Play(With(based, h => h), measure);
+        var handInfo = string.Join(" ", Hand(based).Select(c => $"{c.Name}@{c.Socket}:{c.Size}:{c.Type}"));
+        var cands = new List<object>(); var gold = t.GetProperty("gold").GetInt32();
+        var handNow = Hand(based); var used = handNow.Sum(c => W(c.Size));
+        int unsolved = 0;
+        foreach (var item in t.GetProperty("shop").EnumerateArray())
+        {
+            var tpl = item.GetProperty("template").GetString()!; var tier = item.GetProperty("tier").GetString()!; var price = item.GetProperty("price").GetInt32();
+            var nm = item.GetProperty("name").GetString()!;
+            if (price > gold) continue;
+            if (!cards.TryGetProperty(tpl, out var def) || def.GetProperty("Type").GetString() != "Item") { cands.Add(new { name = nm, tier, price, skip = "아이템 정의 없음" }); continue; }
+            var attrs = new Dictionary<string, int>();
+            foreach (var name in tiers.TakeWhile(x => x != tier).Append(tier))
+                if (def.GetProperty("Tiers").TryGetProperty(name, out var step) && step.TryGetProperty("Attributes", out var at))
+                    foreach (var x in at.EnumerateObject()) attrs[x.Name] = (int)x.Value.GetDouble();
+            var size = def.GetProperty("Size").GetString()!;
+            var tags = Compiler.Strings(def, "Tags").ToList();
+            CardData Make() => new()
+            {
+                Id = "cf_" + tpl[..8], Template = tpl, Name = def.GetProperty("InternalName").GetString()!, Type = "Item", IsPlayer = true, Section = "Hand",
+                Size = size, Tier = tier, Tags = [.. tags], HiddenTags = [.. Compiler.Strings(def, "HiddenTags")], Heroes = [.. Compiler.Strings(def, "Heroes")],
+                Attrs = new(attrs), AttrsAreBase = true,
+            };
+            // 넣는 방법 후보: 빈 칸이 있으면 모든 틈, 없으면 한 장 또는 이웃 두 장을 빼고 그 자리
+            var options = new List<(string how, Func<List<CardData>, List<CardData>> f)>();
+            for (var st = 0; st + W(size) <= 10; st++)
+                if (Free(handNow, st, W(size))) { var at = st; options.Add(($"{at}번 칸에 넣음", h => { var m = Make(); m.Socket = at; h.Add(m); return h; })); }
+            if (options.Count == 0)
+                for (var i = 0; i < handNow.Count; i++)
+                    for (var len = 1; len <= 2 && i + len <= handNow.Count; len++)
+                    {
+                        var gone = handNow.Skip(i).Take(len).Select(c => c.Id).ToHashSet();
+                        var rest = handNow.Where(c => !gone.Contains(c.Id)).ToList();
+                        var names = string.Join("+", handNow.Skip(i).Take(len).Select(c => c.Name));
+                        for (var st = 0; st + W(size) <= 10; st++)
+                            if (Free(rest, st, W(size))) { var at = st; var g = gone; options.Add(($"{names} 빼고 {at}번 칸에 넣음", h => { h.RemoveAll(c => g.Contains(c.Id)); var m = Make(); m.Socket = at; h.Add(m); return h; })); }
+                    }
+            if (options.Count == 0) { cands.Add(new { name = nm, tier, price, skip = "넣을 칸 없음" }); continue; }
+            var best = options.Select(o => (o, s: Score(Play(With(based, o.f), pick)))).MaxBy(x => x.s);
+            var res = Play(With(based, best.o.f), measure);
+            if (res.All(x => x.Win < 0)) unsolved++;
+            cands.Add(new { name = nm, tier, price, how = best.o.how, econ = tags.Any(x => x.Contains("Econ") || x.Contains("Gold") || x.Contains("Income")), result = Diff(res) });
+        }
+        object? boughtVal = null;
+        var bought = t.TryGetProperty("bought", out var bb) && bb.ValueKind == JsonValueKind.String ? bb.GetString() : null;
+        if (!string.IsNullOrEmpty(bought))
+        {
+            var have = Hand(based).Where(c => c.Template == bought).ToList();
+            boughtVal = have.Count == 1 ? Diff(Play(With(based, h => { h.RemoveAll(c => c.Id == have[0].Id); return h; }), measure)) : (object)"다음 전투 보드에 없음(보관함·판매·변신)";
+        }
+        lock (rows) rows.Add(new { run = t.GetProperty("run").GetString(), day = t.GetProperty("day").GetInt32(), hour = t.GetProperty("hour").GetInt32(),
+            seq = t.GetProperty("seq").GetInt32(), encounter = t.GetProperty("encounter").GetString(), battle = bid, gold, fullWins = full.Count(x => x.Win == 1),
+            candidates = cands, repackWins = repack.Count(x => x.Win == 1), handInfo, bought, boughtValue = boughtVal, unsolved, seconds = watch.Elapsed.TotalSeconds });
+        Console.WriteLine($"{t.GetProperty("run").GetString()} {t.GetProperty("day").GetInt32()}일 {t.GetProperty("seq").GetInt32()} 후보 {cands.Count} {watch.Elapsed.TotalSeconds:0}초");
     });
     File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals, WriteIndented = true }));
     return 0;
