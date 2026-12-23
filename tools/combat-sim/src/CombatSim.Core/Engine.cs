@@ -588,7 +588,13 @@ public sealed class Engine
             (entity.Mods, entity.NextMods) = (entity.NextMods, entity.Mods);
             // 기본값으로 받은 것은 거꾸로 구하지 않는다(오라는 아래 Recompute에서 더한다).
             if (entity.BaseGiven)
+            {
+                // 카드 자체에 붙은 쿨다운 감소(오라가 아님)는 Recompute가 다시 계산하지 않으므로 여기서 한 번 줄인다(8c38: Darts 3000 → 2849).
+                if (entity is Card given && given.Has[Attr.CooldownMax]
+                    && (given.V[Attr.PercentCooldownReduction] != 0 || given.V[Attr.FlatCooldownReduction] != 0))
+                    Refresh(given, Attr.CooldownMax);
                 continue;
+            }
             foreach (var attribute in entity.Mods.Select(m => m.Attribute).Distinct().ToList())
             {
                 if (Untouched.Contains(attribute) || attribute == Attr.CooldownMax)

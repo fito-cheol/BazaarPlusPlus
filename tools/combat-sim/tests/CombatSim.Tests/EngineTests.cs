@@ -665,4 +665,20 @@ public class EngineTests
         ], 7).Result;
         Assert.Equal(Once(), Once());
     }
+
+    [Fact]
+    public void 기본값_보드에서_카드_자체_쿨다운_감소_5퍼센트가_시작_값에_든다()
+    {
+        // 오라 없이 카드에 PercentCooldownReduction 5만 있는 기본값 보드: 3000 → 2850(8c38 Darts는 2849, 게임 반올림 차이).
+        using var cards = JsonDocument.Parse("""{"x":{"Tiers":{"Bronze":{"AbilityIds":[],"AuraIds":[],"Attributes":{}}},"Abilities":{},"Auras":{}}}""");
+        var battle = new BattleData
+        {
+            Player = new() { ["Health"] = 100, ["HealthMax"] = 100 }, PlayerAttrsAreBase = true,
+            Opponent = new() { ["Health"] = 100, ["HealthMax"] = 100 }, OpponentAttrsAreBase = true,
+            Cards = [new CardData { Id = "c", Template = "x", Name = "x", Type = "Item", IsPlayer = true, Socket = 0, AttrsAreBase = true,
+                Attrs = new() { ["CooldownMax"] = 3000, ["Cooldown"] = 3000, ["PercentCooldownReduction"] = 5 } }],
+        };
+        var engine = new Engine(battle, cards.RootElement, 1);
+        Assert.InRange(engine.Find("c")!.V[Attr.CooldownMax], 2849, 2850);
+    }
 }
