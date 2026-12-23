@@ -19,6 +19,48 @@ public sealed partial class Rules
 
     private int BaseSellPrice(Card c) => data.CardPrice(c.Template, c.Type == "Skill" ? "Skill" : "Item", c.Size, c.Tier, buy: false);
 
+    /// <summary>
+    /// 지금 만남 카드의 판매 발동(2026-12-23): 예) Salvage Yard (Encounter)는 그 만남에서 판 카드의 태그에 따라 Chunk of Gold 등을 준다.
+    /// 만남 카드의 능력치(Custom_0)는 그 만남이 이어지는 동안 s.EncounterCard에 남긴다. 능력은 번호 순서로 실행한다.
+    /// 대상 조건(판 카드 TTargetCardTriggerSource의 Conditions)을 못 풀면 못 푼 효과로 센다.
+    /// </summary>
+    public void FireEncounterSold(RunState s, Card sold, Random rng)
+    {
+        if (s.Encounter is not { } enc || !data.HasCard(enc)
+            || !data.Card(enc).TryGetProperty("Abilities", out var abilities) || abilities.ValueKind != JsonValueKind.Object)
+            return;
+        if (s.EncounterCard?.Template != enc)
+            s.EncounterCard = new Card { Id = "encounter", Template = enc, Type = "Encounter", Tier = 0, Size = 0, Section = "Hand", Socket = -1 };
+        var self = s.EncounterCard;
+        foreach (var ab in abilities.EnumerateObject().OrderBy(x => int.TryParse(x.Name, out var k) ? k : int.MaxValue))
+        {
+            var a = ab.Value;
+            var t = a.GetProperty("Trigger");
+            if (GameData.Str(t, "$type") != CardSold || !t.TryGetProperty("Subject", out var subj) || GameData.Str(subj, "$type") != "TTargetCardTriggerSource")
+                continue;
+            s.EffectsTried++;
+            var estimatedBefore = s.EffectsEstimated;
+            var ok = true;
+            if (subj.TryGetProperty("Conditions", out var cond) && cond.ValueKind == JsonValueKind.Object)
+            {
+                if (Solvable(cond))
+                    ok = TargetCondition(cond, sold);
+                else
+                {
+                    Estimated(s, "만남 판매 대상 조건");
+                    ok = false;
+                }
+            }
+            if (ok && PlayerPrerequisites(a, s, self))
+            {
+                s.EffectsRun++;
+                RunCardAction(s, self, a.GetProperty("Action"), rng);
+            }
+            if (s.EffectsEstimated > estimatedBefore)
+                s.EffectsUnsolvedTries++;
+        }
+    }
+
     /// <summary>가진 카드 중 trigger에 반응하는 능력을 실행한다. subject는 판매처럼 대상 카드가 있는 발동에 쓴다.</summary>
     public void FireOwned(RunState s, string trigger, Random rng, Card? subject = null, JsonElement encounter = default)
     {
@@ -194,15 +236,23 @@ public sealed partial class Rules
                 var targets = Targets(s, card, action.GetProperty("Target"));
                 var amount = CardValue(s, card, action.GetProperty("Value"));
                 var attr = GameData.Str(action, "AttributeType");
+                var op = GameData.Str(action, "Operation");
                 if (attr == "BuyPrice" || targets == null || amount == null
-                    || GameData.Str(action, "Operation") is not ("Add" or "Subtract"))
+                    || op is not ("Add" or "Subtract" or "Multiply") || (op == "Multiply" && (attr == "SellPrice" || Duration(action) != null)))
                 {
                     Estimated(s, $"카드 속성 {GameData.Str(action, "AttributeType")} 대상 {GameData.Str(action.GetProperty("Target"), "$type")}{(targets == null ? "(못 품)" : "")} 값 {GameData.Str(action.GetProperty("Value"), "$type")}{(amount == null ? "(못 품)" : "")} {GameData.Str(action, "Operation")}");
                     return;
                 }
-                var delta = GameData.Str(action, "Operation") == "Subtract" ? -amount.Value : amount.Value;
+                var delta = op == "Subtract" ? -amount.Value : amount.Value;
                 foreach (var t in targets)
                 {
+                    if (op == "Multiply")
+                    {
+                        // 곱하기(예: Salvage Yard가 판매마다 자기 Custom_0 × 0): 지금 값(등급 값 + 영구 증가)을 곱한 값으로 바꾼다.
+                        var now = data.TierAttributes(t.Template, t.Tier).GetValueOrDefault(attr) + t.AttrBonus.GetValueOrDefault(attr);
+                        t.AttrBonus[attr] = t.AttrBonus.GetValueOrDefault(attr) + now * amount.Value - now;
+                        continue;
+                    }
                     if (attr == "SellPrice")
                         t.ValueBonus = Math.Max(-BaseSellPrice(t), t.ValueBonus + delta);
                     else
@@ -417,7 +467,8 @@ public sealed partial class Rules
     private static bool Solvable(JsonElement c) => GameData.Str(c, "$type") switch
     {
         "TCardConditionalAnd" or "TCardConditionalOr" => c.GetProperty("Conditions").EnumerateArray().All(Solvable),
-        "TCardConditionalTag" or "TCardConditionalHiddenTag" => GameData.Str(c, "Operator") is "Any" or "",
+        "TCardConditionalTag" or "TCardConditionalHiddenTag" => GameData.Str(c, "Operator") is "Any" or "" or "None",
+        "TCardConditionalId" or "TCardConditionalSize" or "TCardConditionalTier" => true,
         "TCardConditionalAttribute" => GameData.Str(c.GetProperty("ComparisonValue"), "$type") == "TFixedValue",
         "TCardConditionalCanCrit" or "TCardConditionalHasEnchantment" => true,
         _ => false,
@@ -432,10 +483,17 @@ public sealed partial class Rules
                 return c.GetProperty("Conditions").EnumerateArray().All(x => TargetCondition(x, card));
             case "TCardConditionalOr":
                 return c.GetProperty("Conditions").EnumerateArray().Any(x => TargetCondition(x, card));
+            // Operator None = 그 태그가 하나도 없음(Salvage Yard 「Loot 태그 없는 작은 아이템」).
             case "TCardConditionalTag":
-                return GameData.Strs(c, "Tags").Any(card.Tags.Contains) != not;
+                return GameData.Strs(c, "Tags").Any(card.Tags.Contains) != (not ^ GameData.Str(c, "Operator") == "None");
             case "TCardConditionalHiddenTag":
-                return GameData.Strs(c, "Tags").Any(card.HiddenTags.Contains) != not;
+                return GameData.Strs(c, "Tags").Any(card.HiddenTags.Contains) != (not ^ GameData.Str(c, "Operator") == "None");
+            case "TCardConditionalId":
+                return string.Equals(GameData.Str(c, "Id"), card.Template, StringComparison.OrdinalIgnoreCase) != not;
+            case "TCardConditionalSize":
+                return GameData.Strs(c, "Sizes").Select(GameData.SizeOf).Contains(card.Size) != not;
+            case "TCardConditionalTier":
+                return GameData.Strs(c, "Tiers").Contains(GameData.Tiers[Math.Clamp(card.Tier, 0, GameData.Tiers.Length - 1)]) != not;
             case "TCardConditionalAttribute":
             {
                 var attr = GameData.Str(c, "Attribute");

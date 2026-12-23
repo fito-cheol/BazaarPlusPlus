@@ -252,6 +252,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 // 기록 81c7a046#130 등 Raffle Ticket 판매에서 꽉 찬 보드에도 새 아이템이 생겼다. 발동 값은 빼기 전 카드 그대로다.
                 s.Items.Remove(item);
                 FireOwned(s, CardSold, rng, item);
+                FireEncounterSold(s, item, rng);
                 s.Gold += price;
                 break;
             case "Stash":
@@ -385,6 +386,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     {
         s.Phase = Phase.Choice;
         s.Encounter = null;
+        s.EncounterCard = null;
         s.PickSource = null;
         // 고르기 화면 없이 끝난 만남의 남은 경험치(EndSelection을 거치지 않은 경우).
         s.Xp += s.PendingXp;

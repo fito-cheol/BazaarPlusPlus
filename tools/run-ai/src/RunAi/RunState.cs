@@ -80,6 +80,9 @@ public sealed class RunState
 
     /// <summary>그날 끝까지만 늘어난 최대 체력(예: Relax 「그날 동안 최대 체력 10%」). 날이 바뀌면 HealthMax에서 뺀다.</summary>
     public int DayHealthMax { get; set; }
+
+    /// <summary>지금 만남 카드의 상태(능력치). 판매 발동이 자기 Custom_0을 바꾸는 만남(Salvage Yard)에 쓴다. 만남이 바뀌면 새로 만든다.</summary>
+    public Card? EncounterCard { get; set; }
     public List<Card> Items { get; set; } = [];
     public List<Card> Skills { get; set; } = [];
 
@@ -132,6 +135,7 @@ public sealed class RunState
     {
         var c = (RunState)MemberwiseClone();
         c.Items = Items.Select(x => x.Clone()).ToList();
+        c.EncounterCard = EncounterCard?.Clone();
         c.Skills = Skills.Select(x => x.Clone()).ToList();
         c.SkillGains = [.. SkillGains];
         c.SocketEffects = SocketEffects.Select(x => x.Clone()).ToList();
