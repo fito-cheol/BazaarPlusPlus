@@ -152,6 +152,9 @@ public sealed record ShopAction(
     /// <summary>Every shown card that merges with an owned one and the gold can buy (the fact line, whatever the suggestion).</summary>
     public IReadOnlyList<MergeOffer> MergeOffers { get; init; } = Array.Empty<MergeOffer>();
 
+    /// <summary>Run day of the shop (null when unread): days 1-3 change the badge legend and S43.</summary>
+    public int? Day { get; init; }
+
     public int Taken =>
         Kind switch
         {
@@ -374,6 +377,7 @@ public static class ShopActionAdvisor
                 MergeCard = merge,
                 MergePercents = mergePercents,
                 MergeOffers = mergeOffers,
+                Day = day,
             };
 
         if (table == null)
@@ -464,6 +468,21 @@ public static class ShopActionAdvisor
             ShopActionKind.NoMatch => Make(ShopActionKind.NoMatch),
             var other => Make(other, best, heroPercent),
         };
+        // S43: on days 1-3 a save-gold rule that rests only on the fit share is cannot-judge (ten-win decks are
+        // last-day boards, so early cards score low; days 1-3 purchases: 30 of 47 low-share cards kept 3+ days).
+        // Gold shortage (S14) is a different row and stays.
+        if (rule.Kind == ShopActionKind.SaveGold && day is >= 1 and <= 3)
+            return action with
+            {
+                Kind = rule.Id switch
+                {
+                    "S26" => ShopActionKind.HeroFavored,
+                    "S25" => ShopActionKind.Weak,
+                    _ => ShopActionKind.NoMatch,
+                },
+                Rule = "S43",
+                NextShops = null,
+            };
         return action with { Rule = rule.Id };
     }
 
@@ -522,6 +541,9 @@ public static class ShopActionAdvisor
                 ? F(T("used by {0} of the {1} ten-win builds closest to mine · whole hero {2}%", "내 카드와 가장 비슷한 10승 빌드 {1}개 중 {0}개가 씀 · 영웅 전체 {2}%"), N(card.MatchCount), N(action.SampleCount), N(action.HeroPercent))
                 : F(T("whole-hero ten-win builds {0}%", "영웅 전체 10승 빌드 {0}%"), N(action.HeroPercent))
             : null;
+        if (action.Rule == "S43")
+            first.Add(T("Cannot judge · on days 1-3 the ten-win decks cannot tell cards apart", "판단 불가 · 초반(1~3일)에는 10승 덱 기준으로 카드를 가르기 어려움"));
+        else
         switch (action.Kind)
         {
             case ShopActionKind.Buy:
@@ -532,10 +554,13 @@ public static class ShopActionAdvisor
                 first.Add(T("Suggest", "추천") + ": " + EconomyValue.Describe(name, action.Price!.Value, action.Sell!.Value, action.Gain) + (slot == null ? string.Empty : " → " + F(T("slot {0}", "{0}번 칸"), slot)));
                 first.Add(F(T("{0} gold, {1} left", "{0}골드, {1}골드 남음"), N(action.Price!.Value), N(action.GoldLeft!.Value)));
                 break;
+            // The next-shops chance is not shown: predicted 31-39%, a fitting card came within 3 shops on 16 of 25.
             case ShopActionKind.SaveGold:
                 first.Add(
                     T("Suggest", "추천") + ": "
-                        + F(T("save gold · chance of a fitting card within the next {0} shops about {1}%", "돈 모으기 · 앞으로 상점 {0}곳 안에 맞는 카드가 나올 확률 약 {1}%"), N(action.SaveShopsCount), N((int)Math.Round(action.SaveChanceValue!.Value * 100)))
+                        + (action.Rule == "S26" && action.Card != null
+                            ? F(T("save gold · top pick {0} is used more by the whole hero; the next shops may show a fitting card", "돈 모으기 · 1순위 {0}는 영웅 전체에서 더 많이 쓰는 카드, 다음 상점에서 볼 수 있음"), name)
+                            : T("save gold · no fitting card here now; the next shops may show one", "돈 모으기 · 지금은 맞는 카드 없음, 다음 상점에서 볼 수 있음"))
                 );
                 break;
             case ShopActionKind.Merge:
@@ -585,8 +610,7 @@ public static class ShopActionAdvisor
             // One chance only, as a fact: a single reroll and three shops are different chances.
             if (action.Rule == "S40" && action.RerollChance is { } rc && action.RerollCost is { } cost)
                 first.Add(F(T("reroll ({0} gold): fitting card about {1}%", "새로고침({0}골드)하면 맞는 카드 약 {1}%"), N(cost), N((int)Math.Round(rc * 100))));
-            else if (action.SaveChanceValue is { } chance && Fits(first, F(T("fitting card within the next {0} shops about {1}%", "앞으로 상점 {0}곳 안에 맞는 카드 약 {1}%"), N(action.SaveShopsCount), N((int)Math.Round(chance * 100)))) is { } fact)
-                first.Add(fact);
+            // S41's three-shop chance is not shown (same next-shops odds as save gold, which ran low).
         }
 
         var second = new List<string>();
@@ -623,8 +647,11 @@ public static class ShopActionAdvisor
         if (action.Kind == ShopActionKind.Buy && action.GoldTarget is { } target && action.GoldLeft < target)
             second.Add(F(T("{0} below the guide's {1}-gold target", "공략 목표 {1}골드보다 {0} 적음"), N(target - action.GoldLeft!.Value), N(target)));
         // The legend explains the badges; without similar builds no badges are shown, so no legend.
+        // Days 1-3: one sentence that the share is a last-day measure (not on S43, which says so already).
         if (action.Similar && action.Kind != ShopActionKind.FewCards)
-            second.Add(F(T("% = share of the {0} ten-win builds closest to mine using the card", "% = 내 카드와 가장 비슷한 10승 빌드 {0}개 중 쓰는 비율"), N(action.SampleCount)));
+            second.Add(action.Day is >= 1 and <= 3 && action.Rule != "S43"
+                ? T("% = ten-win decks' last day; early cards score low", "% = 10승 덱의 마지막 날 기준, 초반 카드는 낮게 나옴")
+                : F(T("% = share of the {0} ten-win builds closest to mine using the card", "% = 내 카드와 가장 비슷한 10승 빌드 {0}개 중 쓰는 비율"), N(action.SampleCount)));
         return second.Count == 0 ? new[] { string.Join(" · ", first) } : new[] { string.Join(" · ", first), string.Join(" · ", second) };
     }
 

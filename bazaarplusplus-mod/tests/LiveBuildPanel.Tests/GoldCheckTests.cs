@@ -29,7 +29,7 @@ public sealed class GoldCheckTests
         var action = ShopActionAdvisor.GoldCheck(Save("S24"), Next(0.12, 0.12, 80), 80);
         Assert.Equal(ShopActionKind.NoMatch, action.Kind);
         Assert.Equal("S41", action.Rule);
-        Assert.Equal("Cannot judge · no shop card appears in similar ten-win builds · no need to save gold · fitting card within the next 3 shops about 32%", Line(action));
+        Assert.Equal("Cannot judge · no shop card appears in similar ten-win builds · no need to save gold", Line(action));
     }
 
     [Fact]

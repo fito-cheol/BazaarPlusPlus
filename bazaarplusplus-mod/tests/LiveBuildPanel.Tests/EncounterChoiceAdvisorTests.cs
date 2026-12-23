@@ -135,7 +135,7 @@ public sealed class EncounterChoiceAdvisorTests
         Assert.Equal(0.5, choice.Options[1].Chance!.Value, 6);
         Assert.Equal(1.0, choice.NextAverage!.Value, 6);
         Assert.StartsWith("Suggest ", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
-        Assert.Contains("next shops average 100%", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
+        Assert.DoesNotContain("next shops average", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]); // not shown
     }
 
     [Fact]

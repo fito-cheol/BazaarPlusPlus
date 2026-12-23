@@ -333,6 +333,43 @@ public sealed class ShopActionAdvisorTests
     }
 
     [Fact]
+    public void DaysOneToThreeTurnSaveGoldIntoS43AndDayFourKeepsIt()
+    {
+        ShopAction On(int day, params ShopOffer[] shop) =>
+            ShopActionAdvisor.Recommend(Builds, Owned, shop, 10, 6, new TomorrowItems(0, false, 0), null, day: day, nextShops: 0.12);
+        var early = On(3, new ShopOffer(Weak, 3));
+        Assert.Equal("S43", early.Rule);
+        Assert.Equal(ShopActionKind.Weak, early.Kind);
+        var lines = Text(early).Split('\n');
+        Assert.Equal("Cannot judge · on days 1-3 the ten-win decks cannot tell cards apart", lines[0].Split(" · used by")[0]);
+        Assert.DoesNotContain("save gold", Text(early));
+        Assert.DoesNotContain("early cards score low", Text(early)); // said once, by the S43 line
+        Assert.False(ShopActionAdvisor.NeedsNextShops(early) && early.Kind == ShopActionKind.SaveGold);
+        var late = On(4, new ShopOffer(Weak, 3));
+        Assert.Equal("S25", late.Rule);
+        Assert.Equal(ShopActionKind.SaveGold, late.Kind);
+        // Gold shortage stays on day 3 (S14).
+        var shortGold = On(3, new ShopOffer(Good, 12));
+        Assert.Equal(ShopActionKind.ShortGold, shortGold.Kind);
+        Assert.Equal("S14", shortGold.Rule);
+        // Days 1-3 badge legend: the last-day sentence instead of the sample sentence.
+        var buy = On(2, new ShopOffer(Good, 6));
+        Assert.Equal(ShopActionKind.Buy, buy.Kind);
+        Assert.EndsWith("% = ten-win decks' last day; early cards score low", Text(buy));
+        Assert.Contains("% = share of the", Text(On(4, new ShopOffer(Good, 6))));
+    }
+
+    [Fact]
+    public void S43KeepsTheUpgradeFact()
+    {
+        var x = G(98);
+        var action = ShopActionAdvisor.Recommend(Builds, Owned.Append(x).ToArray(), new[] { new ShopOffer(Weak, 3), new ShopOffer(x, 2) { Tier = "Bronze" } }, 10, 6, new TomorrowItems(0, false, 0), null, day: 2, nextShops: 0.12,
+            ownedTiers: new Dictionary<Guid, IReadOnlyCollection<string>> { [x] = new[] { "Bronze" } });
+        Assert.Equal("S43", action.Rule);
+        Assert.Contains("X: buying it upgrades it (Bronze → Silver)", ShopActionAdvisor.Describe(action, id => id == x ? "X" : "Card")[^1]);
+    }
+
+    [Fact]
     public void TenWinBuyComesFirstAndFormulaOnlyCardsAreNotSuggested()
     {
         Assert.Equal(ShopActionKind.Buy, RunEconomy(20, 9, 0, new ShopOffer(Good, 6), Register()).Kind);
@@ -344,12 +381,13 @@ public sealed class ShopActionAdvisorTests
     public void SaveGoldOnlyWhenNothingFitsAndNextShopsBeatTheMargin()
     {
         ShopAction With(double? next, params ShopOffer[] shop) =>
-            ShopActionAdvisor.Recommend(Builds, Owned, shop, 10, 6, new TomorrowItems(0, false, 0), null, day: 3, nextShops: next);
-        // Within 3 shops: 1 − (1 − 0.12)^3 ≈ 32% ≥ 27%.
+            ShopActionAdvisor.Recommend(Builds, Owned, shop, 10, 6, new TomorrowItems(0, false, 0), null, day: 4, nextShops: next);
+        // Within 3 shops: 1 − (1 − 0.12)^3 ≈ 32% ≥ 27%. The chance itself is not shown.
         var save = With(0.12, new ShopOffer(Weak, 3));
         Assert.Equal(ShopActionKind.SaveGold, save.Kind);
         Assert.Equal("S25", save.Rule);
-        Assert.Equal("Suggest: save gold · chance of a fitting card within the next 3 shops about 32%", Text(save).Split('\n')[0]);
+        Assert.Equal("Suggest: save gold · no fitting card here now; the next shops may show one", Text(save).Split('\n')[0]);
+        Assert.DoesNotContain("%", Text(save).Split('\n')[0]);
         Assert.Equal(ShopActionKind.Weak, With(0.09, new ShopOffer(Weak, 3)).Kind); // 1 − 0.91^3 ≈ 25% < 27%
         Assert.Equal(ShopActionKind.Weak, With(null, new ShopOffer(Weak, 3)).Kind); // no evidence
         Assert.Equal(ShopActionKind.Buy, With(0.9, new ShopOffer(Good, 6)).Kind); // a fitting card here
@@ -364,7 +402,7 @@ public sealed class ShopActionAdvisorTests
         var owned5 = new[] { A, B, G(11), G(12), G(13) };
         var builds5 = Builds.Select(b => b.Contains(A) ? (IReadOnlyCollection<Guid>)b.Concat(new[] { G(11), G(12), G(13) }).ToArray() : b).ToArray();
         ShopAction R(IReadOnlyCollection<Guid>[] builds, Guid[] owned, ShopOffer[] offers, double? next = null) =>
-            ShopActionAdvisor.Recommend(builds, owned, offers, 10, 6, new TomorrowItems(0, false, 0), null, day: 3, nextShops: next);
+            ShopActionAdvisor.Recommend(builds, owned, offers, 10, 6, new TomorrowItems(0, false, 0), null, day: 4, nextShops: next);
         // The three cases that need the next shops.
         Assert.True(ShopActionAdvisor.NeedsNextShops(R(Builds, Owned, new[] { new ShopOffer(Rare, 3) }))); // Weak
         Assert.True(ShopActionAdvisor.NeedsNextShops(R(Builds, Owned, new[] { new ShopOffer(G(99), 3) }))); // NoMatch
@@ -378,7 +416,7 @@ public sealed class ShopActionAdvisorTests
         var save = R(builds5, owned5, shop, 0.2);
         Assert.Equal(ShopActionKind.SaveGold, save.Kind);
         Assert.Equal("S26", save.Rule);
-        Assert.Equal("Suggest: save gold · chance of a fitting card within the next 3 shops about 49%", Text(save).Split('\n')[0]);
+        Assert.Equal("Suggest: save gold · top pick Card is used more by the whole hero; the next shops may show a fitting card", Text(save).Split('\n')[0]);
         Assert.StartsWith("Cannot judge · top pick Card is used more by the whole hero", Text(R(builds5, owned5, shop, 0.05)));
     }
 
