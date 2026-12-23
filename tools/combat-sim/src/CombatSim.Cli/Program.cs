@@ -611,8 +611,8 @@ int RunPower(string listPath, string outPath, string target)
             var r = meter.Measure(board, p);
             var rh = meter.Measure(board, hard[x.Line.Day], runs: 15);
             List<object>? contrib = null;
-            if (mine && x.Line.Run == target && r.Error == null)
-                contrib = [.. meter.Contributions(board, p, 30).Select(c => (object)c)];
+            if (mine && (target == "all" || x.Line.Run == target) && r.Error == null)
+                contrib = [.. meter.Contributions(board, p, 30, hard[x.Line.Day]).Select(c => (object)c)];
             sides[side] = new
             {
                 hero = board.PlayerHero,

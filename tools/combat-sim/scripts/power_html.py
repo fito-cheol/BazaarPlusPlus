@@ -139,7 +139,7 @@ const P = JSON.parse(document.getElementById('payload').textContent);
 const D = P.data, ART = P.art, RUNS = P.runs || {}, REACH = P.reach || {};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const fmt = (x, d=1) => x == null || isNaN(x) ? '-' : (+x).toLocaleString('ko-KR', {minimumFractionDigits:d, maximumFractionDigits:d});
+const fmt = (x, d=1) => x == null || isNaN(x) ? '-' : (Math.abs(+x) < 0.5*Math.pow(10,-d) ? 0 : +x).toLocaleString('ko-KR', {minimumFractionDigits:d, maximumFractionDigits:d});
 const HERO = {Jules:'줄스', Karnok:'카르녹', TheDragons:'드래곤', Dooley:'둘리', Mak:'막', Pygmalien:'피그말리엔', Stelle:'스텔', Vanessa:'바네사'};
 $('made').textContent = '만든 때 ' + D.made;
 const runIds = [...new Set(D.battles.map(b => b.Run))].sort();
@@ -152,7 +152,7 @@ function quant(a,q){ const s=[...a].filter(x=>x!=null&&!isNaN(x)).sort((x,y)=>x-
 const pr = day => D.pressures.find(p => p.Day === day);
 // 세 값(모두 클수록 강함)
 const METRICS = [
-  {key:'atk', name:'공격력', unit:'배', d:2, desc:'20초 피해 ÷ 그날 상대 체력', get:(r,b)=> r.damage[20] / Math.max(1, pr(b.Day).OpponentHealth)},
+  {key:'atk', name:'공격력', unit:'배', d:2, desc:'20초 피해 ÷ 그날 상대 체력', get:(r,b,hp)=> r.damage[20] / Math.max(1, hp ?? pr(b.Day).OpponentHealth)},
   {key:'def', name:'방어력', unit:'%', d:0, desc:'30초에 남은 체력(그날 보통 세기로 맞을 때)', get:r=> (r.health30 ?? 0) * 100},
   {key:'dis', name:'방해력', unit:'%', d:1, desc:'상대 카드 발동이 줄어든 비율', get:r=> r.fireReduction*100},
 ];
@@ -162,7 +162,9 @@ function foesNear(day){ // 그날 기록 상대. 5건 미만이면 앞뒤 날을
   while (pool.length < 5 && w < 20){ w++; pool = D.battles.filter(b => Math.abs(b.Day-day) <= w && !b.sides.foe.result.Error); }
   return {n: same.length, pool, w};
 }
-const metricOf = (m, b, side) => { const r = b.sides[side].result; return r.Error ? null : m.get(r, b); };
+// real=true면 맞는 쪽 실제 체력으로 나눈다(내 점·실제 상대 점). 보통 상대 선은 그날 중앙 체력.
+const metricOf = (m, b, side, real) => { const r = b.sides[side].result; if (r.Error) return null;
+  return m.get(r, b, real ? b.sides[side === 'me' ? 'foe' : 'me'].health : undefined); };
 function rank(v, arr){ if (!arr.length || v == null) return null; return (arr.filter(x => x < v).length + arr.filter(x => x === v).length/2) / arr.length; }
 function fillRuns(){ $('run').innerHTML = runIds.map(r => `<option value="${r}">${esc(runName(r))}</option>`).join(''); $('run').value = runIds.includes(D.target) ? D.target : runIds[0]; fillDays(); }
 function fillDays(){ const bs = D.battles.filter(b => b.Run === $('run').value).sort((a,b)=>a.Day-b.Day);
@@ -179,7 +181,7 @@ function dayCharts(b){
   const days = bs.map(x => x.Day);
   $('days').innerHTML = METRICS.map(m => {
     const W=360,H=200,L=44,B=26,T=10;
-    const mine = bs.map(x => metricOf(m, x, 'me'));
+    const mine = bs.map(x => metricOf(m, x, 'me', true));
     const med = days.map(d => { const f = foesNear(d); return {v: median(f.pool.map(x => metricOf(m, x, 'foe'))), thin: f.w > 0}; });
     const top = days.map(d => quant(foesNear(d).pool.map(x => metricOf(m, x, 'foe')), 0.75));
     const all = [...mine, ...med.map(x=>x.v), ...top].filter(v => v != null);
@@ -196,8 +198,8 @@ function dayCharts(b){
       if (top[i]!=null && top[i+1]!=null) s += seg([[days[i],top[i]],[days[i+1],top[i+1]]], '#3f8f6b', 1.5, med[i].thin || med[i+1].thin);
     }
     s += seg(days.map((d,i)=>[d,mine[i]]).filter(p=>p[1]!=null), '#244f7d', 3, false);
-    bs.forEach(x => { const v = metricOf(m, x, 'foe'); if (v == null) return; const cx = X(x.Day), cy = Y(Math.min(v, ymax));
-      if (v > ymax){ s += `<text x="${cx}" y="${T+8}" text-anchor="middle" style="fill:#c0581f">↑${fmt(v,m.d)}</text>`; return; }
+    bs.forEach(x => { const v = metricOf(m, x, 'foe', true); if (v == null) return; const cx = X(x.Day), cy = Y(Math.min(v, ymax));
+      if (v > ymax){ s += `<text x="${cx}" y="${T+8}" text-anchor="${cx > W-40 ? 'end' : 'middle'}" style="fill:#c0581f">↑${fmt(v,m.d)}</text>`; return; }
       s += `<rect x="${cx-4}" y="${cy-4}" width="8" height="8" fill="none" stroke="#c0581f" stroke-width="2"><title>${x.Day}일 실제로 만난 상대 ${fmt(v,m.d)}${m.unit}${v>ymax?' (위로 넘침)':''}</title></rect>`; });
     bs.forEach((x,i) => { if (mine[i]==null) return; const cx=X(x.Day), cy=Y(mine[i]);
       s += x.won ? `<circle cx="${cx}" cy="${cy}" r="5" fill="#244f7d"><title>${x.Day}일 이김 ${fmt(mine[i],m.d)}${m.unit}</title></circle>`
@@ -205,15 +207,26 @@ function dayCharts(b){
     return `<div class="uk-card"><div class="uk-card-title">${m.name} <span class="uk-muted uk-small">(${m.desc}, ${m.unit})</span></div>${s}</svg></div>`;
   }).join('');
   $('dayNote').textContent = '가로 = 날짜, 세로 = 클수록 강함';
-  $('lossNote').innerHTML = bs.filter(x => !x.won).map(x => esc(reason(x))).join('<br>');
+  const ok = D.battles.filter(x => !x.sides.me.result.Error && !x.sides.foe.result.Error);
+  const faster = x => { const tm = killAt(x.sides.me.result.damage, x.sides.foe.health), tf = killAt(x.sides.foe.result.damage, x.sides.me.health); return tf != null && (tm == null || tf < tm / 1.2); };
+  const lostN = ok.filter(x => !x.won), wonN = ok.filter(x => x.won);
+  $('lossNote').innerHTML = bs.filter(x => !x.won).map(x => esc(reason(x))).join('<br>') +
+    `<br><span class="uk-muted">이 비교는 까닭이 아니라 관련 있는 값입니다. 끝난 판 전체에서 「상대가 더 빨리 깎는 보드」였던 날은 진 ${lostN.length}번 중 ${lostN.filter(faster).length}번, 이긴 ${wonN.length}번 중 ${wonN.filter(faster).length}번입니다.</span>`;
 }
-function reason(b){ // 그날 승패 까닭: 20초 피해 ÷ 맞는 쪽 실제 체력
+function killAt(c, hp){ // 누적 곡선이 hp에 닿는 초(30초 안), 못 닿으면 null
+  for (let t=1;t<c.length;t++) if (c[t] >= hp) return t-1 + (hp-c[t-1])/Math.max(1e-9, c[t]-c[t-1]);
+  return null; }
+const tfmt = t => t == null ? '30초 안에 못 함' : fmt(t) + '초';
+function reason(b){ // 그날 승패와 관련 있어 보이는 값: 맞는 쪽 실제 체력을 다 깎는 시간(허수아비 기준)
   const me = b.sides.me, foe = b.sides.foe;
-  if (me.result.Error || foe.result.Error) return `${b.Day}일: 계산할 수 없는 효과가 있어 까닭을 셀 수 없습니다.`;
-  const a = me.result.damage[20] / Math.max(1, foe.health), f = foe.result.damage[20] / Math.max(1, me.health);
-  const tail = `(20초 피해 ÷ 상대 체력: 나 ${fmt(a)}배, 상대 ${fmt(f)}배)`;
-  if (!b.won) return f > a * 1.5 ? `${b.Day}일 짐: 상대의 공격력이 나의 ${fmt(f/a,0)}배였습니다 ${tail}` : `${b.Day}일 짐: 이 값으로는 진 까닭을 알 수 없습니다 ${tail}`;
-  return a > f * 1.5 ? `${b.Day}일 이김: 나의 공격력이 상대의 ${fmt(a/f,0)}배였습니다 ${tail}` : `${b.Day}일 이김: 공격력은 비슷했습니다 ${tail}`;
+  if (me.result.Error || foe.result.Error) return `${b.Day}일: 계산할 수 없는 효과가 있어 비교하지 못했습니다.`;
+  const tm = killAt(me.result.damage, foe.health), tf = killAt(foe.result.damage, me.health);
+  const tail = `(상대 체력을 다 깎는 시간: 나 ${tfmt(tm)}, 상대 ${tfmt(tf)})`;
+  const head = `${b.Day}일 ${b.won ? '이김' : '짐'}: `;
+  if (me.result.damage[20] < 1) return head + `나는 20초 동안 피해를 거의 주지 못했습니다 ${tail}`;
+  const meFaster = tm != null && (tf == null || tm < tf / 1.2), foeFaster = tf != null && (tm == null || tf < tm / 1.2);
+  if (b.won) return head + (foeFaster ? `상대가 더 빨리 깎는 보드였는데도 이겼습니다 ` : meFaster ? `내가 더 빨리 깎는 보드였습니다 ` : `깎는 시간이 비슷했습니다 `) + tail;
+  return head + (foeFaster ? `상대가 더 빨리 깎는 보드였습니다 ` : `허수아비 값으로는 진 까닭이 보이지 않습니다(실제 전투에서 상대가 반응해 강해지거나, 내 피해가 늦게 나오는 경우) `) + tail;
 }
 function draw(){
   const b = D.battles.find(x => x.Id === $('day').value); const me = b.sides.me, r = me.result, p = pr(b.Day);
@@ -227,12 +240,12 @@ function draw(){
   const full20 = r.damage[20];
   const big = cs.filter(c => c.Damage20 && c.Damage20.N > 1 && c.Damage20.High < 0).sort((x,y) => x.Damage20.Mean - y.Damage20.Mean)[0];
   if (big && full20 > 0){ const left = Math.max(0, (full20 + big.Damage20.Mean) / full20);
-    $('fact').textContent = `이 덱은 ${big.Name} 한 장이 막히면 20초 피해가 ${Math.round(left*100)}%만 남습니다 (${fmt(full20,0)} → ${fmt(full20 + big.Damage20.Mean,0)}).`; }
+    $('fact').textContent = `이 덱은 ${big.Name} 한 장이 막히면 20초 피해가 ${Math.round(left*100)}%만 남습니다 (${fmt(full20,0)} → ${fmt(Math.max(0, full20 + big.Damage20.Mean),0)}).`; }
   else $('fact').textContent = cs.length ? '빼면 피해가 확실히 줄어드는 카드가 없습니다(모든 카드가 「차이를 알 수 없음」).' : '이 판은 카드별 기여를 재지 않았습니다.';
   // ② 세 값과 기준
   const lows = [];
   $('meters').innerHTML = METRICS.map(m => {
-    const mine = m.get(r, b), arr = base.pool.map(x => metricOf(m, x, 'foe')).filter(v => v != null);
+    const mine = metricOf(m, b, 'me', true), arr = base.pool.map(x => metricOf(m, x, 'foe')).filter(v => v != null);
     const med = median(arr), top = quant(arr, 0.75), rk = rank(mine, arr); lows.push({m, rk});
     const max = Math.max(mine, ...arr, 1e-9) * 1.1, pos = v => Math.min(100, v / max * 100);
     let extra = '';
@@ -278,12 +291,12 @@ function draw(){
     const img = ART[c.Name] ? `<img src="${ART[c.Name]}" alt="${esc(c.Name)}" onerror="this.outerHTML=\x27<div class=noimg>\x27+this.alt+\x27</div>\x27">` : `<div class="noimg">${esc(c.Name)}</div>`;
     if (c.Error) return `<div class="pm-card">${img}<div><b>${esc(c.Name)}</b><div class="pm-warn">뺀 보드를 계산할 수 없음</div></div></div>`;
     if (REACH[c.Name] === 'foe') return `<div class="pm-card">${img}<div><b>${esc(c.Name)}</b><div class="uk-small pm-unk">허수아비로는 잴 수 없음(상대에게만 걸리는 효과)</div></div></div>`;
-    const keys = ['Damage20','Health30','Survive60','FireReduction'];
+    const keys = ['Damage20','Health30','Survive60','FireReduction'].concat(c.SurviveTop ? ['SurviveTop'] : []);
     const none = !REACH[c.Name] && keys.every(k => c[k] && c[k].AllZero);
     if (none) return `<div class="pm-card">${img}<div><b>${esc(c.Name)}</b><div class="uk-small pm-unk">이 덱에서는 효과 없음(시드 30개 모두 공격·방어·버틴 시간·방해가 같음)</div></div></div>`;
     const edge = r.health30 <= 0.005 || r.health30 >= 0.995;
     const defLine = edge && c.Health30 && (c.Health30.AllZero || Math.abs(c.Health30.Mean) < 0.005)
-      ? `<div class="uk-small">방어 30초 남은 체력이 ${r.health30 >= 0.995 ? '100' : '0'}%라 비교할 수 없음 · ${r.survive >= 60 && c.Survive60 && c.Survive60.AllZero ? '버틴 시간도 상한(60초)에 닿아 비교할 수 없음(센 상대 기준 카드별 차이는 아직 재지 않음)' : '버틴 시간(60초까지) ' + contribText(c.Survive60, '초', 1)}</div><div class="pm-bar def" style="width:${w(c.Survive60, maxS)}%"></div>`
+      ? `<div class="uk-small">방어 30초 남은 체력이 ${r.health30 >= 0.995 ? '100' : '0'}%라 비교할 수 없음 · ${r.survive >= 60 && c.Survive60 && c.Survive60.AllZero ? '센 상대에게 버틴 시간 ' + (c.SurviveTop ? contribText(c.SurviveTop, '초', 1) : '아직 재지 않음') : '버틴 시간(60초까지) ' + contribText(c.Survive60, '초', 1)}</div><div class="pm-bar def" style="width:${w(c.Survive60, maxS)}%"></div>`
       : `<div class="uk-small">방어(30초 남은 체력) ${contribText(scaled(c.Health30,100), '%p', 0)}</div><div class="pm-bar def" style="width:${w(c.Health30, maxH)}%"></div>`;
     const disLine = noDisrupt ? '' : `<div class="uk-small">방해 ${contribText(scaled(c.FireReduction,100), '%p', 1)}</div><div class="pm-bar dis" style="width:${w(c.FireReduction, maxF)}%"></div>`;
     const virt = c.Name === 'Virtuoso' ? '<div class="uk-small pm-unk">방어를 깎는 까닭 미확인</div>' : '';

@@ -54,7 +54,7 @@ public sealed class PowerResult
 
 /// <summary>카드 하나를 뺐을 때 줄어든 값.</summary>
 public sealed record PowerContribution(string Id, string Name, string Template, string Type,
-    Paired Damage20, Paired Health30, Paired Survive60, Paired FireReduction, string? Error);
+    Paired Damage20, Paired Health30, Paired Survive60, Paired FireReduction, string? Error, Paired? SurviveTop = null);
 
 /// <summary>시드별 짝 차이(뺀 보드 − 원래 보드)의 평균과 99.9% 구간(t). 한 화면에서 카드 17장 × 세 값을 함께 가르므로 넓게 잡는다. Known은 구간이 0을 지나지 않을 때 참.</summary>
 public sealed record Paired(double Mean, double Low, double High, int N, bool AllZero = false)
@@ -180,9 +180,10 @@ public sealed class PowerMeter
     /// 카드를 빼면 난수 차례가 바뀌어 잡음이 생기므로, 같은 시드끼리 짝을 지어 (뺀 보드 − 원래 보드)의 평균과 99.9% 구간을 낸다.
     /// 구간이 0을 지나면 「차이를 알 수 없음」이다.
     /// </summary>
-    public List<PowerContribution> Contributions(BattleData board, PowerPressure p, int runs = 15)
+    public List<PowerContribution> Contributions(BattleData board, PowerPressure p, int runs = 15, PowerPressure? hard = null)
     {
         var full = Enumerable.Range(1, runs).Select(k => Measure(board, p, 1, seed0: k)).ToList();
+        var fullHard = hard == null ? null : Enumerable.Range(1, runs).Select(k => Measure(board, hard, 1, seed0: k).SurviveSeconds).ToList();
         var list = new List<PowerContribution>();
         foreach (var card in board.Cards.Where(c => c.Section != "Stash" && (c.Type is "Item" or "Skill")))
         {
@@ -196,6 +197,9 @@ public sealed class PowerMeter
                     : [.. board.Cards.Where(c => c != card).Select(c => CopyCard(c, true))],
             };
             var rs = Enumerable.Range(1, runs).Select(k => Measure(less, p, 1, seed0: k)).ToList();
+            Paired? top = null;
+            if (hard != null && fullHard != null)
+                top = Paired.Of(Enumerable.Range(1, runs).Select(k => Measure(less, hard, 1, seed0: k).SurviveSeconds).Zip(fullHard, (a, b) => a - b).ToList());
             var error = rs.Concat(full).FirstOrDefault(r => r.Error != null)?.Error;
             if (error != null)
             {
@@ -204,7 +208,7 @@ public sealed class PowerMeter
             }
             Paired Diff(Func<PowerResult, double> f) => Paired.Of(rs.Zip(full, (a, b) => f(a) - f(b)).ToList());
             list.Add(new PowerContribution(card.Id, card.Name, card.Template, card.Type,
-                Diff(r => r.Damage[Math.Min(20, r.Damage.Length - 1)]), Diff(r => r.Health30), Diff(r => Math.Min(r.SurviveSeconds, 60)), Diff(r => r.FireReduction), null));
+                Diff(r => r.Damage[Math.Min(20, r.Damage.Length - 1)]), Diff(r => r.Health30), Diff(r => Math.Min(r.SurviveSeconds, 60)), Diff(r => r.FireReduction), null, top));
         }
         return list;
     }
