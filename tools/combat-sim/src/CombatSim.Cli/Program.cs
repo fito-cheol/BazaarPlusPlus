@@ -38,6 +38,31 @@ switch (args.FirstOrDefault())
         return Fresh();
     case "tenwin":
         return RunTenWin(args[1], args[2], args[3], int.Parse(args[4]));
+    case "fightsum":
+    {
+        // 기록 전투 하나를 엔진으로 돌려 양쪽이 받은 피해 종류와, 상대가 내 카드에 건 감속·빙결·파괴를 카드별로 센다.
+        var (bt, _) = Load(args[1]);
+        var en = new Engine(bt, CardsAt(bt.RecordedAtMs), 1);
+        var got = new Dictionary<string, double>();
+        var hit = new Dictionary<string, int>();
+        var fired = new Dictionary<string, int>();
+        en = new Engine(bt, CardsAt(bt.RecordedAtMs), 1)
+        {
+            Measured = (pl, kind, amount) => { var k = (pl.IsPlayer ? "나" : "상대") + " 받음 " + kind; got[k] = got.GetValueOrDefault(k) + amount; },
+            Observed = ev =>
+            {
+                if (ev.Kind is "CardSlowed" or "CardFrozen" or "CardDisabled")
+                    foreach (var c in ev.TargetCards ?? []) { var k = ev.Kind + " " + (c.Owner.IsPlayer ? "내 " : "상대 ") + c.Data.Name + " ← " + (ev.Source?.Data.Name ?? "-"); hit[k] = hit.GetValueOrDefault(k) + 1; }
+                if (ev.Kind == "CardFired" && ev.Source != null) { var k = (ev.Source.Owner.IsPlayer ? "내 " : "상대 ") + ev.Source.Data.Name; fired[k] = fired.GetValueOrDefault(k) + 1; }
+            },
+        };
+        var res = en.Run();
+        Console.WriteLine($"결과 {res.Outcome} {en.Frame / 20.0:0.0}초, 내 체력 {en.Player.V[Attr.Health]}/{en.Player.V[Attr.HealthMax]}, 상대 체력 {en.Opponent.V[Attr.Health]}/{en.Opponent.V[Attr.HealthMax]}");
+        foreach (var (k, v) in got.OrderBy(x => x.Key)) Console.WriteLine($"  {k}: {v:0}");
+        foreach (var (k, v) in hit.OrderByDescending(x => x.Value)) Console.WriteLine($"  {k}: {v}");
+        foreach (var (k, v) in fired.OrderBy(x => x.Key)) Console.WriteLine($"  발동 {k}: {v}");
+        return 0;
+    }
     case "powerwhy":
         return PowerWhy(args[1], args[2], args[3]);
     case "foestrip":
