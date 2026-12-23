@@ -289,10 +289,9 @@ public static class EncounterPower
     }
 
     /// <summary>
-    /// A monster, if won: one card of the monster's items and skills is handed out (records, 6 dev runs: 30 wins, one
-    /// loot card each, 20 of 21 linked wins gave one of the monster's own cards), so the value is the mean over the
-    /// solved cards (a mean of the known part; skills have no "add" rows yet and are counted as not worked out).
-    /// Whether the fight is won is not computed. Not shown on screen until checked (EncounterChoiceAdvisor.PowerText).
+    /// A monster, if won: one card of the monster's items and skills is handed out with no choice (records, 6 dev runs:
+    /// 30 wins, one card each; 20 of 21 linked wins gave one of the monster's own cards). The value is the mean of
+    /// max(0, gain) over the monster's cards. Whether the fight is won is not computed; shown only with a table.
     /// </summary>
     public static PowerValue Monster(
         MerchantPool pool,
@@ -308,25 +307,35 @@ public static class EncounterPower
                 Unit = fx == null ? "board" : "table",
                 IfWon = true,
             };
-        var solved = new List<double>();
+        // Assumption: each card on the monster's board is equally likely to be the one handed out (30 wins in the dev
+        // records, one card each; the weights cannot be told from 21 linked wins). A card that would not help counts 0
+        // (max(0, gain)); cards not worked out count 0 too, so the mean is a lower bound ("or more").
+        var sum = 0.0;
+        var solved = 0;
         var unsolved = 0;
         foreach (var x in loot)
         {
-            var g = x.Skill ? null : CardGain(pool, input, x.Card, x.Tier, fx);
+            var g = x.Skill
+                ? fx?.Add(x.Card, x.Tier, input.Hero)
+                : CardGain(pool, input, x.Card, x.Tier, fx);
             if (g is { } v)
-                solved.Add(v);
+            {
+                sum += Math.Max(0, v);
+                solved++;
+            }
             else
                 unsolved++;
         }
-        double? best = solved.Count > 0 ? solved.Average() : null;
+        double? mean = solved > 0 ? sum / loot.Count : null;
         return new PowerValue(
-            best,
+            mean,
             false,
             unsolved,
             loot.Count,
-            best == null ? "loot not in table" : null
+            mean == null ? "loot not in table" : null
         )
         {
+            Unit = fx == null ? "board" : "table",
             IfWon = true,
         };
     }

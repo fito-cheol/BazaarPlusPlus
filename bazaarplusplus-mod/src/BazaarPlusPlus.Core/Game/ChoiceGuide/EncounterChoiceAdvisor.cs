@@ -1475,18 +1475,48 @@ public static class EncounterChoiceAdvisor
         return string.Join(", ", facts);
     }
 
-    /// <summary>"power +4.7%", "today only power +10%", "power +2%+ (2 of 5 not worked out)", "power: not worked out".</summary>
-    public static string? PowerText(PowerValue? v)
+    /// <summary>
+    /// "if won, mean power +2.1 (1 random card of 7)", with "or more" when some cards are not worked out. Shown only
+    /// with the card effect table (Unit "table"); without it the monster keeps its reward line only.
+    /// </summary>
+    private static string? MonsterText(PowerValue v)
     {
-        // Monster values stay off screen until the loot rule is confirmed (advice log only).
-        if (v == null || v.IfWon)
+        if (v.Unit != "table")
             return null;
         if (v.Percent is not { } p)
             return T("power: not worked out", "전투력 계산 못 함"); // why: PowerValue.Why (advice log)
+        var number = p.ToString("0.0", CultureInfo.InvariantCulture);
+        return v.Unsolved > 0
+            ? F(
+                T(
+                    "if won, mean power +{0} or more (1 random card of {1}, {2} not worked out)",
+                    "이겼을 때 평균 전투력 +{0} 이상(카드 {1}장 중 1장 무작위, {2}장 계산 못 함)"
+                ),
+                number,
+                N(v.Considered),
+                N(v.Unsolved)
+            )
+            : F(
+                T(
+                    "if won, mean power +{0} (1 random card of {1})",
+                    "이겼을 때 평균 전투력 +{0}(카드 {1}장 중 1장 무작위)"
+                ),
+                number,
+                N(v.Considered)
+            );
+    }
+
+    /// <summary>"power +4.7%", "today only power +10%", "power +2%+ (2 of 5 not worked out)", "power: not worked out".</summary>
+    public static string? PowerText(PowerValue? v)
+    {
+        if (v == null)
+            return null;
+        if (v.IfWon)
+            return MonsterText(v);
+        if (v.Percent is not { } p)
+            return T("power: not worked out", "전투력 계산 못 함"); // why: PowerValue.Why (advice log)
         // No "%" on screen (it reads like a win rate); the unit is in the advice log (power_unit).
-        var today =
-            (v.IfWon ? T("if won ", "이겼을 때 ") : string.Empty)
-            + (v.Today ? T("today only ", "오늘만 ") : string.Empty);
+        var today = (v.Today ? T("today only ", "오늘만 ") : string.Empty);
         var number = p.ToString("0.0", CultureInfo.InvariantCulture);
         return v.Unsolved > 0
             ? today

@@ -737,11 +737,31 @@ public sealed class MerchantPool
     }
 
     /// <summary>The monster's items and skills (what a win can hand out), or empty when the monster is not linked.</summary>
-    public IReadOnlyList<(Guid Card, int Tier, bool Skill)> MonsterLoot(Guid encounter) =>
-        _combatNames.TryGetValue(encounter, out var name)
-        && _monsterLoot.TryGetValue(name, out var loot)
-            ? loot
-            : Array.Empty<(Guid, int, bool)>();
+    public IReadOnlyList<(Guid Card, int Tier, bool Skill)> MonsterLoot(Guid encounter)
+    {
+        if (!_combatNames.TryGetValue(encounter, out var name))
+            return Array.Empty<(Guid, int, bool)>();
+        if (_monsterLoot.TryGetValue(name, out var loot))
+            return loot;
+        // "Oasis Guardian (Silver)", "Anaconda (monster)": drop the tail and link only when exactly one monster matches.
+        var bare = MonsterNameTail.Replace(name, string.Empty).Trim();
+        var hits = _monsterLoot
+            .Where(m =>
+                string.Equals(
+                    MonsterNameTail.Replace(m.Key, string.Empty).Trim(),
+                    bare,
+                    StringComparison.Ordinal
+                )
+            )
+            .Take(2)
+            .ToArray();
+        return hits.Length == 1 ? hits[0].Value : Array.Empty<(Guid, int, bool)>();
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex MonsterNameTail = new(
+        @"\s*\((Bronze|Silver|Gold|Diamond|Legendary|monster)\)$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase
+    );
 
     /// <summary>True when the card is an item card.</summary>
     public bool IsItem(Guid card) => _itemCards.Contains(card);
