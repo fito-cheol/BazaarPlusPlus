@@ -1,0 +1,70 @@
+using BazaarPlusPlus.Game.ChoiceGuide;
+using Newtonsoft.Json.Linq;
+using Xunit;
+
+namespace LiveBuildPanel.Tests;
+
+public sealed class PowerEstimateTests
+{
+    private static Guid G(int n) => new($"00000000-0000-0000-0000-{n:D12}");
+
+    // Deadly Waters shape: aquatic weapons get + Custom_0 damage (10/20/30/40 by tier).
+    private const string Aura = """
+        { "$type": "TCardSkill", "Auras": { "0": { "Action": { "$type": "TAuraActionCardModifyAttribute", "AttributeType": "DamageAmount", "Operation": "Add",
+            "Value": { "$type": "TReferenceValueCardAttribute", "AttributeType": "Custom_0", "Target": { "$type": "TTargetCardSelf" } },
+            "Target": { "$type": "TTargetCardSection", "TargetSection": "SelfHand", "Conditions": { "$type": "TCardConditionalTag", "Tags": ["Weapon"], "Operator": "Any" } } } } },
+          "Tiers": { "Bronze": { "Attributes": { "Custom_0": 10 } }, "Silver": { "Attributes": { "Custom_0": 20 } }, "Gold": { "Attributes": { "Custom_0": 30 } }, "Diamond": { "Attributes": { "Custom_0": 40 } } } }
+        """;
+    // A skill that only fires when an item is used.
+    private const string Triggered = """
+        { "$type": "TCardSkill", "Abilities": { "0": { "Trigger": { "$type": "TTriggerOnItemUsed" }, "Action": { "$type": "TActionPlayerBurnApply" } } },
+          "Tiers": { "Bronze": { "Attributes": { "Custom_0": 5 } }, "Silver": { "Attributes": { "Custom_0": 10 } } } }
+        """;
+    private const string Weapon = """{ "$type": "TCardItem", "Tags": ["Weapon"] }""";
+
+    private static (MerchantPool, PowerInput) Setup()
+    {
+        var pool = new MerchantPool(new Dictionary<Guid, JObject> { [G(1)] = JObject.Parse(Aura), [G(2)] = JObject.Parse(Triggered), [G(10)] = JObject.Parse(Weapon), [G(11)] = JObject.Parse("""{ "$type": "TCardItem", "Tags": ["Tool"] }""") });
+        var board = new[]
+        {
+            new PowerCard(G(10), 0, new Dictionary<string, double> { ["DamageAmount"] = 100, ["CooldownMax"] = 5000 }), // 20 per second
+            new PowerCard(G(11), 0, new Dictionary<string, double> { ["ShieldApplyAmount"] = 50, ["CooldownMax"] = 5000 }), // 10 shield per second
+        };
+        return (pool, new PowerInput("Vanessa", 5, 6, 1000, board, new[] { new PowerSkill(G(1), 0), new PowerSkill(G(2), 0) }));
+    }
+
+    [Fact]
+    public void MaxHealthIsAShareOfDefense()
+    {
+        var (_, input) = Setup();
+        // Defense 1000 + 10/s x 20 s = 1200; +240 is 20%.
+        var r = PowerEstimate.MaxHealth(input, 240);
+        Assert.Equal(20, r.DefensePercent, 6);
+        Assert.Equal(20, r.TotalPercent, 6);
+    }
+
+    [Fact]
+    public void AuraUpgradeAddsTheTierDifferenceToMatchingItems()
+    {
+        var (pool, input) = Setup();
+        // Bronze 10 -> Silver 20: the weapon's damage 100 -> 110, offense 20 -> 22 per second = +10%.
+        var r = PowerEstimate.SkillUpgrade(pool, input, new PowerSkill(G(1), 0));
+        Assert.Equal(10, r.OffensePercent, 6);
+        Assert.Equal(0, r.DefensePercent, 6);
+        Assert.Empty(r.Unsolved);
+    }
+
+    [Fact]
+    public void TriggeredSkillsAreNotWorkedOutAndGrandmasterLeavesTheirPairsOut()
+    {
+        var (pool, input) = Setup();
+        var t = PowerEstimate.SkillUpgrade(pool, input, new PowerSkill(G(2), 0));
+        Assert.Contains(t.Unsolved, u => u.Contains("triggered ability"));
+        var gm = PowerEstimate.Grandmaster(pool, input);
+        Assert.Equal(0, gm.Pairs);
+        Assert.Equal(1, gm.PairsLeftOut);
+        var one = PowerEstimate.Grandmaster(pool, input with { Skills = new[] { new PowerSkill(G(1), 0) } });
+        Assert.Equal(10, one.TotalPercent, 6);
+        Assert.Equal(0, PowerEstimate.Grandmaster(pool, input, gold: 3, price: 5).TotalPercent);
+    }
+}

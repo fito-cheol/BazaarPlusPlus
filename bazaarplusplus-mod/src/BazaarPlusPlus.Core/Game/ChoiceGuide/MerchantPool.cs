@@ -108,6 +108,7 @@ public sealed class MerchantPool
     private readonly HashSet<Guid> _skills = new();
     private readonly Dictionary<Guid, EncounterEffect> _effects = new();
     private readonly Dictionary<Guid, UpgradeOffer> _upgradeOffers = new();
+    private readonly Dictionary<Guid, JObject> _skillData = new();
     private readonly Dictionary<Guid, Guid[]> _steps = new();
     private readonly Dictionary<string, string> _strings = new(StringComparer.Ordinal);
     private readonly int?[,] _standard = new int?[3, 4];
@@ -203,7 +204,15 @@ public sealed class MerchantPool
         }
         var type = Str(Child(card, "$type"));
         if (type == "TCardSkill")
+        {
             _skills.Add(id);
+            // Auras, abilities and tier attributes, for the power estimate of a skill upgrade (PowerEstimate).
+            var keep = new JObject();
+            foreach (var k in new[] { "Auras", "Abilities", "Tiers", "StartingTier" })
+                if (card[k] is { } v && v.Type != JTokenType.Null)
+                    keep[k] = v.DeepClone();
+            _skillData[id] = keep;
+        }
         if (type != null && type.StartsWith("TCardEncounter", StringComparison.Ordinal))
         {
             var rules = Child(Child(card, "SelectionContext"), "Rules");
@@ -471,6 +480,13 @@ public sealed class MerchantPool
             foreach (var x in Actions(inner))
                 yield return x;
     }
+
+    /// <summary>A skill's auras, abilities and tier attributes as in the data (Auras, Abilities, Tiers), or null.</summary>
+    public JObject? SkillData(Guid skill) => _skillData.TryGetValue(skill, out var d) ? d : null;
+
+    /// <summary>A card's tags and hidden tags from the data.</summary>
+    public (IReadOnlyList<string> Tags, IReadOnlyList<string> HiddenTags) TagsOf(Guid card) =>
+        _tags.TryGetValue(card, out var t) ? (t.Tags, t.HiddenTags) : (Array.Empty<string>(), Array.Empty<string>());
 
     /// <summary>The encounter's upgraded copies of owned cards, or null (UpgradeOffer).</summary>
     public UpgradeOffer? Upgrades(Guid encounter) => _upgradeOffers.TryGetValue(encounter, out var o) ? o : null;
