@@ -38,6 +38,8 @@ switch (args.FirstOrDefault())
         return Fresh();
     case "tenwin":
         return RunTenWin(args[1], args[2], args[3], int.Parse(args[4]));
+    case "powertrace":
+        return PowerTrace(args[1], args[2]);
     case "power":
         return RunPower(args[1], args[2], args.Length > 3 ? args[3] : "");
     case "ablation":
@@ -538,7 +540,7 @@ int RunPower(string listPath, string outPath, string target)
             var r = meter.Measure(board, p);
             List<object>? contrib = null;
             if (mine && x.Line.Run == target && r.Error == null)
-                contrib = [.. meter.Contributions(board, p).Select(c => (object)c)];
+                contrib = [.. meter.Contributions(board, p, 10).Select(c => (object)c)];
             sides[side] = new
             {
                 hero = board.PlayerHero,
@@ -560,7 +562,7 @@ int RunPower(string listPath, string outPath, string target)
         foes = foeRows,
         battles = rows,
     };
-    File.WriteAllText(outPath, JsonSerializer.Serialize(output, new JsonSerializerOptions { WriteIndented = false }));
+    File.WriteAllText(outPath, JsonSerializer.Serialize(output, new JsonSerializerOptions { WriteIndented = false, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals }));
     return 0;
 }
 
@@ -652,5 +654,31 @@ int RunTenWin(string buildsPath, string powerPath, string outPath, int perHero)
         note = "10승 빌드 자료(7일치)에는 스킬과 영구 증가가 없어 실제 10승 보드보다 낮게 나옵니다. 날짜는 빌드의 p75 최종 날, 체력은 그날 기록 상대 최대 체력 중앙값(가정), 기록 상대가 없는 날은 가장 가까운 날의 허수아비 세기를 씁니다.",
         perHero, rows,
     }));
+    return 0;
+}
+
+
+// 힘 재기 확인용: 기록 전투 내 쪽 보드를 허수아비(공격력 계산과 같은 조건)와 20초 싸우게 해 이벤트를 종류·카드별로 센다. 카드 이름을 주면 그 카드를 뺀 보드도 센다.
+int PowerTrace(string id, string drop)
+{
+    var (battle, _) = Load(id);
+    var meter = new PowerMeter(CardsAt(battle.RecordedAtMs));
+    var board = PowerMeter.FromBattle(battle, meter.Cards, true);
+    foreach (var (label, b) in new[] { ("원래", board), ($"{drop} 뺌", new BattleData { Id = board.Id, Day = board.Day, PlayerHero = board.PlayerHero, Player = board.Player, PlayerAttrsAreBase = true, Cards = [.. board.Cards.Where(c => c.Name != drop)] }) })
+    {
+        var counts = new Dictionary<string, int>();
+        var foe = new Dictionary<string, int> { ["Health"] = 3000, ["HealthMax"] = 3000, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 };
+        var engine = new Engine(new BattleData { Id = b.Id, Day = b.Day, PlayerHero = b.PlayerHero, Player = b.Player, PlayerAttrsAreBase = true, Opponent = foe, OpponentAttrsAreBase = true, Cards = b.Cards }, meter.Cards, 1)
+        {
+            OpponentImmortal = true,
+            Observed = ev => { var k = ev.Kind + " " + (ev.Source?.Data.Name ?? "-"); counts[k] = counts.GetValueOrDefault(k) + 1; },
+            FrameEnded = e => { if (e.Frame >= 400) throw new OperationCanceledException(); },
+        };
+        string end;
+        try { end = engine.Run().Outcome.ToString(); } catch (OperationCanceledException) { end = "20초"; } catch (Exception e) { end = "예외 " + e.Message; }
+        Console.WriteLine($"== {label}: {end}, 상대 화상 {engine.Opponent.V[Attr.Burn]}");
+        foreach (var (k, v) in counts.Where(x => x.Key.StartsWith("CardFired") || x.Key.Contains("Burn") || x.Key.StartsWith("ItemUsed")).OrderBy(x => x.Key))
+            Console.WriteLine($"  {k}: {v}");
+    }
     return 0;
 }

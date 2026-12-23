@@ -33,6 +33,8 @@ public sealed class PowerResult
     public double Shielded { get; init; }
     public double Healed { get; init; }
     public double Regenerated { get; init; }
+    /// <summary>30초(모래폭풍 시작) 시점 남은 체력 ÷ 시작 체력(평균, 0..1). 그 전에 쓰러지면 0. 실제 전투 길이 안에서 본 방어력.</summary>
+    public double Health30 { get; init; }
     /// <summary>허수아비 카드 발동이 줄어든 비율(0..1)과 그 안에서 감속·빙결·파괴·그 밖 몫(합 = FireReduction).</summary>
     public double FireReduction { get; init; }
     public double BySlow { get; init; }
@@ -52,7 +54,25 @@ public sealed class PowerResult
 
 /// <summary>카드 하나를 뺐을 때 줄어든 값.</summary>
 public sealed record PowerContribution(string Id, string Name, string Template, string Type,
-    double Damage20, double KillSeconds, double SurviveSeconds, double FireReduction, string? Error);
+    Paired Damage20, Paired Health30, Paired Survive60, Paired FireReduction, string? Error);
+
+/// <summary>시드별 짝 차이(뺀 보드 − 원래 보드)의 평균과 95% 구간(t). Known은 구간이 0을 지나지 않을 때 참.</summary>
+public sealed record Paired(double Mean, double Low, double High, int N)
+{
+    public static readonly Paired Empty = new(double.NaN, double.NaN, double.NaN, 0);
+    public bool Known => N > 1 && (Low > 0 || High < 0);
+    private static readonly double[] T975 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045];
+    public static Paired Of(List<double> d)
+    {
+        var n = d.Count;
+        if (n < 2)
+            return new(n == 1 ? d[0] : double.NaN, double.NaN, double.NaN, n);
+        var m = d.Average();
+        var sd = Math.Sqrt(d.Sum(x => (x - m) * (x - m)) / (n - 1));
+        var h = T975[Math.Min(n - 2, T975.Length - 1)] * sd / Math.Sqrt(n);
+        return new(m, m - h, m + h, n);
+    }
+}
 
 /// <summary>
 /// 내 보드 힘 재기(게임 밖 전용): 보드 하나를 허수아비 세 가지와 싸우게 해서 공격력·방어력·방해력을 사람이 아는 단위로 잰다.
@@ -110,15 +130,15 @@ public sealed class PowerMeter
     };
 
     /// <summary>보드(내 쪽이 Player 자리) 하나를 잰다. runs는 시드 수.</summary>
-    public PowerResult Measure(BattleData board, PowerPressure p, int runs = 30, int seconds = 30)
+    public PowerResult Measure(BattleData board, PowerPressure p, int runs = 30, int seconds = 30, int seed0 = 1)
     {
         var watch = Stopwatch.StartNew();
         var approx = board.Cards.Where(c => _approxTemplates.Contains(c.Template)).Select(c => c.Name).Distinct().ToList();
         try
         {
-            var attack = Attack(board, p, runs, seconds);
-            var defense = Defense(board, p, runs);
-            var disrupt = Disrupt(board, p, runs, 20);
+            var attack = Attack(board, p, runs, seconds, seed0);
+            var defense = Defense(board, p, runs, seed0);
+            var disrupt = Disrupt(board, p, runs, 20, seed0);
             var dps5 = attack.Total[5] / 5;
             var dps20 = (attack.Total[20] - attack.Total[15]) / 5;
             return new PowerResult
@@ -126,7 +146,7 @@ public sealed class PowerMeter
                 Damage = attack.Total, Direct = attack.Direct, Burn = attack.Burn, Poison = attack.Poison,
                 KillSeconds = attack.Kill,
                 SurviveSeconds = defense.Survive, SurviveNoDefense = defense.NoDefense,
-                Shielded = defense.Shielded, Healed = defense.Healed, Regenerated = defense.Regen,
+                Shielded = defense.Shielded, Healed = defense.Healed, Regenerated = defense.Regen, Health30 = defense.Health30,
                 FireReduction = disrupt.Total, BySlow = disrupt.Slow, ByFreeze = disrupt.Freeze, ByDestroy = disrupt.Destroy, ByOther = disrupt.Other,
                 Growth = dps5 > 0 ? dps20 / dps5 : (dps20 > 0 ? double.PositiveInfinity : 0),
                 Approximate = approx,
@@ -139,9 +159,14 @@ public sealed class PowerMeter
         }
     }
 
-    /// <summary>카드(아이템·스킬)를 하나씩 빼고 다시 잰다. 기본값 보드 위에서 빼므로 그 카드의 오라도 같이 빠진다.</summary>
+    /// <summary>
+    /// 카드(아이템·스킬)를 하나씩 빼고 다시 잰다. 기본값 보드 위에서 빼므로 그 카드의 오라도 같이 빠진다.
+    /// 카드를 빼면 난수 차례가 바뀌어 잡음이 생기므로, 같은 시드끼리 짝을 지어 (뺀 보드 − 원래 보드)의 평균과 95% 구간을 낸다.
+    /// 구간이 0을 지나면 「차이를 알 수 없음」이다.
+    /// </summary>
     public List<PowerContribution> Contributions(BattleData board, PowerPressure p, int runs = 15)
     {
+        var full = Enumerable.Range(1, runs).Select(k => Measure(board, p, 1, seed0: k)).ToList();
         var list = new List<PowerContribution>();
         foreach (var card in board.Cards.Where(c => c.Section != "Stash" && (c.Type is "Item" or "Skill")))
         {
@@ -151,9 +176,16 @@ public sealed class PowerMeter
                 Player = new Dictionary<string, int>(board.Player), PlayerAttrsAreBase = board.PlayerAttrsAreBase,
                 Cards = [.. board.Cards.Where(c => c != card).Select(c => CopyCard(c, true))],
             };
-            var r = Measure(less, p, runs);
+            var rs = Enumerable.Range(1, runs).Select(k => Measure(less, p, 1, seed0: k)).ToList();
+            var error = rs.Concat(full).FirstOrDefault(r => r.Error != null)?.Error;
+            if (error != null)
+            {
+                list.Add(new PowerContribution(card.Id, card.Name, card.Template, card.Type, Paired.Empty, Paired.Empty, Paired.Empty, Paired.Empty, error));
+                continue;
+            }
+            Paired Diff(Func<PowerResult, double> f) => Paired.Of(rs.Zip(full, (a, b) => f(a) - f(b)).ToList());
             list.Add(new PowerContribution(card.Id, card.Name, card.Template, card.Type,
-                r.Error == null ? r.Damage[Math.Min(20, r.Damage.Length - 1)] : double.NaN, r.KillSeconds, r.SurviveSeconds, r.FireReduction, r.Error));
+                Diff(r => r.Damage[Math.Min(20, r.Damage.Length - 1)]), Diff(r => r.Health30), Diff(r => Math.Min(r.SurviveSeconds, 60)), Diff(r => r.FireReduction), null));
         }
         return list;
     }
@@ -168,7 +200,7 @@ public sealed class PowerMeter
         Cards = [.. board.Cards.Select(c => CopyCard(c, true)), .. foeCards],
     };
 
-    private AttackCurves Attack(BattleData board, PowerPressure p, int runs, int seconds)
+    private AttackCurves Attack(BattleData board, PowerPressure p, int runs, int seconds, int seed0)
     {
         double[] total = new double[seconds + 1], direct = new double[seconds + 1], burn = new double[seconds + 1], poison = new double[seconds + 1];
         var kills = new List<double>();
@@ -179,7 +211,7 @@ public sealed class PowerMeter
             var curve = new double[seconds + 1];
             var parts = new double[3, seconds + 1];
             double? kill = null;
-            var engine = new Engine(battle, Cards, run + 1)
+            var engine = new Engine(battle, Cards, run + seed0)
             {
                 OpponentImmortal = true,
                 Measured = (pl, kind, amount) =>
@@ -251,18 +283,18 @@ public sealed class PowerMeter
         return curve[i] + (t - i) * (curve[i + 1] - curve[i]);
     }
 
-    private sealed record DefenseValues(double Survive, double NoDefense, double Shielded, double Healed, double Regen);
+    private sealed record DefenseValues(double Survive, double NoDefense, double Shielded, double Healed, double Regen, double Health30);
 
-    private DefenseValues Defense(BattleData board, PowerPressure p, int runs)
+    private DefenseValues Defense(BattleData board, PowerPressure p, int runs, int seed0)
     {
         const int limit = 120;
         var battle = Versus(board, DummyPlayer(1_000_000), []);
         var survive = new List<double>();
-        double shielded = 0, healed = 0, regen = 0, startHealth = 0;
+        double shielded = 0, healed = 0, regen = 0, startHealth = 0, health30 = 0;
         for (var run = 0; run < runs; run++)
         {
             double sh = 0, he = 0, re = 0, dealt = 0, died = limit;
-            var engine = new Engine(battle, Cards, run + 1)
+            var engine = new Engine(battle, Cards, run + seed0)
             {
                 OpponentImmortal = true,
                 Measured = (pl, kind, amount) =>
@@ -278,6 +310,8 @@ public sealed class PowerMeter
                     if (e.Frame == 0)
                         startHealth = e.Player.V[Attr.Health];
                     var t = (e.Frame + 1) / (double)Fps;
+                    if (e.Frame + 1 == 30 * Fps)
+                        health30 += Math.Max(0, e.Player.V[Attr.Health]) / Math.Max(1.0, startHealth) / runs;
                     var due = CurveAt(p.PressureCurve, t);
                     var hit = (int)Math.Floor(due - dealt);
                     if (hit > 0)
@@ -316,7 +350,7 @@ public sealed class PowerMeter
             var mid = (lo + hi) / 2;
             if (CurveAt(p.PressureCurve, mid) >= startHealth) hi = mid; else lo = mid;
         }
-        return new DefenseValues(survive[survive.Count / 2], hi, shielded, healed, regen);
+        return new DefenseValues(survive[survive.Count / 2], hi, shielded, healed, regen, health30);
     }
 
     private sealed record DisruptValues(double Total, double Slow, double Freeze, double Destroy, double Other);
@@ -342,7 +376,7 @@ public sealed class PowerMeter
         return list;
     }
 
-    private DisruptValues Disrupt(BattleData board, PowerPressure p, int runs, int seconds)
+    private DisruptValues Disrupt(BattleData board, PowerPressure p, int runs, int seconds, int seed0)
     {
         var dummies = DummyCardsFor(p);
         if (dummies.Count == 0)
@@ -394,8 +428,8 @@ public sealed class PowerMeter
         var lostSum = new double[3];
         for (var run = 0; run < runs; run++)
         {
-            baseline += Fires(alone, run + 1, null);
-            with += Fires(Versus(board, new(foe), dummies.Select(c => CopyCard(c, false))), run + 1, lostSum);
+            baseline += Fires(alone, run + seed0, null);
+            with += Fires(Versus(board, new(foe), dummies.Select(c => CopyCard(c, false))), run + seed0, lostSum);
         }
         if (baseline <= 0)
             return new DisruptValues(0, 0, 0, 0, 0);

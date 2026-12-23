@@ -44,7 +44,7 @@ static class PowerCli
         r.Error, r.Approximate, r.Milliseconds,
         damage = r.Damage, direct = r.Direct, burn = r.Burn, poison = r.Poison,
         kill = r.KillSeconds, survive = r.SurviveSeconds, surviveNoDefense = r.SurviveNoDefense,
-        shielded = r.Shielded, healed = r.Healed, regen = r.Regenerated,
+        health30 = r.Health30, shielded = r.Shielded, healed = r.Healed, regen = r.Regenerated,
         fireReduction = r.FireReduction, bySlow = r.BySlow, byFreeze = r.ByFreeze, byDestroy = r.ByDestroy, byOther = r.ByOther,
         growth = double.IsFinite(r.Growth) ? r.Growth : 99, edge = r.Error == null ? r.Edge : 0,
     };
