@@ -48,6 +48,9 @@ static class Encounters
         var times = new List<double>();
         var picks = new List<string>();
         var shopFree = new List<(bool Order, string Now, string Full, string Line)>();
+        var silent = new List<SilentScreen>();
+        // Size and sell price by tier, from the card data (SellPrice) or StandardPrices.ItemSellPrices.
+        var sizeSell = SizeSell(args[1]);
         foreach (var file in Directory.GetFiles(args[2], "*.jsonl").OrderBy(f => f, StringComparer.Ordinal))
         {
             if (file.Contains("795557ca") || file.Contains("8d016806") || file.Contains("c678065a") || file.Contains("81be19e1"))
@@ -60,6 +63,12 @@ static class Encounters
                 var r = JObject.Parse(text);
                 if ((string?)r["command"] == "InitializeRun")
                     hero = (string?)r["args"]?["selectedHero"] ?? hero;
+                if ((string?)r["command"] == "SelectEncounter" && silent.Count > 0 && silent[^1].Taken == null && silent[^1].File == file)
+                {
+                    var s0 = silent[^1];
+                    var at0 = Array.IndexOf(s0.Instances, (string?)r["args"]?["id"]);
+                    silent[^1] = s0 with { Taken = at0 >= 0 ? s0.Kinds[at0] : "other" };
+                }
                 if ((string?)r["command"] == "SelectEncounter" && last is { } prev)
                 {
                     var at = Array.IndexOf(prev.Instances, (string?)r["args"]?["id"]);
@@ -120,6 +129,8 @@ static class Encounters
                             : choice.Pick;
                         string K(int? i) => i is { } k ? choice.Options[k].Kind.ToString() : "none";
                         string Pct(EncounterOptionKind kind, bool f) => string.Join("/", choice.Options.Where(o => o.Kind == kind && o.Chance != null).Select(o => $"{(f && o.RerollChance != null ? o.RerollChance : o.Chance):P0}"));
+                        if (choice.Pick == null)
+                            Silent(pool, choice, a, hero, day, skills, owned, file, sizeSell, silent);
                         shopFree.Add((choice.HideNumbers, K(choice.Pick), K(alt),
                             $"{Path.GetFileNameWithoutExtension(file)} d{day} h{(int?)a["hour"]} gold {(int?)a["player"]?["Gold"]} kinds {choice.OwnedKinds} [{choice.Rule}] shop {Pct(EncounterOptionKind.Shop, false)} (with rerolls {Pct(EncounterOptionKind.Shop, true)}) free {Pct(EncounterOptionKind.FreeItems, false)}: now {K(choice.Pick)}, full {K(alt)}"));
                     }
@@ -139,6 +150,15 @@ static class Encounters
             Console.Error.WriteLine($"  {g.Key}: {g.Count()}");
         foreach (var x in shopFree)
             Console.Error.WriteLine("  " + x.Line);
+        Console.Error.WriteLine($"silent screens: {silent.Count}");
+        foreach (var g in silent.GroupBy(x => x.Rule + " " + x.Why).OrderBy(g => g.Key))
+            Console.Error.WriteLine($"  {g.Key}: {g.Count()} (gold {string.Join(",", g.Select(x => x.Gold))}; income {string.Join(",", g.Select(x => x.Income))})");
+        var dom = silent.Where(x => x.Fail.Count == 0).ToArray();
+        Console.Error.WriteLine($"  free can't be worse: {dom.Length}; player took: {string.Join(", ", dom.GroupBy(x => x.Taken ?? "unknown").Select(g => g.Key + " " + g.Count()))}");
+        foreach (var g in silent.Where(x => x.Fail.Count > 0).SelectMany(x => x.Fail).GroupBy(f => f).OrderByDescending(g => g.Count()))
+            Console.Error.WriteLine($"  not counted, {g.Key}: {g.Count()}");
+        foreach (var x in silent)
+            Console.Error.WriteLine("  " + x.Line + $" took {x.Taken ?? "unknown"}" + (x.Fail.Count > 0 ? " | not counted: " + string.Join("; ", x.Fail) : " | free can't be worse"));
         times.Sort();
         var picked = pickedKind.Values.Sum();
         Console.WriteLine($"screens {screens}, picked {picked} ({(screens == 0 ? 0 : 100.0 * picked / screens):F1}%), item pick with chance 0: {badPick}");
@@ -160,5 +180,84 @@ static class Encounters
         foreach (var s in Spread(itemPicks, 10 - Math.Min(3, economyPicks.Count)).Concat(Spread(economyPicks, 3)))
             Console.WriteLine("  " + s);
         return 0;
+    }
+
+    sealed record SilentScreen(string File, string Rule, string Why, int? Gold, int? Income, List<string> Fail, string[] Instances, string[] Kinds, string Line, string? Taken = null);
+
+    static string Txt(object? v) => v is byte[] b ? System.Text.Encoding.UTF8.GetString(b) : (string)v!;
+
+    static Dictionary<Guid, (int Size, int[] Sell)> SizeSell(string db)
+    {
+        var map = new Dictionary<Guid, (int, int[])>();
+        using var c = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = db, Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+        c.Open();
+        using var m = c.CreateCommand();
+        m.CommandText = "SELECT Data FROM game_modes";
+        var std = JObject.Parse(Txt(m.ExecuteScalar()))["StandardPrices"]?["ItemSellPrices"];
+        using var q = c.CreateCommand();
+        q.CommandText = "SELECT Id, Data FROM cards";
+        using var rd = q.ExecuteReader();
+        while (rd.Read())
+        {
+            if (!Guid.TryParse(Txt(rd.GetValue(0)), out var id))
+                continue;
+            var j = JObject.Parse(Txt(rd.GetValue(1)));
+            if ((string?)j["$type"] != "TCardItem")
+                continue;
+            var size = (string?)j["Size"];
+            var sell = new int[4];
+            var last = 0;
+            for (var t = 0; t < 4; t++)
+                sell[t] = last = (int?)j["Tiers"]?[TierNames[t]]?["Attributes"]?["SellPrice"] ?? (int?)std?[size ?? ""]?[TierNames[t]] ?? last;
+            map[id] = (size switch { "Small" => 1, "Medium" => 2, "Large" => 3, _ => 0 }, sell);
+        }
+        return map;
+    }
+
+    // One screen with a shop and a free item where nothing was suggested: the reason, and whether the
+    // free item cannot be worse than any shop without comparing chances.
+    static void Silent(MerchantPool pool, EncounterChoice choice, JObject a, string hero, int day, Guid[] skills, Guid[] owned, string file, Dictionary<Guid, (int Size, int[] Sell)> sizeSell, List<SilentScreen> list)
+    {
+        var items = choice.Options.Where(o => o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems && o.Chance != null).OrderByDescending(o => o.Chance).ToArray();
+        var gold = (int?)a["player"]?["Gold"];
+        var best = items.Length > 0 ? (choice.FloorFirstScreen ? items[0].Chance : items[0].RerollChance ?? items[0].Chance) : null;
+        var why = choice.Basis == null ? "no basis"
+            : items.Length > 0 && best < choice.ItemMinimum ? "all below floor"
+            : choice.NextAverage is { } n && items.Length > 0 && items[0].Chance < n ? "below next shops"
+            : "other";
+        var state = new MerchantState(NextShopOdds.HeroNames(hero), day, skills, owned);
+        var fail = new List<string>();
+        var shops = choice.Options.Where(o => o.Kind == EncounterOptionKind.Shop).ToArray();
+        var frees = choice.Options.Where(o => o.Kind == EncounterOptionKind.FreeItems).ToArray();
+        // No fitting card affordable in any shop: chance 0 (needs a basis), or no card at all at the gold.
+        var noneAffordable = shops.All(o =>
+        {
+            var groups = pool.Resolve(o.Template, state).Groups;
+            return groups.SelectMany(g => g.Cards).All(card => Enumerable.Range(0, 4).All(t => pool.BuyPrice(card.TemplateId, t) is not { } p || p > (gold ?? int.MaxValue)));
+        });
+        var zero = shops.All(o => o.Chance == 0 && (o.RerollChance ?? 0) == 0);
+        if (!zero && !noneAffordable)
+            fail.Add(shops.Any(o => o.Chance == null) ? "shop chance unknown (no basis) and a card is affordable" : "a shop has a fitting card at the gold");
+        var xpShop = shops.Select(o => o.Experience).ToArray();
+        var xpFree = frees.Select(o => o.Experience).Max();
+        if (xpFree == null || xpShop.Any(x => x == null))
+            fail.Add("experience unknown");
+        else if (xpShop.Any(x => x > xpFree))
+            fail.Add("shop gives more experience");
+        var freeCards = frees.SelectMany(o => { var g = pool.Gift(o.Template, state); return g.Kind == MerchantPoolKind.Shop ? g.Cards.Select(c => c.TemplateId) : pool.Resolve(o.Template, state).Groups.SelectMany(x => x.Cards).Select(c => c.TemplateId); }).Distinct().ToArray();
+        var hand = (a["items"] as JArray ?? new JArray()).OfType<JObject>().Where(x => (string?)x["owner"] == "Player" && (string?)x["section"] == "Hand")
+            .Sum(x => (string?)x["size"] switch { "Small" => 1, "Medium" => 2, "Large" => 3, _ => 0 });
+        var maxSize = freeCards.Select(c => sizeSell.TryGetValue(c, out var v) ? v.Size : 0).DefaultIfEmpty(0).Max();
+        var minSell = freeCards.Select(c => sizeSell.TryGetValue(c, out var v) ? v.Sell.Where(x => x > 0).DefaultIfEmpty(0).Min() : 0).DefaultIfEmpty(0).Min();
+        if (freeCards.Length == 0 || freeCards.Any(c => !sizeSell.ContainsKey(c)))
+            fail.Add("free card size or price not in data");
+        else if (minSell <= 0 && 10 - hand < maxSize)
+            fail.Add("no room and not sellable");
+        var shopSkills = shops.Any(o => pool.Resolve(o.Template, state).Groups.SelectMany(g => g.Cards).Any(c => pool.IsSkill(c.TemplateId)));
+        if (shopSkills)
+            fail.Add("a shop sells skills");
+        var line = $"{Path.GetFileNameWithoutExtension(file)} d{day} h{(int?)a["hour"]} gold {gold} income {(int?)a["player"]?["Income"]} [{choice.Rule}] {why}; shops {string.Join("/", shops.Select(o => $"{o.Chance:P0}~{o.RerollChance:P0} xp{o.Experience}"))} free {string.Join("/", frees.Select(o => $"{o.Chance:P0} xp{o.Experience}"))} cards {freeCards.Length} size<= {maxSize} sell>= {minSell} board {hand}/10, nothing affordable {noneAffordable}";
+        var sel = choice.Options.Select(o => o.Instance ?? "").ToArray();
+        list.Add(new SilentScreen(file, choice.Rule, why, gold, (int?)a["player"]?["Income"], fail, sel, choice.Options.Select(o => o.Kind.ToString()).ToArray(), line));
     }
 }
