@@ -408,6 +408,16 @@ static class Encounters
                             })
                         ),
                         ["taken"] = null,
+                        ["share"] =
+                            choice.Share == null
+                                ? null
+                                : new JArray(
+                                    choice.Share.Values.Select(v =>
+                                        v == null ? null : (JToken)Math.Round(v.Value, 9)
+                                    )
+                                ),
+                        ["share_pick"] = choice.Share?.Pick,
+                        ["share_tied"] = choice.Share?.Tied,
                     };
                     outcomes.Add(line);
                     pendingOutcome = line;

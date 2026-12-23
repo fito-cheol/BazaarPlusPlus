@@ -148,6 +148,9 @@ public sealed record EncounterChoice(
     int? Runner = null
 )
 {
+    /// <summary>Ten-win share chooser result (values per candidate, null = not compared); decides only as S44.</summary>
+    public EncounterShare.Result? Share { get; init; }
+
     /// <summary>encounter_item_minimum: a best item chance below it is not suggested.</summary>
     public double ItemMinimum { get; init; } = 0.20;
 
@@ -259,7 +262,19 @@ public static class EncounterChoiceAdvisor
     {
         var choice = AdviseCore(pool, input, rules);
         choice = FreeOverShopsRule(pool, input, choice) ?? choice;
-        return WithPower(pool, input, choice);
+        choice = WithPower(pool, input, choice);
+        // Ten-win share chooser: always worked out for the advice log; it decides only with encounter_share_pick 1.
+        var share = EncounterShare.Score(pool, input, choice);
+        choice = choice with { Share = share };
+        if (Threshold(rules, "encounter_share_pick", 0) >= 1 && share.Pick is { } pick)
+            choice = choice with
+            {
+                Pick = pick,
+                Rule = "S44",
+                Kind = EncounterChoiceKind.PickItem,
+                Runner = null,
+            };
+        return choice;
     }
 
     /// <summary>
@@ -1544,6 +1559,30 @@ public static class EncounterChoiceAdvisor
     {
         if (choice.Rule == "S42")
             return FreeOverShopsLines(choice, nameOf);
+        if (choice.Rule == "S44" && choice.Pick is { } sp && choice.Share is { } sh)
+        {
+            var notCompared = choice
+                .Options.Where((o, i) => sh.Values[i] == null)
+                .Select(o => nameOf(o.Template))
+                .ToArray();
+            return new[]
+            {
+                F(T("Suggest {0}", "{0} 추천"), nameOf(choice.Options[sp].Template))
+                    + " · "
+                    + T(
+                        "a card often used in similar ten-win decks is most likely to show",
+                        "비슷한 10승 덱에서 자주 쓰는 카드가 나올 가능성이 가장 큼"
+                    )
+                    + (
+                        notCompared.Length > 0
+                            ? " · "
+                                + T("not compared", "비교 못 함")
+                                + ": "
+                                + string.Join(", ", notCompared)
+                            : string.Empty
+                    ),
+            };
+        }
         if (choice.HideNumbers)
             return OrderLines(choice, nameOf);
         var hero =
