@@ -1738,7 +1738,7 @@ int EncVal(string specPath, string poolPath, string outPath)
         var per = Math.Max(2, (int)Math.Ceiling((double)fights / foes.Count));
         var plan = foes.SelectMany((f, i) => Enumerable.Range(1, per).Select(k => (i, k))).ToList();
         var fb = foes.Select(f => Based(f.Id).b).ToList();
-        (int Win, double Margin)[] Play(BattleData mine)
+        (int Win, double Margin)[] Play(BattleData mine, int seedAdd = 0)
         {
             var vs = new Dictionary<int, BattleData>();
             return [.. plan.Select(p =>
@@ -1752,7 +1752,7 @@ int EncVal(string specPath, string poolPath, string outPath)
                 }
                 try
                 {
-                    var e = new Engine(b, cards, p.k);
+                    var e = new Engine(b, cards, p.k + seedAdd);
                     var won = e.Run().Outcome == Outcome.PlayerWins ? 1 : 0;
                     double Left(Player pl) => Math.Max(0, pl.V[Attr.Health]) / (double)Math.Max(1, pl.V[Attr.HealthMax]);
                     return (won, Left(e.Player) - Left(e.Opponent));
@@ -1762,11 +1762,19 @@ int EncVal(string specPath, string poolPath, string outPath)
         }
         var baseRes = Play(me);
         if (baseRes.Any(q => q.Win < 0)) { lock (rows) rows.Add(new { battle = bid, skip = "엔진 오류(원래 보드)" }); return; }
+        // 뺄 카드 순서: 보드 아이템을 하나씩 뺐을 때 효과(다른 시드 1000+)가 작은 순. 재는 시드와 겹치지 않게 한다.
+        var baseAlt = Play(me, 1000);
+        var weak = me.Cards.Where(c => c.IsPlayer && c.Section == "Hand" && c.Type == "Item").Select(c =>
+        {
+            var b0 = Copy(me); b0.Cards.RemoveAll(x => x.Id == c.Id);
+            var r0 = Play(b0, 1000);
+            return (c.Id, loss: r0.Any(q => q.Win < 0) ? double.MaxValue : baseAlt.Zip(r0).Average(z => z.First.Margin - z.Second.Margin));
+        }).OrderBy(x => x.loss).ThenBy(x => x.Id).Select(x => x.Id).ToList();
         var outs = new List<object>();
         foreach (var a in sp.GetProperty("actions").EnumerateArray())
         {
             var id = a.GetProperty("id").GetString()!; var kind = a.GetProperty("kind").GetString()!;
-            var b = Copy(me); string? why = null;
+            var b = Copy(me); string? why = null; var removedCount = 0;
             if (kind == "health")
             {
                 var add = a.GetProperty("amount").GetInt32();
@@ -1798,9 +1806,12 @@ int EncVal(string specPath, string poolPath, string outPath)
                             Tags = [.. Compiler.Strings(def, "Tags")], HiddenTags = [.. Compiler.Strings(def, "HiddenTags")], Heroes = [.. Compiler.Strings(def, "Heroes")], Attrs = TierAttrs(def, tier), AttrsAreBase = true, Socket = -1 };
                         if (type == "Item")
                         {
-                            var hand = b.Cards.Where(c => c.IsPlayer && c.Section == "Hand" && c.Type == "Item").ToList();
-                            var st = Enumerable.Range(0, 11 - W(size)).Where(s0 => hand.All(c => c.Socket + W(c.Size) <= s0 || s0 + W(size) <= c.Socket)).DefaultIfEmpty(-1).First();
-                            if (st < 0) why = "빈 칸 없음"; else x.Socket = st;
+                            // 빈 칸이 없으면 약한 카드부터 자리가 날 때까지 뺀다
+                            int Fit() { var hand = b.Cards.Where(c => c.IsPlayer && c.Section == "Hand" && c.Type == "Item").ToList();
+                                return Enumerable.Range(0, 11 - W(size)).Where(s0 => hand.All(c => c.Socket + W(c.Size) <= s0 || s0 + W(size) <= c.Socket)).DefaultIfEmpty(-1).First(); }
+                            var st = Fit(); var gone = 0;
+                            while (st < 0 && gone < weak.Count) { var wid = weak[gone++]; b.Cards.RemoveAll(c => c.Id == wid); st = Fit(); }
+                            if (st < 0) why = "빈 칸 없음"; else { x.Socket = st; removedCount = gone; }
                         }
                         else if (type != "Skill") why = "아이템·스킬 아님";
                         if (why == null) b.Cards.Add(x);
@@ -1811,7 +1822,7 @@ int EncVal(string specPath, string poolPath, string outPath)
             var r = Play(b);
             if (r.Any(q => q.Win < 0)) { outs.Add(new { id, skip = "엔진 오류" }); continue; }
             var z = r.Zip(baseRes).ToList();
-            outs.Add(new { id, margin = Paired.Of([.. z.Select(q => (q.First.Margin - q.Second.Margin) * 100)]), win = (r.Average(q => (double)q.Win) - baseRes.Average(q => (double)q.Win)) * 100 });
+            outs.Add(new { id, removed = removedCount, margin = Paired.Of([.. z.Select(q => (q.First.Margin - q.Second.Margin) * 100)]), win = (r.Average(q => (double)q.Win) - baseRes.Average(q => (double)q.Win)) * 100 });
         }
         lock (rows) rows.Add(new { battle = bid, n = plan.Count, actions = outs });
         Console.WriteLine($"{rows.Count}/{spec.Count} {watch.Elapsed.TotalSeconds:0}초");
