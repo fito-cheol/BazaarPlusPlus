@@ -222,6 +222,49 @@ public sealed partial class Rules
                     t.Tier++;
                 return;
             }
+            case "TActionCardTransform":
+            {
+                // 변신(2026-12-23): 대상 카드를 SpawnContext에서 뽑은 카드로 바꾼다. 결과는 발동할 때 뽑으므로 AI가 미리 알지 못한다.
+                // 같은 id·자리를 쓰고, 등급은 이어받되(InheritTier) 새 카드에 없는 등급이면 가장 가까운 등급, 인챈트는 InheritEnchantment일 때만 남긴다.
+                // 영구·그날 증가는 새 카드에 넘기지 않는다(미확인). 크기가 달라 그 자리에 안 들어가면 못 푼 효과로 센다.
+                var targets = Targets(s, card, action.GetProperty("Target"));
+                if (targets == null || !action.TryGetProperty("SpawnContext", out var spawn) || spawn.ValueKind != JsonValueKind.Object)
+                {
+                    Estimated(s, "변신 대상 " + GameData.Str(action.GetProperty("Target"), "$type"));
+                    return;
+                }
+                bool? Inherit(string kind) => spawn.TryGetProperty("Behaviors", out var bs) && bs.ValueKind == JsonValueKind.Array
+                    ? bs.EnumerateArray().Where(x => GameData.Str(x, "$type") == kind).Select(x => (bool?)(x.TryGetProperty("Inherits", out var i) && i.ValueKind == JsonValueKind.True)).FirstOrDefault()
+                    : null;
+                foreach (var t in targets.ToList())
+                {
+                    var pick = new Spawner(data).Run(spawn, s, rng, 1).FirstOrDefault();
+                    if (pick == null || !data.HasCard(pick.Template))
+                    {
+                        Estimated(s, "변신 후보 없음");
+                        continue;
+                    }
+                    var range = data.TierRange(pick.Template);
+                    var tier = Inherit("TSpawnBehaviorInheritTier") == true ? Math.Clamp(t.Tier, range.Low, range.High) : pick.Tier;
+                    var size = ItemSize(pick.Template);
+                    var index = s.Items.IndexOf(t);
+                    var sockets = t.Section == "Hand" ? UnlockedSockets(s.Level) : Enumerable.Range(0, StashSockets).ToArray();
+                    var used = s.Items.Where(i => i.Section == t.Section && i != t).SelectMany(i => Enumerable.Range(i.Socket, i.Size)).ToHashSet();
+                    var fits = Enumerable.Range(t.Socket, size).All(x => sockets.Contains(x) && !used.Contains(x));
+                    if (index < 0 || !fits)
+                    {
+                        Estimated(s, "변신 크기 다름");
+                        continue;
+                    }
+                    var next = NewCard(s, pick.Template, tier, t.Section, t.Socket);
+                    next.Id = t.Id;
+                    if (Inherit("TSpawnBehaviorInheritEnchantment") == true && t.Enchant != null)
+                        next.Enchant = t.Enchant;
+                    s.Items[index] = next;
+                    _log?.Add($"    변신 {t.Name} → {next.Name}");
+                }
+                return;
+            }
             default:
                 Estimated(s, "행동 " + GameData.Str(action, "$type"));
                 return;
