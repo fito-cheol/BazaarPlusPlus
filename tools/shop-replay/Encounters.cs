@@ -47,9 +47,10 @@ static class Encounters
         var gaps = new List<double>();
         var times = new List<double>();
         var picks = new List<string>();
+        var shopFree = new List<(bool Order, string Now, string Full, string Line)>();
         foreach (var file in Directory.GetFiles(args[2], "*.jsonl").OrderBy(f => f, StringComparer.Ordinal))
         {
-            if (file.Contains("795557ca") || file.Contains("8d016806") || file.Contains("c678065a"))
+            if (file.Contains("795557ca") || file.Contains("8d016806") || file.Contains("c678065a") || file.Contains("81be19e1"))
                 continue;
             string? hero = null;
             var seen = new HashSet<string>();
@@ -106,6 +107,23 @@ static class Encounters
                     gaps.Add(chances[0] - chances[1]);
                 // Every screen's line on stderr, for checking a given screen.
                 Console.Error.WriteLine($"{Path.GetFileNameWithoutExtension(file)} d{day} h{(int?)a["hour"]} [{choice.Rule}] " + string.Join(" / ", EncounterChoiceAdvisor.Describe(choice, name, describe)));
+                // stderr only: shop vs free item on one screen. The shop chance compared is the first screen
+                // (rerolls left out in order mode); "full" uses the rerolls the gold allows instead.
+                {
+                    var shopOpt = choice.Options.Where(o => o.Kind == EncounterOptionKind.Shop && o.Chance != null).ToArray();
+                    var freeOpt = choice.Options.Where(o => o.Kind == EncounterOptionKind.FreeItems && o.Chance != null).ToArray();
+                    if (shopOpt.Length > 0 && freeOpt.Length > 0)
+                    {
+                        var full = choice.Options.Select(o => o.Kind == EncounterOptionKind.Shop && o.RerollChance != null ? o with { Chance = o.RerollChance } : o).ToList();
+                        int? alt = choice.HideNumbers
+                            ? EncounterChoiceAdvisor.Order(full, ShopRules.Current).Pick
+                            : choice.Pick;
+                        string K(int? i) => i is { } k ? choice.Options[k].Kind.ToString() : "none";
+                        string Pct(EncounterOptionKind kind, bool f) => string.Join("/", choice.Options.Where(o => o.Kind == kind && o.Chance != null).Select(o => $"{(f && o.RerollChance != null ? o.RerollChance : o.Chance):P0}"));
+                        shopFree.Add((choice.HideNumbers, K(choice.Pick), K(alt),
+                            $"{Path.GetFileNameWithoutExtension(file)} d{day} h{(int?)a["hour"]} gold {(int?)a["player"]?["Gold"]} kinds {choice.OwnedKinds} [{choice.Rule}] shop {Pct(EncounterOptionKind.Shop, false)} (with rerolls {Pct(EncounterOptionKind.Shop, true)}) free {Pct(EncounterOptionKind.FreeItems, false)}: now {K(choice.Pick)}, full {K(alt)}"));
+                    }
+                }
                 if (choice.Pick is { } p)
                 {
                     pickedKind[choice.Options[p].Kind.ToString()] = pickedKind.GetValueOrDefault(choice.Options[p].Kind.ToString()) + 1;
@@ -116,6 +134,11 @@ static class Encounters
                 last = (choice, selection.Select(x => (string?)x["id"] ?? "").ToArray());
             }
         }
+        Console.Error.WriteLine($"shop and free item on one screen: {shopFree.Count} (order mode {shopFree.Count(x => x.Order)}), pick changes with the shop's rerolls counted: {shopFree.Count(x => x.Now != x.Full)}");
+        foreach (var g in shopFree.GroupBy(x => x.Now + " -> " + x.Full))
+            Console.Error.WriteLine($"  {g.Key}: {g.Count()}");
+        foreach (var x in shopFree)
+            Console.Error.WriteLine("  " + x.Line);
         times.Sort();
         var picked = pickedKind.Values.Sum();
         Console.WriteLine($"screens {screens}, picked {picked} ({(screens == 0 ? 0 : 100.0 * picked / screens):F1}%), item pick with chance 0: {badPick}");
