@@ -176,8 +176,12 @@ public sealed partial class Rules
         return true;
     }
 
+    /// <summary>범위 값(TRangeValue)을 뽑을 난수. RunCardAction이 들어올 때 정한다.</summary>
+    [ThreadStatic] private static Random? _valueRng;
+
     private void RunCardAction(RunState s, Card card, JsonElement action, Random rng)
     {
+        _valueRng = rng;
         switch (GameData.Str(action, "$type"))
         {
             case "TActionAnd":
@@ -485,6 +489,9 @@ public sealed partial class Rules
                 return v.GetProperty("Value").GetDouble();
             case "TReferenceValuePlayerAttributeUnscaled":
                 return Rules.PlayerNumber(s, v, x => CardNumber(s, card, x));
+            case "TRangeValue" when _valueRng != null:
+                // 범위 값은 끝값을 포함해 같은 확률로 뽑는다(Rules.Value와 같은 방법, 분포는 추정).
+                return _valueRng.Next((int)v.GetProperty("MinValue").GetDouble(), (int)v.GetProperty("MaxValue").GetDouble() + 1);
             case "TReferenceValueCardAttribute":
             {
                 if (GameData.Str(v.GetProperty("Target"), "$type") != "TTargetCardSelf")
