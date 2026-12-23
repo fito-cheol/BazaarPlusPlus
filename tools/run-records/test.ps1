@@ -1,7 +1,7 @@
 <#
   Tests for scripts/personal/run-records.ps1 with a local bare repository (no GitHub).
   Uses one finished development run from this PC's bazaarplusplus.db (read-only), never the sealed runs.
-  powershell -ExecutionPolicy Bypass -File tools\run-records\test.ps1 [-Run b59051c3]
+  pwsh -NoProfile -File tools\run-records\test.ps1 [-Run b59051c3]
 #>
 param([string]$Run = 'b59051c3', [string]$GamePath)
 $ErrorActionPreference = 'Continue'
@@ -11,7 +11,7 @@ $T = Join-Path ([IO.Path]::GetTempPath()) ("rr-test-" + [Guid]::NewGuid().ToStri
 New-Item -ItemType Directory -Path $T | Out-Null
 $fails = 0
 function Check([string]$name, [bool]$ok) { if ($ok) { Write-Host "PASS $name" } else { Write-Host "FAIL $name"; $script:fails++ } }
-function RR([string[]]$a) { & powershell -NoProfile -ExecutionPolicy Bypass -File $script @a *>&1 | Out-String }
+function RR([string[]]$a) { & pwsh -NoProfile -File $script @a *>&1 | Out-String }
 function Hash([string]$p) { $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite, Delete'); try { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($fs)) } finally { $fs.Dispose() } }
 function Commits([string]$bare) { $ErrorActionPreference = 'Continue'; $n = & git -C $bare rev-list --count main 2>$null; if ($LASTEXITCODE -ne 0) { 0 } else { [int]$n } }
 $common = @()
@@ -31,6 +31,8 @@ $o2 = RR (@('-Remote', $bare, '-StateDir', $state, '-OnlyRun', $Run) + $common)
 Check 'second run uploads nothing' ((Commits $bare) -eq 1 -and $o2 -match 'nothing new')
 $file = Get-ChildItem -Recurse (Join-Path $state 'repo\runs') -Filter '*.json.gz' | Select-Object -First 1
 Write-Host "file size: $($file.Length) bytes"
+$stamp = Get-Content (Join-Path $state 'bin\source.txt') -Raw
+Check 'rebuild stamp holds tool and game DLL hashes' ($stamp -match 'Records.cs [0-9A-F]{64}' -and $stamp -match 'BazaarGameShared.dll [0-9A-F]{64}')
 Check 'pc tag is not the computer name' ($file.Directory.Name -ne $env:COMPUTERNAME -and $file.Directory.Name -match '^pc-[0-9a-f]{8}$')
 Check 'file name is a fake run id' (-not $file.Name.StartsWith($Run))
 Check 'original run id kept locally only' ((Get-Content (Join-Path $state 'uploaded.txt')) -match "^$Run")
@@ -95,6 +97,29 @@ $srcs = @(Get-ChildItem (Join-Path $fs 'outbox') -Filter '*.src' | ForEach-Objec
 Check 'unfinished run left out' ($srcs.Count -eq 1 -and -not ($srcs -match '^aaaaaaaa') -and -not ($srcs -match '^bbbbbbbb'))
 Check 'log does not show the name' ($o5 -notmatch 'Zyqxwvut')
 
+# A run whose game message this build cannot read waits; the other run still goes, and the status says so.
+$fake2 = Join-Path $T 'fake2'
+New-Item -ItemType Directory -Path (Join-Path $fake2 'AdviceLog') | Out-Null
+Copy-Item (Join-Path $out 'all.db') (Join-Path $fake2 'bazaarplusplus.db')
+$py2 = @'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+cols = [r[1] for r in c.execute("pragma table_info(runs)")]
+r = dict(zip(cols, c.execute("select * from runs").fetchone())); r["run_id"] = "cccccccc-0000-0000-0000-000000000003"
+c.execute(f"insert into runs ({','.join(r)}) values ({','.join('?'*len(r))})", list(r.values()))
+c.execute("insert into run_events (run_id, seq, ts_at_ms, kind, payload_json) values (?,?,?,?,?)",
+          (r["run_id"], 1, 0, "stream_message", '{"kind":"stream_message","message":"AAECAwQFBgcICQ=="}'))
+c.commit()
+'@
+$py2File = Join-Path $T 'make2.py'; Set-Content $py2File $py2
+& python -I $py2File (Join-Path $fake2 'bazaarplusplus.db')
+$bare4 = Join-Path $T 'remote4.git'
+& git init -q --bare -b main $bare4
+$us = Join-Path $T 'ustate'
+$o10 = RR (@('-Remote', $bare4, '-StateDir', $us, '-DataRoot', $fake2) + $common)
+$st10 = Get-Content (Join-Path $us 'state.json') -Raw | ConvertFrom-Json
+Check 'unreadable run waits, the other goes, status says so' ($o10 -match 'UNREAD cccccccc' -and (Commits $bare4) -eq 1 -and $st10.last_error -match 'could not be read' -and -not ((Get-Content (Join-Path $us 'uploaded.txt')) -match '^cccccccc'))
+
 # Push refused, then accepted on the next try; the file waits in the outbox meanwhile.
 $bare3 = Join-Path $T 'remote3.git'
 & git init -q --bare -b main $bare3
@@ -110,11 +135,16 @@ Check 'next try uploads it' ((Commits $bare3) -eq 1 -and @(Get-ChildItem (Join-P
 $o8 = RR (@('-Status', '-StateDir', $ps) + $common)
 Check 'status shows the upload' ($o8 -match 'runs uploaded  : 1' -and $o8 -match 'last error     : \s*$' -or $o8 -match 'last error     : \r?\n')
 
+# -Enable checks the git sign-in first: an unreachable repository does not register a task.
+$badTask = 'BppRunRecordsTest-' + [Guid]::NewGuid().ToString('N').Substring(0, 6)
+$o9 = RR (@('-Enable', '-TaskName', $badTask, '-Remote', (Join-Path $T 'missing.git'), '-StateDir', (Join-Path $T 'bad')) + $common)
+Check 'enable without push access registers nothing' (-not (Get-ScheduledTask -TaskName $badTask -ErrorAction SilentlyContinue) -and $o9 -match 'Not turned on')
+
 # Scheduled task: a test name only, removed again.
 $task = 'BppRunRecordsTest-' + [Guid]::NewGuid().ToString('N').Substring(0, 6)
 $null = RR (@('-Enable', '-TaskName', $task, '-Remote', $bare3, '-StateDir', $ps) + $common)
 $t1 = Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
-Check 'enable registers a limited task every 15 minutes' ($t1 -and $t1.Principal.RunLevel -eq 'Limited' -and $t1.Triggers[0].Repetition.Interval -eq 'PT15M')
+Check 'enable registers a limited pwsh task every 15 minutes, no bypass' ($t1 -and $t1.Principal.RunLevel -eq 'Limited' -and $t1.Triggers[0].Repetition.Interval -eq 'PT15M' -and $t1.Actions[0].Execute -match 'pwsh' -and $t1.Actions[0].Arguments -notmatch 'Bypass')
 $null = RR (@('-Disable', '-TaskName', $task, '-StateDir', $ps) + $common)
 Check 'disable removes it and keeps the files' (-not (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) -and (Test-Path (Join-Path $ps 'state.json')))
 

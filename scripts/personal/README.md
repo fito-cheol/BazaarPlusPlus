@@ -131,9 +131,12 @@ powershell -ExecutionPolicy Bypass -File .\uninstall-overlay.ps1
 
 게임을 하는 다른 PC의 끝난 판 기록을 공개 저장소 `fito-cheol/bpp-run-records`(main)에 올리고, 분석하는 PC에서 받아 되돌립니다. 기본은 꺼져 있고, 켜는 명령을 실행한 PC에서만 돕니다. 게임 서버·BPP 서버와는 통신하지 않고, 모드 DLL과 BPP의 업로드 기능(BundleOutbox)은 그대로입니다.
 
-- 켜기(게임 하는 PC, 저장소 클론에서): `powershell -ExecutionPolicy Bypass -File .\scripts\personal\run-records.ps1 -Enable`
+- 켜기(게임 하는 PC, 저장소 클론에서): `pwsh -NoProfile -File .\scripts\personal\run-records.ps1 -Enable`
   - 현재 사용자 권한의 예약 작업 `BppRunRecords`가 15분마다 창 없이 돕니다. 관리자 권한은 쓰지 않습니다.
   - 필요: 이 저장소 클론, .NET 10 SDK, 그 저장소에 push할 수 있는 git 로그인. 로그인 창은 띄우지 않고, 로그인이 없으면 상태 파일에 오류만 적습니다.
+  - 필요: PowerShell 7(pwsh). 실행 정책은 우회하지 않습니다. pwsh가 없거나 정책이 이 스크립트를 막으면 켜지 않고 까닭을 보여 줍니다.
+  - 켜기 전에 한 번 `git push --dry-run`으로 그 PC의 git 로그인이 저장소에 쓸 수 있는지 봅니다. 안 되면 예약 작업을 만들지 않고 무엇이 필요한지 알려 줍니다.
+- 게임 업데이트: 내보내기 도구는 게임 DLL로 메시지를 풉니다. 도구 소스나 게임 DLL의 해시가 바뀌면 다음 실행에서 다시 빌드합니다(`%LOCALAPPDATA%\BppRunRecords\bin\source.txt`). 그래도 메시지를 풀지 못한 판은 올리지 않고 `-Status`의 마지막 오류에 적습니다.
 - 끄기: `-Disable`(예약 작업만 지움, 파일은 남김). 상태: `-Status`(마지막으로 올린 시각, 올린 판 수, 기다리는 판, 마지막 오류). 지금 한 번: 인자 없이 실행.
 - 올리는 것: `runs/<PC 구분 이름>/<가짜 run_id>.json.gz`. 끝난 판(completed·abandoned)마다 하나, 판 하나 약 200KB입니다.
   - 들어가는 것: runs, run_events, battles, battle_snapshots와 그 판의 AdviceLog. 화면 캡처·영상·업로드 대기열은 넣지 않습니다.
@@ -144,7 +147,7 @@ powershell -ExecutionPolicy Bypass -File .\uninstall-overlay.ps1
   - 가짜 값은 그 PC에만 있는 소금(`%LOCALAPPDATA%\BppRunRecords\salt.bin`)으로 만들고, 대응표는 만들지 않습니다. 어떤 판을 올렸는지는 그 PC의 `uploaded.txt`에만 원래 번호로 남습니다.
   - payload 안의 파일 경로는 뺍니다. 원래 이름·계정·번호가 하나라도 남으면 올리지 않고 멈춥니다.
 - force push는 쓰지 않고, 거절되면 받아서 다시 올립니다. 실패한 판은 `outbox`에 남아 다음에 다시 올립니다. 커밋 작성자는 `bpp-run-records <bpp-run-records@users.noreply.github.com>`입니다.
-- 받기(분석하는 PC, 로그인 필요 없음): `powershell -ExecutionPolicy Bypass -File .\scripts\personal\run-records.ps1 -Pull -OutDir <폴더>`
+- 받기(분석하는 PC, 로그인 필요 없음): `pwsh -NoProfile -File .\scripts\personal\run-records.ps1 -Pull -OutDir <폴더>`
   - `<폴더>\db\<run_id>.db`(판마다), `<폴더>\all.db`(모두), `<폴더>\AdviceLog\`가 생깁니다. 표 구조는 게임 DB와 같습니다.
   - 상점 재생에는 `all.db`를 run-ai의 Decode와 `decode/decisions.py`로 결정 기록으로 바꾼 뒤 `tools/shop-replay`에 넣습니다.
-- 시험: `powershell -ExecutionPolicy Bypass -File .\tools\run-records\test.ps1`(로컬 bare 저장소만 씀, 예약 작업은 시험 이름으로 만들고 바로 지움).
+- 시험: `pwsh -NoProfile -File .\tools\run-records\test.ps1`(로컬 bare 저장소만 씀, 예약 작업은 시험 이름으로 만들고 바로 지움).
