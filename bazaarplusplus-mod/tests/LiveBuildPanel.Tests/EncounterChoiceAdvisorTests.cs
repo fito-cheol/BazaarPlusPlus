@@ -371,4 +371,106 @@ public sealed class EncounterChoiceAdvisorTests
         Assert.Equal(new[] { 9, 0 }, pool.Choices(G(90)).Select(c => c.Gold));
         Assert.Equal(5, ShopRules.Current!.EncounterRules.Count);
     }
+
+    // S42 pool: the same cards with experience 1 on the merchants and free picks, standard sell prices,
+    // and a merchant that can also show skills.
+    private static MerchantPool SellPool()
+    {
+        var cards = PoolCards();
+        foreach (var id in new[] { G(50), G(51), G(60), G(62) })
+            cards[id] = JObject.Parse(cards[id].ToString().Replace("\"Type\": \"EventEncounter\",", "\"Type\": \"EventEncounter\", \"ExperienceAwardUponSelection\": 1,"));
+        cards[G(53)] = JObject.Parse(cards[G(50)].ToString().Replace("\"Item\"", "\"Item\", \"Skill\""));
+        var prices = JObject.Parse("""{ "ItemSellPrices": { "Medium": { "Bronze": 1, "Silver": 2, "Gold": 4, "Diamond": 8 } } }""");
+        return new MerchantPool(cards, prices);
+    }
+
+    private static EncounterChoice AdviseSell(int gold, Guid[] owned, IReadOnlyList<IReadOnlyCollection<Guid>> builds, ShopRules? rules, params int[] candidates) =>
+        EncounterChoiceAdvisor.Advise(
+            SellPool(),
+            new EncounterChoiceAdvisor.Input(builds, owned, "Vanessa", 1, Array.Empty<Guid>(), gold, new double[] { 1, 0, 0, 0 },
+                candidates.Select(c => new EncounterChoiceAdvisor.Candidate(G(c), "i" + c)).ToArray())
+            {
+                Income = 0,
+                Rows = Rows,
+                TomorrowTiers = new double[] { 1, 0, 0, 0 },
+                OwnedTiers = Array.Empty<int>(),
+            },
+            rules
+        );
+
+    private static ShopRules HighFloor => ShopRules.Current!.With("encounter_item_minimum", 0.6);
+
+    [Fact]
+    public void FreeIsSuggestedWhenNoShopCardIsAffordableAndOnlyItemsAreThere()
+    {
+        // Gold 0: no card in the shop at all; the free pick (50%) is below the raised floor, so S37 before S42.
+        var before = EncounterChoiceAdvisor.Advise(Pool(), new EncounterChoiceAdvisor.Input(Builds, TwoKinds, "Vanessa", 1, Array.Empty<Guid>(), 0, new double[] { 1, 0, 0, 0 },
+            new[] { new EncounterChoiceAdvisor.Candidate(G(50), "a"), new EncounterChoiceAdvisor.Candidate(G(60), "b") }) { Income = 0, Rows = Rows }, HighFloor);
+        Assert.Null(before.Pick); // no sell price in that pool: no S42
+        var choice = AdviseSell(0, TwoKinds, Builds, HighFloor, 50, 60);
+        Assert.Equal("S42", choice.Rule);
+        Assert.Equal(EncounterChoiceKind.PickItem, choice.Kind);
+        Assert.Equal(1, choice.Pick);
+        Assert.True(choice.NothingAffordable);
+        Assert.Equal("Suggest " + G(60) + " · no card the gold can buy, a free item sells for gold", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
+    }
+
+    [Fact]
+    public void WithACandidateOfUnknownValueOnlyTheFactIsWritten()
+    {
+        var choice = AdviseSell(0, TwoKinds, Builds, HighFloor, 50, 60, 61);
+        Assert.Equal("S42", choice.Rule);
+        Assert.Null(choice.Pick);
+        Assert.Equal(1, choice.FreeOverShops);
+        Assert.Equal(
+            "Rather than the shops: " + G(60) + " · no card the gold can buy, a free item sells for gold. Not comparable with " + G(61),
+            EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]
+        );
+    }
+
+    [Fact]
+    public void AnOwnedCardTheGoldCanBuyInTheShopStopsS42()
+    {
+        // Every offered card is owned: no wanted card (chance 0), but G(1) and G(2) can be bought again to upgrade.
+        var owned = new[] { G(10), G(11), G(1), G(2) };
+        var choice = AdviseSell(10, owned, Builds, HighFloor, 50, 62);
+        Assert.Equal(0.0, choice.Options[0].Chance);
+        Assert.NotEqual("S42", choice.Rule);
+        Assert.Null(choice.Pick);
+    }
+
+    [Fact]
+    public void NothingAffordableUsesS42WithoutABasisAndInOrderMode()
+    {
+        var none = AdviseSell(0, Array.Empty<Guid>(), Array.Empty<IReadOnlyCollection<Guid>>(), ShopRules.Current!, 50, 60);
+        Assert.Null(none.Basis);
+        Assert.Equal("S42", none.Rule);
+        Assert.Equal(1, none.Pick);
+        Assert.True(none.NothingAffordable);
+
+        var order = AdviseSell(0, Array.Empty<Guid>(), Builds, HighFloor, 50, 60);
+        Assert.Equal("HeroOrder", order.Basis);
+        Assert.True(order.HideNumbers);
+        Assert.Equal("S42", order.Rule);
+        Assert.Equal(1, order.Pick);
+        Assert.DoesNotContain("%", string.Join(" ", EncounterChoiceAdvisor.Describe(order, id => id.ToString())));
+    }
+
+    [Fact]
+    public void AShopThatSellsSkillsStopsS42()
+    {
+        var choice = AdviseSell(0, TwoKinds, Builds, HighFloor, 53, 60);
+        Assert.True(SellPool().OffersSkills(G(53)));
+        Assert.False(SellPool().OffersSkills(G(50)));
+        Assert.NotEqual("S42", choice.Rule);
+    }
+
+    [Fact]
+    public void AFreePickWithNoFittingCardSaysItSellsForGold()
+    {
+        var choice = AdviseSell(0, TwoKinds, Builds, HighFloor, 50, 62);
+        Assert.Equal("S42", choice.Rule);
+        Assert.Equal(0.0, choice.Options[1].Chance);
+        Assert.EndsWith("not a fitting card, sells for gold", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
+    }
 }

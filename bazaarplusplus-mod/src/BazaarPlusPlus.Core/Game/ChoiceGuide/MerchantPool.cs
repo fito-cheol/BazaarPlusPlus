@@ -65,7 +65,10 @@ public sealed class MerchantPool
 {
     private static readonly string[] TierNames = { "Bronze", "Silver", "Gold", "Diamond" };
 
-    private sealed record Item(string? Size, string[] Heroes, string[] Tags, string[] HiddenTags, int StartTier, int[] Tiers, int?[] OwnPrice);
+    private sealed record Item(string? Size, string[] Heroes, string[] Tags, string[] HiddenTags, int StartTier, int[] Tiers, int?[] OwnPrice)
+    {
+        public int?[] OwnSell { get; init; } = new int?[4];
+    }
 
     private readonly Dictionary<Guid, Item> _items = new();
     private readonly Dictionary<Guid, (string[] Tags, string[] HiddenTags)> _tags = new();
@@ -76,6 +79,7 @@ public sealed class MerchantPool
     private readonly Dictionary<Guid, Guid[]> _steps = new();
     private readonly Dictionary<string, string> _strings = new(StringComparer.Ordinal);
     private readonly int?[,] _standard = new int?[3, 4];
+    private readonly int?[,] _standardSell = new int?[3, 4];
 
     /// <param name="standardPrices">The game mode's StandardPrices (ItemBuyPrices by size and tier).</param>
     public MerchantPool(JToken? standardPrices = null)
@@ -83,7 +87,10 @@ public sealed class MerchantPool
         var sizes = new[] { "Small", "Medium", "Large" };
         for (var s = 0; s < 3; s++)
             for (var t = 0; t < 4; t++)
+            {
                 _standard[s, t] = Int(Child(Child(Child(standardPrices, "ItemBuyPrices"), sizes[s]), TierNames[t]));
+                _standardSell[s, t] = Int(Child(Child(Child(standardPrices, "ItemSellPrices"), sizes[s]), TierNames[t]));
+            }
     }
 
     /// <summary>Builds a pool from parsed cards (tests and tools).</summary>
@@ -142,9 +149,13 @@ public sealed class MerchantPool
             var listed = tiers?.Properties().Where(p => p.Value.Type != JTokenType.Null).Select(p => TierIndex(p.Name)).Where(t => t >= start).OrderBy(t => t).ToArray()
                 ?? Array.Empty<int>();
             var prices = new int?[4];
-            int? price = null;
+            var sells = new int?[4];
+            int? price = null, sell = null;
             for (var t = 0; t < 4; t++)
+            {
                 prices[t] = price = Int(Child(Child(Child(tiers, TierNames[t]), "Attributes"), "BuyPrice")) ?? price;
+                sells[t] = sell = Int(Child(Child(Child(tiers, TierNames[t]), "Attributes"), "SellPrice")) ?? sell;
+            }
             _items[id] = new Item(
                 Str(Child(card, "Size")) is { } size ? string.Intern(size) : null,
                 Interned(Child(card, "Heroes")),
@@ -153,7 +164,10 @@ public sealed class MerchantPool
                 start,
                 listed,
                 prices
-            );
+            )
+            {
+                OwnSell = sells,
+            };
         }
         var type = Str(Child(card, "$type"));
         if (type == "TCardSkill")
@@ -206,6 +220,21 @@ public sealed class MerchantPool
             _ => -1,
         };
         return item.OwnPrice[tier] ?? (size >= 0 ? _standard[size, tier] : null);
+    }
+
+    /// <summary>The card's own SellPrice where it sets one, else the game mode's standard sell price.</summary>
+    public int? SellPrice(Guid card, int tier)
+    {
+        if (!_items.TryGetValue(card, out var item) || tier < 0 || tier >= 4)
+            return null;
+        var size = item.Size switch
+        {
+            "Small" => 0,
+            "Medium" => 1,
+            "Large" => 2,
+            _ => -1,
+        };
+        return item.OwnSell[tier] ?? (size >= 0 ? _standardSell[size, tier] : null);
     }
 
     // Enchanters and upgraders pick among the player's own items: not a shop.
@@ -285,6 +314,16 @@ public sealed class MerchantPool
     public EncounterFacts? Encounter(Guid id) => _encounters.TryGetValue(id, out var facts) ? facts : null;
 
     public bool IsSkill(Guid id) => _skills.Contains(id);
+
+    /// <summary>Whether the encounter's offer can hold skills: a card-type constraint naming Skill, or an id list with a skill.</summary>
+    public bool OffersSkills(Guid encounter)
+    {
+        if (!_contexts.TryGetValue(encounter, out var context))
+            return false;
+        return context.Descendants().OfType<JObject>().Any(o =>
+            (Str(Child(o, "$type")) == "ConstraintCardType" && Strings(Child(o, "Types")).Contains("Skill"))
+            || (Str(Child(o, "$type")) == "TSpawnFilterIdList" && Strings(Child(o, "Ids")).Any(t => Guid.TryParse(t, out var g) && _skills.Contains(g))));
+    }
 
     /// <summary>
     /// The cards an encounter that hands out cards (not a merchant) can show, with the tiers each can

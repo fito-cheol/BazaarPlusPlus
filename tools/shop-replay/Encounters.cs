@@ -253,7 +253,10 @@ static class Encounters
             fail.Add("free card size or price not in data");
         else if (minSell <= 0 && 10 - hand < maxSize)
             fail.Add("no room and not sellable");
-        var shopSkills = shops.Any(o => pool.Resolve(o.Template, state).Groups.SelectMany(g => g.Cards).Any(c => pool.IsSkill(c.TemplateId)));
+        var dayTiers = Enumerable.Range(0, 4).ToArray();
+        if (shops.Any(o => pool.Resolve(o.Template, state).Groups.SelectMany(g => g.Cards).Any(c => owned.Contains(c.TemplateId) && Enumerable.Range(0, 4).Any(t => pool.BuyPrice(c.TemplateId, t) is { } p && p <= (gold ?? 0)))))
+            fail.Add("an owned card the gold can buy (upgrade) can show in a shop (any tier)");
+        var shopSkills = shops.Any(o => pool.OffersSkills(o.Template));
         if (shopSkills)
             fail.Add("a shop sells skills");
         var line = $"{Path.GetFileNameWithoutExtension(file)} d{day} h{(int?)a["hour"]} gold {gold} income {(int?)a["player"]?["Income"]} [{choice.Rule}] {why}; shops {string.Join("/", shops.Select(o => $"{o.Chance:P0}~{o.RerollChance:P0} xp{o.Experience}"))} free {string.Join("/", frees.Select(o => $"{o.Chance:P0} xp{o.Experience}"))} cards {freeCards.Length} size<= {maxSize} sell>= {minSell} board {hand}/10, nothing affordable {noneAffordable}";

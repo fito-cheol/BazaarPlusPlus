@@ -92,6 +92,12 @@ public sealed record EncounterChoice(IReadOnlyList<EncounterOption> Options, Enc
     /// <summary>Order mode: every item chance is below encounter_item_minimum.</summary>
     public bool OrderLow { get; init; }
 
+    /// <summary>S42 facts only: the free pick that cannot be worse than any shop, with a candidate of unknown value beside it (no pick, no border).</summary>
+    public int? FreeOverShops { get; init; }
+
+    /// <summary>S42: no card at all is affordable in the shops (no fit basis needed).</summary>
+    public bool NothingAffordable { get; init; }
+
     internal double FloorValue(EncounterOption option) => FloorFirstScreen ? option.Chance ?? 0 : option.RerollChance ?? option.Chance ?? 0;
 }
 
@@ -136,6 +142,62 @@ public static class EncounterChoiceAdvisor
         table != null && table.Thresholds.TryGetValue(name, out var v) ? v : fallback;
 
     public static EncounterChoice Advise(MerchantPool pool, Input input, ShopRules? rules = null)
+    {
+        var choice = AdviseCore(pool, input, rules);
+        return FreeOverShopsRule(pool, input, choice) ?? choice;
+    }
+
+    /// <summary>
+    /// S42, only where nothing else was suggested: no shop has a card the gold can buy that fits (chance
+    /// 0 with rerolls) or none at all, no shop can show an owned card the gold can buy (an upgrade), no
+    /// shop sells skills, and a free pick gives at least the shops' experience and a card that sells
+    /// for gold. Then the free pick cannot be worse than any shop. With only shops and free picks it is
+    /// suggested; with another candidate (event, skill, monster) only the fact is written.
+    /// </summary>
+    private static EncounterChoice? FreeOverShopsRule(MerchantPool pool, Input input, EncounterChoice choice)
+    {
+        if (choice.Pick != null || choice.Kind is EncounterChoiceKind.PickEconomy or EncounterChoiceKind.MonsterOnly || input.Gold is not { } gold)
+            return null;
+        var state = new MerchantState(NextShopOdds.HeroNames(input.Hero), input.Day, input.Skills, input.Owned);
+        var shops = choice.Options.Select((o, i) => (o, i)).Where(x => x.o.Kind == EncounterOptionKind.Shop).ToArray();
+        var frees = choice.Options.Select((o, i) => (o, i)).Where(x => x.o.Kind == EncounterOptionKind.FreeItems).ToArray();
+        if (shops.Length == 0 || frees.Length == 0)
+            return null;
+        var tiers = Enumerable.Range(0, 4).Where(t => input.DayTiers == null || (t < input.DayTiers.Count && input.DayTiers[t] > 0)).ToArray();
+        var shopCards = shops.Select(x => pool.Resolve(x.o.Template, state).Groups.SelectMany(g => g.Cards).Select(c => c.TemplateId).Distinct().ToArray()).ToArray();
+        bool Affordable(Guid card) => tiers.Any(t => pool.BuyPrice(card, t) is { } p && p <= gold);
+        var nothing = shopCards.All(cards => !cards.Any(Affordable));
+        var zero = shops.All(x => x.o.Chance == 0 && (x.o.RerollChance ?? 0) == 0);
+        if (!nothing && !zero)
+            return null;
+        if (shopCards.Any(cards => cards.Any(c => input.Owned.Contains(c) && Affordable(c))) || shops.Any(x => pool.OffersSkills(x.o.Template)))
+            return null;
+        if (shops.Any(x => x.o.Experience == null))
+            return null;
+        var shopXp = shops.Max(x => x.o.Experience!.Value);
+        int? MinSell(EncounterOption o)
+        {
+            var gift = pool.Gift(o.Template, state);
+            var cards = (gift.Kind == MerchantPoolKind.Shop ? gift.Cards : pool.Resolve(o.Template, state).Groups.SelectMany(g => g.Cards)).Select(c => c.TemplateId).Distinct().ToArray();
+            var sells = cards.Select(c => Enumerable.Range(0, 4).Select(t => pool.SellPrice(c, t)).Where(v => v != null).Select(v => v!.Value).DefaultIfEmpty(0).Min()).ToArray();
+            return sells.Length == 0 ? null : sells.Min();
+        }
+        var best = frees
+            .Select(x => (x.o, x.i, Sell: MinSell(x.o)))
+            .Where(x => x.o.Experience is { } xp && xp >= shopXp && x.Sell > 0)
+            .OrderByDescending(x => x.o.Chance ?? 0)
+            .ThenByDescending(x => x.Sell)
+            .ThenBy(x => x.i)
+            .FirstOrDefault();
+        if (best.o == null)
+            return null;
+        var onlyItems = choice.Options.All(o => o.Kind is EncounterOptionKind.Shop or EncounterOptionKind.FreeItems);
+        return onlyItems
+            ? choice with { Kind = EncounterChoiceKind.PickItem, Rule = "S42", Pick = best.i, Runner = null, NothingAffordable = nothing }
+            : choice with { Rule = "S42", FreeOverShops = best.i, NothingAffordable = nothing };
+    }
+
+    private static EncounterChoice AdviseCore(MerchantPool pool, Input input, ShopRules? rules)
     {
         var table = rules ?? ShopRules.Current;
         var state = new MerchantState(NextShopOdds.HeroNames(input.Hero), input.Day, input.Skills, input.Owned);
@@ -345,6 +407,29 @@ public static class EncounterChoiceAdvisor
         return (pick, low);
     }
 
+    private static IReadOnlyList<string> FreeOverShopsLines(EncounterChoice choice, Func<Guid, string> nameOf)
+    {
+        var at = choice.Pick ?? choice.FreeOverShops ?? 0;
+        var free = choice.Options[at];
+        var noCard = choice.NothingAffordable
+            ? T("no card the gold can buy", "지금 골드로 살 수 있는 카드가 없음")
+            : T("no fitting card the gold can buy", "지금 골드로 살 맞는 카드가 없음");
+        var sells = free.Chance == 0
+            ? T("not a fitting card, sells for gold", "맞는 카드는 아님, 팔면 골드")
+            : T("a free item sells for gold", "무료 아이템은 팔아도 골드");
+        string first;
+        if (choice.Pick != null)
+            first = F(T("Suggest {0}", "{0} 추천"), nameOf(free.Template)) + " · " + noCard + ", " + sells;
+        else
+        {
+            var unknown = choice.Options.Where(o => o.Kind is not (EncounterOptionKind.Shop or EncounterOptionKind.FreeItems)).Select(o => nameOf(o.Template)).ToArray();
+            first = F(T("Rather than the shops: {0}", "상점보다는 {0}"), nameOf(free.Template)) + " · " + noCard + ", " + sells + ". "
+                + F(T("Not comparable with {0}", "{0}과는 비교 불가"), string.Join(", ", unknown));
+        }
+        var parts = choice.Options.Select((o, i) => (o, i)).Where(x => x.i != at).Select(x => nameOf(x.o.Template) + ": " + Short(x.o, nameOf, choice.HideNumbers)).ToArray();
+        return parts.Length == 0 ? new[] { first } : new[] { first, string.Join(" · ", parts) };
+    }
+
     private static IReadOnlyList<string> OrderLines(EncounterChoice choice, Func<Guid, string> nameOf)
     {
         var basis = " · " + T("whole-hero basis", "영웅 전체 기준");
@@ -429,6 +514,8 @@ public static class EncounterChoiceAdvisor
     /// </summary>
     public static IReadOnlyList<string> Describe(EncounterChoice choice, Func<Guid, string> nameOf, Func<Guid, string?>? describe = null)
     {
+        if (choice.Rule == "S42")
+            return FreeOverShopsLines(choice, nameOf);
         if (choice.HideNumbers)
             return OrderLines(choice, nameOf);
         var hero = choice.Basis == "Hero" ? " · " + T("whole-hero basis", "영웅 전체 기준") : string.Empty;
