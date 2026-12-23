@@ -60,6 +60,9 @@ internal sealed class ShopFitBadges : MonoBehaviour
     private bool _rulesLogged;
     private AdviceLog? _advice;
 
+    // card-effects.json in the data folder (combat engine's card effect table); null until a table is there.
+    private CardEffectTable? _effects;
+
     internal void Initialize(
         BuildRecommendationRepository recommendations,
         Func<string?>? runId = null,
@@ -68,6 +71,8 @@ internal sealed class ShopFitBadges : MonoBehaviour
     {
         _recommendations = recommendations;
         _runId = runId;
+        if (!string.IsNullOrWhiteSpace(dataRoot))
+            _effects = CardEffectTable.Load(System.IO.Path.Combine(dataRoot!, "card-effects.json"));
         if (!string.IsNullOrWhiteSpace(dataRoot))
             _advice = new AdviceLog(
                 System.IO.Path.Combine(dataRoot!, AdviceLog.FolderName),
@@ -644,6 +649,21 @@ internal sealed class ShopFitBadges : MonoBehaviour
                     .Where(x => x.Value != null)
                     .ToDictionary(x => x.Name, x => (int)x.Value!.Value),
                 // Board items by data tier numbers (in-run buffs are not read yet) and skills, for the power estimate.
+                // Board items with the numbers the game shows now; items without numbers use the data's tier values.
+                BoardCards =
+                    walk
+                        .Board.Where(card => card.Attributes != null)
+                        .Select(card => new PowerCard(
+                            card.TemplateId,
+                            Array.IndexOf(tierNames, card.Tier?.ToString()),
+                            card.Attributes!.ToDictionary(a => a.Key, a => (double)a.Value)
+                        ))
+                        .ToArray()
+                        is { Length: > 0 } live
+                    && live.Length == walk.Board.Count
+                        ? live
+                        : null,
+                Effects = _effects,
                 BoardItems = walk
                     .Board.Select(card =>
                         (card.TemplateId, Array.IndexOf(tierNames, card.Tier?.ToString()))
@@ -772,6 +792,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
                         ["power_unsolved"] = o.Power?.Unsolved,
                         ["power_considered"] = o.Power?.Considered,
                         ["power_why"] = o.Power?.Why,
+                        ["power_unit"] = o.Power?.Unit,
                         ["merge_chance"] = o.MergeChance,
                         ["max_health"] = o.MaxHealth,
                         ["upgrade"] = o.Upgrade,

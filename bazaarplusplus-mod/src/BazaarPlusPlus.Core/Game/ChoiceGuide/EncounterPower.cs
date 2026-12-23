@@ -15,6 +15,9 @@ public sealed record PowerValue(
 {
     /// <summary>Board items counted as 0 because their numbers show nothing the estimate reads.</summary>
     public int UnreadBoard { get; init; }
+
+    /// <summary>"table": the card effect table's unit (remaining health difference); "board": % of my board's numbers.</summary>
+    public string Unit { get; init; } = "board";
 }
 
 /// <summary>
@@ -53,8 +56,16 @@ public static class EncounterPower
             .ToArray()!;
 
     // Gain of taking (card, tier); null when its numbers say nothing (no damage, burn, poison, shield, heal or regen).
-    private static double? CardGain(MerchantPool pool, PowerInput input, Guid card, int tier)
+    private static double? CardGain(
+        MerchantPool pool,
+        PowerInput input,
+        Guid card,
+        int tier,
+        CardEffectTable? fx
+    )
     {
+        if (fx != null)
+            return TableGain(pool, input, card, tier, fx);
         if (pool.ItemAt(card, tier) is not { } item)
             return null;
         var o0 = PowerEstimate.Offense(input.Board);
@@ -94,6 +105,41 @@ public static class EncounterPower
         return Math.Max(0, best);
     }
 
+    // Table path: same-tier copy owned -> up; free space -> add; else add minus the weakest board item's add
+    // (both in the table). Anything missing -> null (counted as not worked out).
+    private static double? TableGain(
+        MerchantPool pool,
+        PowerInput input,
+        Guid card,
+        int tier,
+        CardEffectTable fx
+    )
+    {
+        double? best = null;
+        foreach (
+            var copy in input.Board.Where(c => c.Template == card && c.Tier == tier && tier < 3)
+        )
+            if (fx.Up(card, tier) is { } up)
+                best = Math.Max(best ?? 0, up);
+        if (fx.Add(card, tier) is not { } add || pool.ItemAt(card, tier) is not { } item)
+            return best is { } b0 ? Math.Max(0, b0) : null;
+        var used = input.Board.Sum(c => pool.ItemAt(c.Template, Math.Max(0, c.Tier))?.Slots ?? 0);
+        if (used + item.Slots <= BoardSlots)
+            return Math.Max(0, Math.Max(best ?? 0, add));
+        var weakest = input
+            .Board.Where(c =>
+                (pool.ItemAt(c.Template, Math.Max(0, c.Tier))?.Slots ?? 0) + BoardSlots - used
+                >= item.Slots
+            )
+            .Select(c => fx.Add(c.Template, c.Tier))
+            .ToArray();
+        if (weakest.Length == 0)
+            return best is { } b1 ? Math.Max(0, b1) : 0;
+        if (weakest.Any(w => w == null))
+            return best is { } b2 ? Math.Max(0, b2) : null;
+        return Math.Max(0, Math.Max(best ?? 0, add - weakest.Min()!.Value));
+    }
+
     /// <summary>A paying shop: groups, the day's tier table, gold and shown slots.</summary>
     public static PowerValue Shop(
         MerchantPool pool,
@@ -101,7 +147,8 @@ public static class EncounterPower
         IReadOnlyList<MerchantGroup> groups,
         IReadOnlyList<double> dayTiers,
         int gold,
-        int slots
+        int slots,
+        CardEffectTable? fx = null
     )
     {
         var gains = new Dictionary<(Guid, int), double?>();
@@ -115,7 +162,7 @@ public static class EncounterPower
             )
                 gains[(c.TemplateId, t)] =
                     pool.BuyPrice(c.TemplateId, t) is { } price && price <= gold
-                        ? CardGain(pool, input, c.TemplateId, t)
+                        ? CardGain(pool, input, c.TemplateId, t, fx)
                         : 0;
         var unsolved = gains
             .Where(g => g.Value == null)
@@ -143,7 +190,8 @@ public static class EncounterPower
         MerchantPool pool,
         PowerInput input,
         IReadOnlyList<MerchantCard> cards,
-        int limit
+        int limit,
+        CardEffectTable? fx = null
     )
     {
         var gains = cards
@@ -151,7 +199,7 @@ public static class EncounterPower
                 (
                     c,
                     g: c.Tiers.Where(t => t < 4)
-                        .Select(t => CardGain(pool, input, c.TemplateId, t))
+                        .Select(t => CardGain(pool, input, c.TemplateId, t, fx))
                         .ToArray()
                 )
             )
@@ -203,14 +251,58 @@ public static class EncounterPower
             PowerEstimate.OffenseOf(c.Attributes) <= 0 && PowerEstimate.SustainOf(c.Attributes) <= 0
         );
 
+    // Grandmaster by the table: the better "up" of every pair of Bronze-Gold skills, averaged; pairs with a missing
+    // entry are left out and counted.
+    private static PowerResult TableGrandmaster(PowerInput input, CardEffectTable fx)
+    {
+        var ups = input
+            .Skills.Where(s => s.Tier is >= 0 and <= 2)
+            .Select(s => fx.Up(s.Template, s.Tier))
+            .ToList();
+        var pairs = new List<double>();
+        var left = 0;
+        if (ups.Count == 1)
+        {
+            if (ups[0] is { } only)
+                pairs.Add(only);
+            else
+                left++;
+        }
+        for (var i = 0; i < ups.Count; i++)
+        for (var j = i + 1; j < ups.Count; j++)
+            if (ups[i] is { } a && ups[j] is { } b)
+                pairs.Add(Math.Max(a, b));
+            else
+                left++;
+        var mean = pairs.Count > 0 ? pairs.Average() : 0;
+        return new PowerResult("grandmaster", 0, 0, mean, Array.Empty<string>())
+        {
+            Pairs = pairs.Count,
+            PairsLeftOut = left,
+        };
+    }
+
     /// <summary>An event: the best pick by max health (lasting or today only) or a skill upgrade offer.</summary>
-    public static PowerValue Event(MerchantPool pool, PowerInput input, EncounterOption option)
+    public static PowerValue Event(
+        MerchantPool pool,
+        PowerInput input,
+        EncounterOption option,
+        CardEffectTable? fx = null
+    )
     {
         var values = new List<(double Percent, bool Today)>();
         var unsolved = 0;
         foreach (var pick in option.Picks)
         {
-            if (pick.MaxHealth > 0)
+            if (pick.MaxHealth > 0 && fx != null)
+            {
+                // Table unit: the health share times the table's effect of 1% max health.
+                if (fx.HealthPerPercent is { } hpp && input.MaxHealth > 0)
+                    values.Add((100.0 * pick.MaxHealth / input.MaxHealth * hpp, pick.Today));
+                else
+                    unsolved++;
+            }
+            else if (pick.MaxHealth > 0)
                 values.Add(
                     (PowerEstimate.MaxHealth(input, pick.MaxHealth).TotalPercent, pick.Today)
                 );
@@ -219,13 +311,23 @@ public static class EncounterPower
         }
         if (option.Upgrades is { CardType: "Skill" })
         {
-            var gm = PowerEstimate.Grandmaster(pool, input);
+            var gm =
+                fx != null ? TableGrandmaster(input, fx) : PowerEstimate.Grandmaster(pool, input);
             if (gm.Pairs > 0)
                 values.Add((gm.TotalPercent, false));
             else if (option.UpgradeEligible != 0)
                 unsolved++;
         }
-        var considered = option.Picks.Count + (option.Upgrades != null ? 1 : 0);
+        // Items handed out: valued like a free pick of one of them (a lower bound when more are given).
+        if (option.EventItems.Count > 0)
+        {
+            var free = Free(pool, input, option.EventItems, 1, fx);
+            if (free.Percent is { } fp)
+                values.Add((fp, false));
+            unsolved += free.Unsolved;
+        }
+        var considered =
+            option.Picks.Count + (option.Upgrades != null ? 1 : 0) + option.EventItems.Count;
         if (values.Count == 0)
             return new PowerValue(
                 null,

@@ -189,6 +189,10 @@ static class Encounters
                     Income = (int?)a["player"]?["Income"],
                     // Every player item counts as on the board (the records do not say board or stash).
                     // Board: items in the hand (section Hand) with their recorded numbers; older records without them use data tiers.
+                    Effects = Environment.GetEnvironmentVariable("BPP_CARD_EFFECTS")
+                        is { Length: > 0 } fxPath
+                        ? CardEffectTable.Load(fxPath)
+                        : null,
                     BoardCards = items.Any(x => x["attrs"] is JObject)
                         ? items
                             .Where(x => (string?)x["section"] is null or "Hand")

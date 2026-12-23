@@ -691,6 +691,17 @@ public sealed class MerchantPool
         return slots == 0 ? null : (slots, attrs);
     }
 
+    /// <summary>The item's starting tier (0 Bronze .. 3 Diamond) from its data, or 0 when unknown.</summary>
+    public int StartTierOf(Guid card) =>
+        _items.TryGetValue(card, out var item) && item.StartTier >= 0 ? item.StartTier
+        : _itemData.TryGetValue(card, out var d)
+        && d.Tiers?.Properties().FirstOrDefault() is { } first
+            ? Array.IndexOf(new[] { "Bronze", "Silver", "Gold", "Diamond" }, first.Name) is var i
+                && i >= 0
+                    ? i
+                : 0
+        : 0;
+
     /// <summary>True when the card is an item card.</summary>
     public bool IsItem(Guid card) => _itemCards.Contains(card);
 

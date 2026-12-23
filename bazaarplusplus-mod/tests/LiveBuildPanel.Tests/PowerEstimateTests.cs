@@ -142,7 +142,7 @@ public sealed class PowerEstimateTests
             EncounterChoiceAdvisor.PowerText(new PowerValue(null, false, 1, 2, "board"))
         );
         Assert.Equal(
-            "power +2.0%+ (1 of 3 not worked out)",
+            "power +2.0 or more (1 of 3 not worked out)",
             EncounterChoiceAdvisor.PowerText(new PowerValue(2, false, 1, 3))
         );
     }

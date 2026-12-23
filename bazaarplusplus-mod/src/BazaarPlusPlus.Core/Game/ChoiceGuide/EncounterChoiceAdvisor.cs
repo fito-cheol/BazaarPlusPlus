@@ -83,6 +83,9 @@ public sealed record EncounterOption(
 
     public IReadOnlyList<MerchantCard>? GiftCards { get; init; }
 
+    /// <summary>Events: the item cards handed out or spawned, at their starting tier (for EncounterPower).</summary>
+    public IReadOnlyList<MerchantCard> EventItems { get; init; } = Array.Empty<MerchantCard>();
+
     /// <summary>Events: item kinds handed out for free from the event's list (Rest), else 0.</summary>
     public int GivenItemKinds { get; init; }
 
@@ -229,6 +232,9 @@ public static class EncounterChoiceAdvisor
         /// <summary>Board items with their current numbers (records, game); used before BoardItems when given.</summary>
         public IReadOnlyList<PowerCard>? BoardCards { get; init; }
 
+        /// <summary>Card effect table (card-effects.json); null: card-number estimate only.</summary>
+        public CardEffectTable? Effects { get; init; }
+
         /// <summary>Owned skills (template, tier) for the power estimate of skill upgrades.</summary>
         public IReadOnlyList<(Guid Template, int Tier)>? SkillCards { get; init; }
     }
@@ -279,24 +285,49 @@ public static class EncounterChoiceAdvisor
                 .Select(s => new PowerSkill(s.Item1, s.Item2))
                 .ToArray()
         );
-        // Board items whose numbers show no damage, burn, poison, shield, heal or regen count as 0 and are named.
+        // Card-number estimate (no table): a board item whose numbers show nothing readable leaves the base unknown,
+        // so that screen is "not worked out" (counting it as 0 inflated the percent). The table path needs no base.
+        var fx = input.Effects;
         var unreadBoard = EncounterPower.UnreadBoard(power);
+        if (fx == null && unreadBoard > 0)
+            return choice with
+            {
+                Options = choice
+                    .Options.Select(o =>
+                        o with
+                        {
+                            Power = new PowerValue(
+                                null,
+                                false,
+                                unreadBoard,
+                                power.Board.Count,
+                                "board"
+                            )
+                            {
+                                UnreadBoard = unreadBoard,
+                            },
+                        }
+                    )
+                    .ToArray(),
+            };
         PowerValue? Of(EncounterOption o) =>
             o.Kind switch
             {
                 EncounterOptionKind.Shop
                     when o.Groups != null && input.DayTiers is { } tiers && input.Gold is { } g =>
-                    EncounterPower.Shop(pool, power, o.Groups, tiers, g, o.Limit ?? 3),
+                    EncounterPower.Shop(pool, power, o.Groups, tiers, g, o.Limit ?? 3, fx),
                 EncounterOptionKind.FreeItems when o.GiftCards != null => EncounterPower.Free(
                     pool,
                     power,
                     o.GiftCards,
-                    o.Limit ?? 1
+                    o.Limit ?? 1,
+                    fx
                 ),
                 EncounterOptionKind.Other or EncounterOptionKind.Economy => EncounterPower.Event(
                     pool,
                     power,
-                    o
+                    o,
+                    fx
                 ),
                 _ => new PowerValue(null, false, 0, 0, o.Kind.ToString().ToLowerInvariant()),
             };
@@ -306,7 +337,13 @@ public static class EncounterChoiceAdvisor
                 .Options.Select(o =>
                     o with
                     {
-                        Power = Of(o) is { } v ? v with { UnreadBoard = unreadBoard } : null,
+                        Power = Of(o) is { } v
+                            ? v with
+                            {
+                                UnreadBoard = fx == null ? unreadBoard : 0,
+                                Unit = fx == null ? "board" : "table",
+                            }
+                            : null,
                     }
                 )
                 .ToArray(),
@@ -834,6 +871,12 @@ public static class EncounterChoiceAdvisor
                         EventExperience = eventXp > 0 ? eventXp : null,
                         HealthRegen = regen > 0 ? regen : null,
                         GivenItemKinds = pool.GivenItems(candidate.Template).Count,
+                        // Items the event hands out (Rest's list, Gumball Machine's spawns) at their starting tier.
+                        EventItems = pool.GivenItems(candidate.Template)
+                            .Concat(picks.SelectMany(p => p.SpawnedCards).Where(pool.IsItem))
+                            .Distinct()
+                            .Select(id => new MerchantCard(id, new[] { pool.StartTierOf(id) }))
+                            .ToArray(),
                         SpawnedItemKinds = picks
                             .SelectMany(p => p.SpawnedCards)
                             .Where(pool.IsItem)
@@ -1425,29 +1468,21 @@ public static class EncounterChoiceAdvisor
             return null;
         if (v.Percent is not { } p)
             return T("power: not worked out", "전투력 계산 못 함"); // why: PowerValue.Why (advice log)
+        // No "%" on screen (it reads like a win rate); the unit is in the advice log (power_unit).
         var today = v.Today ? T("today only ", "오늘만 ") : string.Empty;
-        var board =
-            v.UnreadBoard > 0
-                ? F(T(" (board: {0} items unread)", " (내 보드 {0}장 값 모름)"), N(v.UnreadBoard))
-                : string.Empty;
+        var number = p.ToString("0.0", CultureInfo.InvariantCulture);
         return v.Unsolved > 0
             ? today
                 + F(
                     T(
-                        "power +{0}%+ ({1} of {2} not worked out)",
-                        "전투력 +{0}% 이상({2}개 중 {1}개 계산 못 함)"
+                        "power +{0} or more ({1} of {2} not worked out)",
+                        "전투력 +{0} 이상({2}개 중 {1}개 계산 못 함)"
                     ),
-                    p.ToString("0.0", CultureInfo.InvariantCulture),
+                    number,
                     N(v.Unsolved),
                     N(v.Considered)
                 )
-                + board
-            : today
-                + F(
-                    T("power +{0}%", "전투력 +{0}%"),
-                    p.ToString("0.0", CultureInfo.InvariantCulture)
-                )
-                + board;
+            : today + F(T("power +{0}", "전투력 +{0}"), number);
     }
 
     /// <summary>
