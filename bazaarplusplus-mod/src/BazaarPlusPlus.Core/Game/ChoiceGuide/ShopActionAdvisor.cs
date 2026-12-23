@@ -504,7 +504,7 @@ public static class ShopActionAdvisor
     };
 
     private static string MergeText(MergeOption merge, string name) =>
-        F(T("merge {0} · {1} → {2} · no slot used", "{0} 합치기 · {1} → {2} · 칸 안 씀"), name, merge.Tier, merge.NextTier);
+        F(T("merge {0} · {1} → {2} · no slot used", "{0} 합치기 · {1} → {2} · 칸 안 씀"), name, TierName(merge.Tier), TierName(merge.NextTier));
 
     private static string T(string en, string ko) => L.Resolve(new LocalizedTextSet(en, en, null, en, en, ko, en));
 

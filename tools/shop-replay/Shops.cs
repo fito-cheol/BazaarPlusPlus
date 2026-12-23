@@ -187,6 +187,18 @@ static class Shops
                         WriteAdvice(adviceOut, record, action, clock.Elapsed.TotalMilliseconds, offers, builds40, owned, setting.Rules);
                         // The overlay text too, for before/after comparisons (stderr only, not in the advice file).
                         BazaarPlusPlus.Localization.L.Install(() => "ko", () => BazaarPlusPlus.Localization.BppChineseLocaleMode.Mainland);
+                        // Merge facts: every mergeable card the gold covers, why it is not S27 (stderr only).
+                        foreach (var mo in action.MergeOffers)
+                        {
+                            var all = ShopActionAdvisor.Merges(builds40, owned, offers, ownedTiers, setting.Rules).FirstOrDefault(x => x.Offer.TemplateId == mo.TemplateId);
+                            var why = all == null ? "not in similar ten-win builds (no fit)"
+                                : all.Passes ? "passes"
+                                : all.Threshold == null ? $"no threshold for this card count (fit {all.Fit.Percent}%, hero {all.HeroPercent}%)"
+                                : all.Fit.Percent < all.Threshold ? $"fit {all.Fit.Percent}% below threshold {all.Threshold}%"
+                                : all.Fit.Percent < all.HeroPercent ? $"fit {all.Fit.Percent}% below hero {all.HeroPercent}%"
+                                : "basis not similar builds";
+                            Console.Error.WriteLine($"MERGEWHY\t{file}\t{day}\t{(int?)record["hour"]}\t{action.Rule}\t{action.Kind}\t{mo.TemplateId}\t{name(mo.TemplateId)}\t{mo.Tier}\t{mo.NextTier}\t{gold}\t{record["bought"]}\t{why}");
+                        }
                         Console.Error.WriteLine($"SHOPTEXT {file} d{day} h{(int?)record["hour"]} {action.Kind} {action.Rule} {action.Card?.TemplateId} :: " + string.Join(" / ", ShopActionAdvisor.Describe(action, name)));
                     }
                     if (setting.Name == "table" && action.Kind == ShopActionKind.SaveGold)
