@@ -1489,7 +1489,8 @@ int CardFx(string poolPath, string runsCsv, string outPath, int perCard, int lim
             var (me, cards) = Based(bd.id);
             if (!cards.TryGetProperty(t.Template, out var def) || !def.GetProperty("Tiers").TryGetProperty(to, out _)) { Skip($"GameData에 {to} 없음"); continue; }
             var heroes = Compiler.Strings(def, "Heroes").ToList();
-            if (heroes.Count > 0 && !heroes.Contains(me.PlayerHero ?? "") && !heroes.Contains("Common")) { Skip("다른 영웅 카드"); continue; }
+            var hero = me.PlayerHero == "TheDragons" ? "Hero8" : me.PlayerHero ?? ""; // 전투 기록은 TheDragons, 카드 자료는 Hero8
+            if (heroes.Count > 0 && !heroes.Contains(hero) && !heroes.Contains("Common")) { Skip("다른 영웅 카드"); continue; }
             var low = Copy(me);
             var have = low.Cards.Where(c => c.IsPlayer && c.Section != "Stash" && c.Template == t.Template).ToList();
             CardData x;
