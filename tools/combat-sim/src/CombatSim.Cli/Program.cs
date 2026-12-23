@@ -38,6 +38,35 @@ switch (args.FirstOrDefault())
         return Fresh();
     case "tenwin":
         return RunTenWin(args[1], args[2], args[3], int.Parse(args[4]));
+    case "cardwin":
+        return CardWin(args[1], args[2], args.Length > 3 ? args[3] : "all");
+    case "fightjson":
+    {
+        // 기록 전투마다 엔진 재현(시드 1) 요약을 JSON으로: 끝난 시각, 양쪽 시작·끝 체력, 받은 피해 종류, 되돌린 체력.
+        var list = PowerCli.ReadList(args[1]);
+        var rows = new List<object>();
+        foreach (var line in list)
+        {
+            var (bt, actual) = Load(line.Id);
+            var got = new Dictionary<string, Dictionary<string, double>> { ["me"] = [], ["foe"] = [] };
+            var start = new Dictionary<string, int>();
+            var en = new Engine(bt, CardsAt(bt.RecordedAtMs), 1)
+            {
+                Measured = (pl, kind, amount) => { var d = got[pl.IsPlayer ? "me" : "foe"]; d[kind] = d.GetValueOrDefault(kind) + amount; },
+                FrameEnded = e => { if (e.Frame == 0) { start["me"] = e.Player.V[Attr.Health]; start["foe"] = e.Opponent.V[Attr.Health]; } },
+            };
+            string outcome;
+            try { outcome = en.Run().Outcome.ToString(); } catch (Exception e) { outcome = "예외 " + e.Message; }
+            rows.Add(new
+            {
+                line.Id, line.Run, line.Day, won = actual.PlayerWon, outcome, seconds = en.Frame / 20.0,
+                me = new { start = start.GetValueOrDefault("me"), end = en.Player.V[Attr.Health], max = en.Player.V[Attr.HealthMax], got = got["me"] },
+                foe = new { start = start.GetValueOrDefault("foe"), end = en.Opponent.V[Attr.Health], max = en.Opponent.V[Attr.HealthMax], got = got["foe"] },
+            });
+        }
+        File.WriteAllText(args[2], JsonSerializer.Serialize(new { rows }));
+        return 0;
+    }
     case "fightsum":
     {
         // 기록 전투 하나를 엔진으로 돌려 양쪽이 받은 피해 종류와, 상대가 내 카드에 건 감속·빙결·파괴를 카드별로 센다.
@@ -841,5 +870,44 @@ int PowerWhy(string id, string powerJson, string skillName)
         if (err != null) { Console.WriteLine($"{label}: 계산 불가 {err}"); continue; }
         Console.WriteLine($"{label}: 30초 체력 {rs.Average(r => r.Health30) * 100:0.0}% · 방어막 {rs.Average(r => r.Shielded):0} · 회복 {rs.Average(r => r.Healed):0} · 재생 {rs.Average(r => r.Regenerated):0} · 20초 피해 {rs.Average(r => r.Damage[20]):0} · 쓰러진 시간 {rs.Average(r => r.SurviveSeconds):0.0}초");
     }
+    return 0;
+}
+
+
+// 실제 상대와의 기록 전투에서 내 카드를 하나씩 빈 것(스킬은 빈 스킬, 아이템은 뺌)으로 바꿨을 때 이긴 비율(시드 30개, 같은 시드끼리 짝).
+// 게임 밖 전용: 끝난 판의 기록만 쓴다.
+int CardWin(string listPath, string outPath, string run)
+{
+    var list = PowerCli.ReadList(listPath).Where(l => run == "all" || l.Run == run).ToList();
+    var rows = new List<object>();
+    const int seeds = 30;
+    Parallel.ForEach(list, new ParallelOptions { MaxDegreeOfParallelism = int.Parse(Environment.GetEnvironmentVariable("POWER_THREADS") ?? "4") }, line =>
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var (battle, actual) = Load(line.Id);
+        var cards = new PowerMeter(CardsAt(battle.RecordedAtMs)).Cards;
+        var based = BaseBoard.From(battle, cards);
+        int[] Wins(BattleData b) => [.. Enumerable.Range(1, seeds).Select(k =>
+        {
+            try { return new Engine(b, cards, k).Run().Outcome == Outcome.PlayerWins ? 1 : 0; } catch { return -1; }
+        })];
+        var full = Wins(based);
+        var per = new List<object>();
+        foreach (var card in based.Cards.Where(c => c.IsPlayer && c.Section != "Stash" && c.Type is "Item" or "Skill"))
+        {
+            var b = JsonSerializer.Deserialize<BattleData>(JsonSerializer.Serialize(based))!;
+            var target = b.Cards.First(c => c.Id == card.Id);
+            if (card.Type == "Skill")
+            { target.Template = PowerMeter.BlankSkillTemplate; target.Name = "[blank]"; target.Enchant = null; target.Tags = []; target.HiddenTags = []; target.Attrs = []; }
+            else
+                b.Cards.Remove(target);
+            var w = Wins(b);
+            per.Add(new { card.Id, card.Name, card.Type, wins = w.Count(x => x == 1), errors = w.Count(x => x < 0), same = w.Zip(full).Count(z => z.First == z.Second) });
+        }
+        lock (rows)
+            rows.Add(new { line.Id, line.Run, line.Day, won = actual.PlayerWon, seeds, fullWins = full.Count(x => x == 1), fullErrors = full.Count(x => x < 0), cards = per, seconds = watch.Elapsed.TotalSeconds });
+        Console.WriteLine($"{line.Id[..4]} {watch.Elapsed.TotalSeconds:0}초");
+    });
+    File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }));
     return 0;
 }

@@ -693,6 +693,9 @@ public sealed class Engine
         if (entity is Player player && attribute == Attr.HealthMax && value != old)
         {
             // 최대 체력이 늘면 현재 체력도 같은 양만큼 는다.
+            var gain = Math.Min(value, player.V[Attr.Health] + Math.Max(0, value - old)) - player.V[Attr.Health];
+            if (gain > 0 && Frame >= 0)
+                Measured?.Invoke(player, "maxgain", gain);
             player.V[Attr.Health] = Math.Min(value, player.V[Attr.Health] + Math.Max(0, value - old));
         }
         return value != old;
@@ -763,7 +766,10 @@ public sealed class Engine
         if (absorbed > 0)
             SetVital(target, Attr.Shield, target.V[Attr.Shield] - absorbed, source);
         if (amount > absorbed)
+        {
+            Measured?.Invoke(target, "directHealth", amount - absorbed);
             SetVital(target, Attr.Health, target.V[Attr.Health] - (amount - absorbed), source);
+        }
         if (amount > 0)
             Raise(new GameEvent { Kind = "PlayerDamaged", Player = target, Source = source, Delta = amount });
     }
@@ -1060,12 +1066,18 @@ public sealed class Engine
             if (player.V[Attr.Shield] > 0 && burn < 2)
                 burn = 0;
             else if (player.V[Attr.Shield] <= 0)
+            {
+                Measured?.Invoke(player, "burnHealth", burn);
                 SetVital(player, Attr.Health, player.V[Attr.Health] - burn);
+            }
             else
             {
                 SetVital(player, Attr.Shield, player.V[Attr.Shield] - absorbed);
                 if (absorbed < burn / 2)
+                {
+                    Measured?.Invoke(player, "burnHealth", burn - (2 * absorbed));
                     SetVital(player, Attr.Health, player.V[Attr.Health] - (burn - (2 * absorbed)));
+                }
             }
             if (burn > 0)
                 SetVital(player, Attr.Burn, burn - Math.Max(1, (int)(burn * 0.03f)));

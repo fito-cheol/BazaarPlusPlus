@@ -12,9 +12,13 @@ import argparse, base64, json, os
 ap = argparse.ArgumentParser()
 ap.add_argument('data'); ap.add_argument('out')
 ap.add_argument('--runs'); ap.add_argument('--tenwin')
+ap.add_argument('--fights'); ap.add_argument('--div'); ap.add_argument('--cardwin')
 a = ap.parse_args()
 data = json.load(open(a.data, encoding='utf-8'))
 runs = json.load(open(a.runs, encoding='utf-8')) if a.runs else {}
+fights = {r['Id']: r for r in json.load(open(a.fights, encoding='utf-8'))['rows']} if a.fights else {}
+div = json.load(open(a.div, encoding='utf-8')) if a.div else {}
+cardwin = {r['Id']: r for r in json.load(open(a.cardwin, encoding='utf-8'))['rows']} if a.cardwin and os.path.exists(a.cardwin) else {}
 kit = open(os.path.expanduser('~/.claude/ui-kit/ui-kit.css'), encoding='utf-8').read()
 
 tenwin = None
@@ -79,7 +83,7 @@ if os.path.isdir(cards_dir):
         if foe:
             reach[n] = 'both' if own or any(x.startswith('All') for x in foe) else 'foe'
 
-payload = json.dumps(clean({'data': data, 'art': art, 'tenwin': tenwin, 'runs': runs, 'reach': reach}), ensure_ascii=False, allow_nan=False)
+payload = json.dumps(clean({'data': data, 'art': art, 'tenwin': tenwin, 'runs': runs, 'reach': reach, 'fights': fights, 'div': div, 'cardwin': cardwin}), ensure_ascii=False, allow_nan=False)
 payload = payload.replace('</', '<\\/')
 
 page = r'''<!DOCTYPE html>
@@ -115,6 +119,7 @@ table.pm th:first-child,table.pm td:first-child{text-align:left}
 <span class="uk-spacer"></span><span class="uk-muted uk-small" id="made"></span></div>
 <main class="uk-main">
 <div id="why" class="pm-fact"></div>
+<div id="fightTable" style="margin-bottom:8px"></div>
 <div id="fact" class="pm-lack ok"></div>
 <div id="lack" class="pm-lack"></div>
 <p class="uk-note uk-small">게임 밖에서만 쓰는 계산입니다(끝난 판의 기록만 씀). 실제 상대와 싸운 결과가 아니라, 정해진 허수아비와 싸웠을 때의 값입니다.
@@ -136,7 +141,31 @@ table.pm th:first-child,table.pm td:first-child{text-align:left}
 <script id="payload" type="application/json">''' + payload + r'''</script>
 <script>
 const P = JSON.parse(document.getElementById('payload').textContent);
-const D = P.data, ART = P.art, RUNS = P.runs || {}, REACH = P.reach || {};
+const D = P.data, ART = P.art, RUNS = P.runs || {}, REACH = P.reach || {}, FIGHTS = P.fights || {}, DIV = P.div || {}, CW = P.cardwin || {};
+// 실제 전투 재현(엔진, 시드 1)에서 쓰는 값
+function fightOf(b){ const f = FIGHTS[b.Id]; if (!f) return null;
+  const side = x => ({ start: x.start, end: x.end, direct: x.got.direct||0, burn: x.got.burn||0, poison: x.got.poison||0,
+    taken: (x.got.directHealth||0) + (x.got.burnHealth||0) + (x.got.poison||0), returned: (x.got.heal||0) + (x.got.regen||0) + (x.got.maxgain||0), blocked: x.got.absorbed||0 });
+  return { f, me: side(f.me), foe: side(f.foe), engineWon: f.outcome === 'PlayerWins' }; }
+function fightLine(b){
+  const x = fightOf(b); if (!x) return null;
+  const head = `${b.Day}일 ${b.won ? '이김' : '짐'}(${fmt(x.f.seconds)}초): `;
+  const d = DIV[b.Id.slice(0,4)];
+  const engineWon = d ? d.pred === '승' : x.engineWon; // 시드 여럿의 예측(score)이 있으면 그것으로
+  if (engineWon !== b.won) return head + '재현이 기록과 달라 까닭을 말할 수 없음';
+  const [w, l] = b.won ? [x.me, x.foe] : [x.foe, x.me];
+  const who = b.won ? ['내가', '상대'] : ['상대가', '내'];
+  const dealt = l.direct + l.burn + l.poison, main = [['직접 피해', l.direct], ['화상', l.burn], ['독', l.poison]].sort((a, c) => c[1] - a[1])[0];
+  const wl = w.direct + w.burn + w.poison;
+  if (w.returned > 0 && w.returned / Math.max(1, w.start) > dealt / Math.max(1, l.start))
+    return head + `${who[0]} 체력을 ${fmt(w.returned,0)}만큼 되돌려 ${who[1]} 피해(${fmt(wl,0)})를 버텼습니다`;
+  return head + `${who[0]} ${fmt(x.f.seconds)}초 동안 피해 ${fmt(dealt,0)}(주로 ${main[0]})를 주어 먼저 쓰러뜨렸습니다`;
+}
+function divNote(b){ const d = DIV[b.Id.slice(0,4)]; if (!d) return '기록 대조 자료 없음';
+  return d.diverge == null ? '끝까지 기록과 같음' : d.diverge === 0 ? '처음부터 기록과 다름(추정)' : `${fmt(d.diverge/20,0)}초까지는 기록과 같음, 그 뒤는 추정`; }
+function fightTable(b){ const x = fightOf(b); if (!x) return '';
+  const row = (n, k) => `<tr><td>${n}</td><td>${fmt(x.me[k],0)}</td><td>${fmt(x.foe[k],0)}</td></tr>`;
+  return `<table class="pm" style="max-width:520px"><tr><th>실제 전투 재현(${divNote(b)})</th><th>나</th><th>상대</th></tr>${row('시작 체력','start')}${row('받은 직접 피해','direct')}${row('받은 화상','burn')}${row('받은 독','poison')}${row('막은 양(방어막)','blocked')}${row('되돌린 체력(회복·재생·최대 체력 증가)','returned')}${row('끝 체력','end')}</table>`; }
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt = (x, d=1) => x == null || isNaN(x) ? '-' : (Math.abs(+x) < 0.5*Math.pow(10,-d) ? 0 : +x).toLocaleString('ko-KR', {minimumFractionDigits:d, maximumFractionDigits:d});
@@ -210,8 +239,8 @@ function dayCharts(b){
   const ok = D.battles.filter(x => !x.sides.me.result.Error && !x.sides.foe.result.Error);
   const faster = x => { const tm = killAt(x.sides.me.result.damage, x.sides.foe.health), tf = killAt(x.sides.foe.result.damage, x.sides.me.health); return tf != null && (tm == null || tf < tm / 1.2); };
   const lostN = ok.filter(x => !x.won), wonN = ok.filter(x => x.won);
-  $('lossNote').innerHTML = bs.filter(x => !x.won).map(x => esc(reason(x))).join('<br>') +
-    `<br><span class="uk-muted">이 비교는 까닭이 아니라 관련 있는 값입니다. 끝난 판 전체에서 「상대가 더 빨리 깎는 보드」였던 날은 진 ${lostN.length}번 중 ${lostN.filter(faster).length}번, 이긴 ${wonN.length}번 중 ${wonN.filter(faster).length}번입니다.</span>`;
+  $('lossNote').innerHTML = bs.filter(x => !x.won).map(x => esc(fightLine(x) ?? reason(x))).join('<br>') + '<br>' + bs.filter(x => !x.won).map(x => esc(reason(x))).join('<br>') +
+    `<br><span class="uk-muted">위 줄은 실제 전투를 엔진으로 재현한 결과이고, 아래 줄은 허수아비 기준 「다 깎는 시간」 비교입니다. 허수아비 비교는 까닭이 아니라 관련 있는 값이며, 상대의 회복·피해처럼 내 행동에 반응하는 카드는 허수아비로 덜 재집니다. 끝난 판 전체에서 「상대가 더 빨리 깎는 보드」였던 날은 진 ${lostN.length}번 중 ${lostN.filter(faster).length}번, 이긴 ${wonN.length}번 중 ${wonN.filter(faster).length}번입니다.</span>`;
 }
 function killAt(c, hp){ // 누적 곡선이 hp에 닿는 초(30초 안), 못 닿으면 null
   for (let t=1;t<c.length;t++) if (c[t] >= hp) return t-1 + (hp-c[t-1])/Math.max(1e-9, c[t]-c[t-1]);
@@ -232,7 +261,8 @@ function draw(){
   const b = D.battles.find(x => x.Id === $('day').value); const me = b.sides.me, r = me.result, p = pr(b.Day);
   dayCharts(b);
   const base = foesNear(b.Day);
-  $('why').textContent = reason(b);
+  $('why').textContent = fightLine(b) ?? reason(b);
+  $('fightTable').innerHTML = fightTable(b);
   $('basis').textContent = `${b.Day}일 기록 상대 ${base.n}건` + (base.w ? ` (5건 미만이라 ${b.Day-base.w}~${b.Day+base.w}일 ${base.pool.length}건으로 넓힘, 표본 부족)` : '');
   if (r.Error){ $('fact').textContent = '이 날 보드는 계산할 수 없는 효과가 있어 재지 못했습니다: ' + r.Error; $('lack').textContent=''; ['meters','curve','skills','items'].forEach(k=>$(k).innerHTML=''); return; }
   // 맨 위: 자료가 충분한 사실(가장 큰 카드 한 장이 막히면 남는 피해)
@@ -300,8 +330,10 @@ function draw(){
       : `<div class="uk-small">방어(30초 남은 체력) ${contribText(scaled(c.Health30,100), '%p', 0)}</div><div class="pm-bar def" style="width:${w(c.Health30, maxH)}%"></div>`;
     const disLine = noDisrupt ? '' : `<div class="uk-small">방해 ${contribText(scaled(c.FireReduction,100), '%p', 1)}</div><div class="pm-bar dis" style="width:${w(c.FireReduction, maxF)}%"></div>`;
     const virt = c.Name === 'Virtuoso' ? '<div class="uk-small pm-unk">방어를 깎는 까닭 미확인</div>' : '';
+    const cw = CW[b.Id] && CW[b.Id].cards.find(z => z.Id === c.Id);
+    const winLine = cw ? `<div class="uk-small"><b>실제 상대와의 전투에서 ${c.Type === 'Skill' ? '빈 스킬로 바꾸면' : '빼면'} 이긴 횟수 ${CW[b.Id].fullWins} → ${cw.wins} / ${CW[b.Id].seeds}</b>${cw.same === CW[b.Id].seeds ? ' (시드마다 결과가 같음)' : ''}</div>` : '';
     const reachNote = REACH[c.Name] === 'both' ? '<div class="uk-small pm-warn">상대에게도 걸리는 효과: 내 쪽에 주는 변화만 쟀고, 상대 것을 줄이거나 바꾸는 이득은 재지 않음</div>' : '';
-    return `<div class="pm-card">${img}<div style="flex:1"><b>${esc(c.Name)}</b>
+    return `<div class="pm-card">${img}<div style="flex:1"><b>${esc(c.Name)}</b>${winLine}<div class="uk-small uk-muted">참고: 허수아비 기준</div>
       <div class="uk-small">공격(20초 피해) ${contribText(c.Damage20, '', 0)}</div><div class="pm-bar" style="width:${w(c.Damage20, maxA)}%"></div>
       ${defLine}${disLine}${virt}${reachNote}</div></div>`; };
   const order = list => list.sort((x,y) => (x.Damage20?.Mean ?? 0) - (y.Damage20?.Mean ?? 0));
