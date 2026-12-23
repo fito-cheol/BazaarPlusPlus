@@ -932,18 +932,65 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     public bool FlipLog { get; init; } = Knob("RUNAI_FLIPLOG", 0) == 1;
     public static readonly System.Collections.Concurrent.ConcurrentQueue<string> FlipRecords = new();
 
+    public static int FlipScreens, FlipTaken;
+
     private void FlipCheck(RunState s, IReadOnlyList<GameAction> legal, GameAction chosen)
     {
-        bool Lasting(GameAction a) => a.Kind is "Pick" or "Buy" && a.Index >= 0 && a.Index < s.Offers.Count && s.Offers[a.Index].Kind is "Skill" or "Enchant";
-        if (s.Phase is not (Phase.Pick or Phase.Shop) || Lasting(chosen))
+        if (s.Phase is not (Phase.Pick or Phase.Shop))
             return;
+        // 스킬·인챈트를 얻는 후보: 진열의 스킬·인챈트, 또는 고르면 스킬·인챈트 진열이 열리거나 스킬·인챈트가 바로 생기는 단계(2026-12-23 넓힘).
+        var after = new Dictionary<GameAction, RunState>();
+        RunState Applied(GameAction a)
+        {
+            if (!after.TryGetValue(a, out var c))
+            {
+                c = s.Clone();
+                rules.Apply(c, a, NoFight.Instance, new Random(1));
+                after[a] = c;
+            }
+            return c;
+        }
+        static int Enchants(RunState r) => r.Items.Count(i => i.Enchant != null);
+        bool OpensLasting(RunState c) => c.Phase is Phase.Pick or Phase.Shop && c.Offers.Any(o => o.Kind is "Skill" or "Enchant");
+        bool Lasting(GameAction a)
+        {
+            if (a.Kind is not ("Pick" or "Buy") || a.Index < 0 || a.Index >= s.Offers.Count)
+                return false;
+            if (s.Offers[a.Index].Kind is "Skill" or "Enchant")
+                return true;
+            var c = Applied(a);
+            return c.Skills.Count > s.Skills.Count || Enchants(c) > Enchants(s) || OpensLasting(c) && Opened(s, a, c);
+        }
         var alts = legal.Where(Lasting).ToList();
         if (alts.Count == 0)
             return;
+        Interlocked.Increment(ref FlipScreens);
+        if (Lasting(chosen))
+        {
+            Interlocked.Increment(ref FlipTaken);
+            return;
+        }
         double?[] Values(GameAction a)
         {
-            var c = s.Clone();
-            rules.Apply(c, a, NoFight.Instance, new Random(1));
+            var c = Applied(a);
+            // 스킬·인챈트 진열이 열리면 그 진열에서 날짜별로 가장 나은 하나를 고른 값으로 잰다.
+            if (OpensLasting(c) && c.Offers.Count > 0)
+            {
+                var best = new double?[3];
+                for (var i = 0; i < c.Offers.Count; i++)
+                {
+                    if (c.Offers[i].Kind is not ("Skill" or "Enchant"))
+                        continue;
+                    var t = c.Clone();
+                    rules.Apply(t, new GameAction(c.Free ? "Pick" : "Buy", i), NoFight.Instance, new Random(1));
+                    double?[] v = [EvaluateAt(t, 0), EvaluateAt(t, 2), EvaluateAt(t, 4)];
+                    for (var k = 0; k < 3; k++)
+                        if (v[k] is { } x && (best[k] == null || x > best[k]))
+                            best[k] = x;
+                }
+                if (best.All(b => b != null))
+                    return best;
+            }
             return [EvaluateAt(c, 0), EvaluateAt(c, 2), EvaluateAt(c, 4)];
         }
         var mine = Values(chosen);

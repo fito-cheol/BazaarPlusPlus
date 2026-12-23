@@ -115,6 +115,7 @@ switch (args.FirstOrDefault())
             var flipDir = Path.Combine(local, "fliplog");
             Directory.CreateDirectory(flipDir);
             File.WriteAllLines(Path.Combine(flipDir, Path.GetFileName(path)), LookaheadAgent.FlipRecords);
+            Console.WriteLine($"스킬·인챈트를 얻을 수 있던 화면 {LookaheadAgent.FlipScreens}, 얻는 쪽을 고름 {LookaheadAgent.FlipTaken}");
         }
         // 앞보기 평가 전투와 실제 전투를 합친 계산 불가 이유.
         PrintUnknown();
