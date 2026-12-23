@@ -77,6 +77,9 @@ public sealed class RunState
     /// <summary>판 시드(상대 넓히기에서 날마다 같은 상대를 고르는 데 씀).</summary>
     public int RunSeed { get; set; }
     public int HealthMax { get; set; }
+
+    /// <summary>그날 끝까지만 늘어난 최대 체력(예: Relax 「그날 동안 최대 체력 10%」). 날이 바뀌면 HealthMax에서 뺀다.</summary>
+    public int DayHealthMax { get; set; }
     public List<Card> Items { get; set; } = [];
     public List<Card> Skills { get; set; } = [];
 
@@ -92,6 +95,10 @@ public sealed class RunState
     /// <summary>판 밖 카드 효과 실행 수, 그중 못 푼 부분이 있던 수(추정 비율), 빈칸이 없어 못 받은 카드 수.</summary>
     public int EffectsRun { get; set; }
     public int EffectsEstimated { get; set; }
+
+    /// <summary>판 밖 효과의 발동 시도 수와, 그중 못 푼 부분이 하나라도 있던 시도 수(조건 3의 분자·분모).</summary>
+    public int EffectsTried { get; set; }
+    public int EffectsUnsolvedTries { get; set; }
 
     /// <summary>이 판에서 못 푼 카드 효과의 이유별 횟수(앞보기 복사본은 따로 센다, 2026-12-23).</summary>
     public Dictionary<string, int> EstimatedWhy { get; set; } = [];

@@ -384,6 +384,9 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         s.Phase = Phase.Choice;
         s.Encounter = null;
         s.PickSource = null;
+        // 고르기 화면 없이 끝난 만남의 남은 경험치(EndSelection을 거치지 않은 경우).
+        s.Xp += s.PendingXp;
+        s.PendingXp = 0;
         s.RerollQuery = null;
         if (s.Hour >= 5)
         {
@@ -484,6 +487,8 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             s.Hour = 0;
             foreach (var item in s.Items)
                 item.DayBonus.Clear();
+            s.HealthMax -= s.DayHealthMax;
+            s.DayHealthMax = 0;
             s.Gold += s.Income;
             // 근거: 기록에서 날이 바뀌는 응답 50건 모두 「시간 변경」 없이 「날짜 변경」만 온다. 날짜 시작만 발동한다.
             FireOwned(s, DayStarted, rng);
@@ -637,7 +642,8 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     private void RunStep(RunState s, string stepId, Random rng)
     {
         var def = data.Card(stepId);
-        s.Xp += Int(def, "ExperienceAwardUponSelection");
+        // 단계 경험치도 만남이 끝날 때 준다(2026-12-23): 기록에서 Feed It·Play it Some Music·Lost Crate (Return It)를 고른 응답에는 경험치가 0이었다.
+        s.PendingXp += Int(def, "ExperienceAwardUponSelection");
         var pendingBefore = s.Pending.Count;
         RunAbilities(s, def, "TTriggerOnCardSelected", rng);
         // 단계가 연 아이템·스킬 화면은 무료다(2026-12-23): 기록에서 단계를 고른 뒤 열린 화면 19번이 모두 free였다
@@ -827,7 +833,11 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                         RunAction(s, x, rng);
                 break;
             case "TActionPlayerModifyAttribute":
-                var amount = Value(action.GetProperty("Value"), rng);
+                var amount = GameData.Str(action.GetProperty("Value"), "$type") == "TReferenceValuePlayerAttributeUnscaled"
+                    ? PlayerNumber(s, action.GetProperty("Value"), x => GameData.Str(x, "$type") == "TFixedValue" ? x.GetProperty("Value").GetDouble() : null) is { } pv
+                        ? (int)Math.Round(pv, MidpointRounding.AwayFromZero)
+                        : Unknown(s, "플레이어 값 참조")
+                    : Value(action.GetProperty("Value"), rng);
                 if (GameData.Str(action, "Operation") == "Subtract")
                     amount = -amount;
                 else if (GameData.Str(action, "Operation") is not ("Add" or ""))
@@ -841,7 +851,11 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                     case "Income": s.Income += amount; break;
                     case "Experience": s.Xp += amount; break;
                     case "Prestige": s.Prestige = Math.Min(StartPrestige, s.Prestige + amount); break;
-                    case "HealthMax": s.HealthMax += amount; break;
+                    case "HealthMax":
+                        s.HealthMax += amount;
+                        if (IsUntilEndOfDay(action))
+                            s.DayHealthMax += amount;
+                        break;
                     default: Spawner.Count("player attr " + GameData.Str(action, "AttributeType")); break;
                 }
                 break;
@@ -909,7 +923,9 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     {
         s.Offers = [];
         s.RerollQuery = null;
-        if (s.PendingXp != 0)
+        // 보류 고르기(단계가 연 스킬 화면 등)가 남아 있으면 그것까지 끝난 뒤 준다(2026-12-23):
+        // 기록 Feed It → 스킬 고르기에서 단계 응답 경험치 0, 스킬을 고른 응답에서 올랐다.
+        if (s.PendingXp != 0 && s.Pending.Count == 0)
         {
             // 만남이 끝날 때 경험치를 주고, 레벨업 고르기는 그 뒤에 연다(기록 Encounter → LevelUp 순서).
             s.Xp += s.PendingXp;
@@ -924,6 +940,9 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     {
         if (s.Phase == Phase.Done)
             return;
+        // 고르기 화면이 끝날 때마다 레벨을 확인한다(2026-12-23): 기록에서 전리품을 고르는 응답에 레벨이 오른 것이 9번(경험치는 그대로),
+        // 가상 판은 그때 확인하지 않아 레벨·최대 체력이 늦었다. 레벨업 고르기는 남은 보상 뒤에 열린다(CheckLevel이 뒤에 붙임).
+        CheckLevel(s, rng);
         while (s.Pending.Count > 0)
         {
             var p = s.Pending[0];
@@ -942,14 +961,65 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         OpenChoice(s, rng);
     }
 
+    private static int Unknown(RunState s, string why)
+    {
+        Spawner.Count(why);
+        return 0;
+    }
+
+    internal static bool IsUntilEndOfDay(JsonElement action) =>
+        action.TryGetProperty("Duration", out var d) && d.ValueKind == JsonValueKind.Object && GameData.Str(d, "DurationType") == "UntilEndOfDay";
+
+    /// <summary>
+    /// 플레이어 능력치 참조 값(TReferenceValuePlayerAttributeUnscaled, 대상 Player): 지금 값에 Modifier를 적용한다.
+    /// 예) Relax 최대 체력 × 0.1, Snack Time 레벨 × 20, Wishful Drinking 최대 체력 × (Custom_0 × 0.01). ShouldRound면 반올림.
+    /// 모르는 능력치·대상이면 null(못 푼 효과).
+    /// </summary>
+    internal static double? PlayerNumber(RunState s, JsonElement v, Func<JsonElement, double?> resolve)
+    {
+        if (!v.TryGetProperty("Target", out var t) || GameData.Str(t, "$type") != "TTargetPlayerAbsolute" || GameData.Str(t, "TargetMode") != "Player")
+            return null;
+        double? b = GameData.Str(v, "AttributeType") switch
+        {
+            "HealthMax" => s.HealthMax,
+            "Level" => s.Level,
+            "Gold" => s.Gold,
+            "Income" => s.Income,
+            "Prestige" => s.Prestige,
+            _ => null,
+        };
+        return b is { } x ? Modify(x, v, resolve) : null;
+    }
+
+    /// <summary>값의 Modifier(Multiply·Add)를 적용한다. Modifier 값은 resolve로 푼다. ShouldRound면 반올림(0.5는 올림).</summary>
+    internal static double? Modify(double x, JsonElement v, Func<JsonElement, double?> resolve)
+    {
+        if (!v.TryGetProperty("Modifier", out var m) || m.ValueKind != JsonValueKind.Object)
+            return x;
+        if (!m.TryGetProperty("Value", out var mv) || resolve(mv) is not { } by)
+            return null;
+        double? r = GameData.Str(m, "ModifyMode") switch
+        {
+            "Multiply" => x * by,
+            "Add" => x + by,
+            _ => null,
+        };
+        return r is { } y && m.TryGetProperty("ShouldRound", out var sr) && sr.ValueKind == JsonValueKind.True ? Math.Round(y, MidpointRounding.AwayFromZero) : r;
+    }
+
+    private static int LevelHealth(int level) =>
+        HealthByLevel[Math.Clamp(level, 0, HealthByLevel.Length - 1)]
+        + (level >= HealthByLevel.Length ? (level - HealthByLevel.Length + 1) * 1000 : 0);
+
     public void CheckLevel(RunState s, Random rng)
     {
         while (s.Xp >= XpPerLevel)
         {
             s.Xp -= XpPerLevel;
             s.Level++;
-            s.HealthMax = Math.Max(s.HealthMax, HealthByLevel[Math.Min(s.Level, HealthByLevel.Length - 1)]
-                + (s.Level >= HealthByLevel.Length ? (s.Level - HealthByLevel.Length + 1) * 1000 : 0));
+            // 레벨 표 값의 차이만큼 더한다(2026-12-23): 판 밖 효과로 오른 최대 체력이 레벨업 뒤에도 남는다.
+            // 기록 2020bf00#55 2160→2660(+500, 표 2100→2600), 전에는 표 값 2600으로 맞춰 오른 60이 사라졌다.
+            s.HealthMax += Math.Max(0, LevelHealth(s.Level) - LevelHealth(s.Level - 1));
             // level_ups 표의 N번은 N레벨에서 N+1레벨로 오를 때의 보상이다.
             // 근거: 기록 레벨업 화면에서 표 2번(Chef Brolin)은 Lv3, 3번(B1&B2·Silver item)은 Lv4, 4번(Argenta)은 Lv5에 나온다.
             if (data.LevelUps.TryGetValue(s.Level - 1, out var lu) && lu.TryGetProperty("Rewards", out var rewards))

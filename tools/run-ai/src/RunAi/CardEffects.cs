@@ -47,10 +47,17 @@ public sealed partial class Rules
                     continue;
                 if (where == "StashOnly" && card.Section != "Stash")
                     continue;
-                if (!PlayerPrerequisites(a, s, card))
-                    continue;
-                s.EffectsRun++;
-                RunCardAction(s, card, a.GetProperty("Action"), rng);
+                // 조건 3의 분모(2026-12-23): 발동 시도 = 트리거·자리가 맞은 능력 하나. 그 시도 안에서(조건 판정 포함)
+                // 못 푼 것이 하나라도 있으면 못 푼 시도 1번으로 센다. EffectsEstimated는 못 푼 부분 수라 시도 수보다 클 수 있다.
+                s.EffectsTried++;
+                var estimatedBefore = s.EffectsEstimated;
+                if (PlayerPrerequisites(a, s, card))
+                {
+                    s.EffectsRun++;
+                    RunCardAction(s, card, a.GetProperty("Action"), rng);
+                }
+                if (s.EffectsEstimated > estimatedBefore)
+                    s.EffectsUnsolvedTries++;
             }
         }
     }
@@ -250,7 +257,11 @@ public sealed partial class Rules
                     case "Income": s.Income += v; break;
                     case "Experience": s.Xp += v; break;
                     case "Prestige": s.Prestige = Math.Min(StartPrestige, s.Prestige + v); break;
-                    case "HealthMax": s.HealthMax += v; break;
+                    case "HealthMax":
+                        s.HealthMax += v;
+                        if (Rules.IsUntilEndOfDay(action))
+                            s.DayHealthMax += v;
+                        break;
                     default: Estimated(s, "플레이어 속성 " + GameData.Str(action, "AttributeType")); break;
                 }
                 return;
@@ -462,12 +473,18 @@ public sealed partial class Rules
     }
 
     /// <summary>카드 문맥이 있는 값: 고정·범위·카드 속성 참조(곱하기·더하기 보정). 못 풀면 null.</summary>
-    private int? CardValue(RunState s, Card card, JsonElement v)
+    private int? CardValue(RunState s, Card card, JsonElement v) =>
+        CardNumber(s, card, v) is { } x ? (int)Math.Round(x, MidpointRounding.AwayFromZero) : null;
+
+    /// <summary>카드 효과의 값: 고정값, 자기 카드 능력치, 플레이어 능력치 참조(Modifier 안의 값도 같은 방법으로 푼다).</summary>
+    private double? CardNumber(RunState s, Card card, JsonElement v)
     {
         switch (GameData.Str(v, "$type"))
         {
             case "TFixedValue":
-                return (int)v.GetProperty("Value").GetDouble();
+                return v.GetProperty("Value").GetDouble();
+            case "TReferenceValuePlayerAttributeUnscaled":
+                return Rules.PlayerNumber(s, v, x => CardNumber(s, card, x));
             case "TReferenceValueCardAttribute":
             {
                 if (GameData.Str(v.GetProperty("Target"), "$type") != "TTargetCardSelf")
@@ -477,21 +494,7 @@ public sealed partial class Rules
                     ? SellPrice(card)
                     : data.TierAttributes(card.Template, card.Tier).TryGetValue(name, out var a) ? a
                     : v.TryGetProperty("DefaultValue", out var d) && d.ValueKind == JsonValueKind.Number ? d.GetDouble() : 0;
-                if (v.TryGetProperty("Modifier", out var m) && m.ValueKind == JsonValueKind.Object)
-                {
-                    var by = m.TryGetProperty("Value", out var mv) && GameData.Str(mv, "$type") == "TFixedValue" ? mv.GetProperty("Value").GetDouble() : double.NaN;
-                    if (double.IsNaN(by))
-                        return null;
-                    baseValue = GameData.Str(m, "ModifyMode") switch
-                    {
-                        "Multiply" => baseValue * by,
-                        "Add" => baseValue + by,
-                        _ => double.NaN,
-                    };
-                    if (double.IsNaN(baseValue))
-                        return null;
-                }
-                return (int)Math.Round(baseValue);
+                return Rules.Modify(baseValue, v, x => CardNumber(s, card, x));
             }
             default:
                 return null;
