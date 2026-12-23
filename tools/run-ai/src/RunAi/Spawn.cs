@@ -39,8 +39,12 @@ public sealed class Spawner(GameData data)
                 continue;
             }
             var candidates = Candidates(g, run, queryBehaviors);
+            // 만남 단계 카드는 늘 영웅을 본다(2026-12-23): A Strange Mushroom의 Brew a Potion(Mak)·Share It With a Friend(Vanessa·Dooley·Karnok)는
+            // 다른 영웅 기록 화면에 없었다(기록 3개, 가상 5개). 설명에도 「(if you are Mak)」처럼 적혀 있다.
             if (HeroCardsOnly)
                 candidates = candidates.Where(c => HeroCard(c, run)).ToList();
+            else
+                candidates = candidates.Where(c => GameData.Str(data.Card(c), "Type") != "EncounterStep" || HeroCard(c, run)).ToList();
             if (sequentialTotal && candidates.Count == 0)
                 continue;
             var groupLimit = Fixed(g, "Limit") ?? (IsIdList(g) ? candidates.Count : singleGroup ? limit!.Value : 1);
