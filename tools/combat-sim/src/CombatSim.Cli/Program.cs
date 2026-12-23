@@ -38,6 +38,8 @@ switch (args.FirstOrDefault())
         return Fresh();
     case "tenwin":
         return RunTenWin(args[1], args[2], args[3], int.Parse(args[4]));
+    case "shopcf2":
+        return ShopCf2(args[1], args[2], args[3], args.Length > 4 && args[4] == "base");
     case "shopcf":
         return ShopCf(args[1], args[2]);
     case "mergewin":
@@ -1146,6 +1148,145 @@ int ShopCf(string specPath, string outPath)
             seq = t.GetProperty("seq").GetInt32(), encounter = t.GetProperty("encounter").GetString(), battle = bid, gold, fullWins = full.Count(x => x.Win == 1),
             candidates = cands, repackWins = repack.Count(x => x.Win == 1), handInfo, bought, boughtValue = boughtVal, unsolved, seconds = watch.Elapsed.TotalSeconds });
         Console.WriteLine($"{t.GetProperty("run").GetString()} {t.GetProperty("day").GetInt32()}일 {t.GetProperty("seq").GetInt32()} 후보 {cands.Count} {watch.Elapsed.TotalSeconds:0}초");
+    });
+    File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals, WriteIndented = true }));
+    return 0;
+}
+
+
+// 둘째 잣대: 산 카드를 뺀 다음 전투 보드에서 출발해, 후보(산 카드 포함)를 같은 방법으로 넣고
+// dev·extra 기록 상대 중 날짜가 하루(모자라면 이틀) 안쪽인 상대 모두와 싸운 평균 이긴 비율을 낸다. 게임 밖 전용.
+int ShopCf2(string specPath, string poolPath, string outPath, bool baseOnly)
+{
+    var spec = JsonDocument.Parse(File.ReadAllText(specPath)).RootElement.EnumerateArray().ToList();
+    var pool = JsonDocument.Parse(File.ReadAllText(poolPath)).RootElement.EnumerateArray()
+        .Select(x => (id: x.GetProperty("id").GetString()!, run: x.GetProperty("run").GetString(), day: x.GetProperty("day").GetInt32())).ToList();
+    var rows = new List<object>();
+    string[] tiers = ["Bronze", "Silver", "Gold", "Diamond", "Legendary"];
+    int W(string size) => size switch { "Large" => 3, "Medium" => 2, _ => 1 };
+    var based = new Dictionary<string, BattleData>();
+    var cardSets = new Dictionary<string, JsonElement>();
+    BattleData Based(string id)
+    {
+        lock (based)
+        {
+            if (based.TryGetValue(id, out var b)) return b;
+            var (battle, _) = Load(id);
+            var cs = new PowerMeter(CardsAt(battle.RecordedAtMs)).Cards;
+            cardSets[id] = cs;
+            return based[id] = BaseBoard.From(battle, cs);
+        }
+    }
+    Parallel.ForEach(spec, new ParallelOptions { MaxDegreeOfParallelism = int.Parse(Environment.GetEnvironmentVariable("POWER_THREADS") ?? "4") }, t =>
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var run = t.GetProperty("run").GetString()!; var day = t.GetProperty("day").GetInt32();
+        var bid = t.GetProperty("battle").GetString()!;
+        var me = Based(bid); JsonElement cards; lock (based) cards = cardSets[bid];
+        var foes = pool.Where(f => Math.Abs(f.day - day) <= 1).ToList(); var window = 1;
+        if (foes.Count < 5) { foes = pool.Where(f => Math.Abs(f.day - day) <= 2).ToList(); window = 2; }
+        object Head(object? extra) => new { run, day, hour = t.GetProperty("hour").GetInt32(), seq = t.GetProperty("seq").GetInt32(), battle = bid, extra };
+        if (foes.Count < 5) { lock (rows) rows.Add(new { head = Head(null), skip = $"상대 {foes.Count}명(이틀 안쪽)" }); return; }
+        var foeBoards = foes.Select(f => (f, b: Based(f.id))).ToList();
+        var per = Math.Max(3, (int)Math.Ceiling(90.0 / foes.Count));
+        BattleData Versus(BattleData mine, BattleData foe)
+        {
+            var b = JsonSerializer.Deserialize<BattleData>(JsonSerializer.Serialize(mine))!;
+            b.Cards.RemoveAll(c => !c.IsPlayer);
+            foreach (var c in foe.Cards.Where(c => !c.IsPlayer))
+            {
+                var x = JsonSerializer.Deserialize<CardData>(JsonSerializer.Serialize(c))!; x.Id = "foe_" + x.Id; b.Cards.Add(x);
+            }
+            b.Opponent = new(foe.Opponent); b.OpponentHero = foe.OpponentHero; b.OpponentAttrsAreBase = foe.OpponentAttrsAreBase;
+            return b;
+        }
+        // (상대 번호, 시드) 목록: 재기는 상대마다 per개, 고르기는 상대를 돌아가며 10개
+        var measure = foeBoards.SelectMany((fb, i) => Enumerable.Range(1, per).Select(k => (i, k))).ToList();
+        var pick = Enumerable.Range(0, 10).Select(n => (n % foeBoards.Count, 101 + n)).ToList();
+        int[] Play(BattleData mine, List<(int i, int k)> plan)
+        {
+            var vs = new Dictionary<int, BattleData>();
+            return [.. plan.Select(p =>
+            {
+                if (!vs.TryGetValue(p.i, out var b)) vs[p.i] = b = Versus(mine, foeBoards[p.i].b);
+                try { return new Engine(b, cards, p.k).Run().Outcome == Outcome.PlayerWins ? 1 : 0; } catch { return -1; }
+            })];
+        }
+        double Rate(int[] r) { var ok = r.Where(x => x >= 0).ToList(); return ok.Count == 0 ? double.NaN : ok.Average(); }
+        List<CardData> Hand(BattleData b) => [.. b.Cards.Where(c => c.IsPlayer && c.Section == "Hand" && c.Type == "Item").OrderBy(c => c.Socket)];
+        bool Free(IEnumerable<CardData> items, int st, int w) => st >= 0 && st + w <= 10 && items.All(c => c.Socket + W(c.Size) <= st || st + w <= c.Socket);
+        // 출발 보드: 산 카드를 모두 뺀다(목록 순서는 그대로)
+        var boughtT = t.TryGetProperty("bought", out var bb) && bb.ValueKind == JsonValueKind.String && bb.GetString() is { Length: > 0 } bs ? new[] { bs } : [];
+        var start = JsonSerializer.Deserialize<BattleData>(JsonSerializer.Serialize(me))!;
+        var removed = start.Cards.Select((c, i) => (c, i)).Where(x => x.c.IsPlayer && x.c.Section == "Hand" && boughtT.Contains(x.c.Template)).ToList();
+        start.Cards.RemoveAll(c => removed.Any(r => r.c == c));
+        var startRes = Play(start, measure);
+        var foeInfo = foes.Select(f => new { f.id, f.day, sameRun = f.run == run }).ToList();
+        int? selfCheck = null;
+        if (removed.Count > 0)
+        {
+            // 같은 카드를 같은 자리, 같은 목록 순서로 다시 넣으면 원래 보드와 같아야 한다
+            var back = JsonSerializer.Deserialize<BattleData>(JsonSerializer.Serialize(start))!;
+            foreach (var (c, i) in removed.OrderBy(r => r.i)) back.Cards.Insert(i, JsonSerializer.Deserialize<CardData>(JsonSerializer.Serialize(c))!);
+            var a = Play(back, measure); var o = Play(me, measure);
+            selfCheck = a.Zip(o).Count(z => z.First != z.Second);
+        }
+        if (baseOnly)
+        {
+            lock (rows) rows.Add(new { head = Head(null), foes = foeInfo, window, per, startRate = Rate(startRes), startAll = startRes.All(x => x == 1) || startRes.All(x => x == 0), selfCheck, boughtRemoved = removed.Count });
+            Console.WriteLine($"{run} {day}일 {watch.Elapsed.TotalSeconds:0}초");
+            return;
+        }
+        var gold = t.GetProperty("gold").GetInt32(); var handNow = Hand(start);
+        var cands = new List<object>();
+        var items = t.GetProperty("shop").EnumerateArray().Select(x => (tpl: x.GetProperty("template").GetString()!, tier: x.GetProperty("tier").GetString()!, price: x.GetProperty("price").GetInt32(), name: x.GetProperty("name").GetString()!, bought: false)).Where(x => x.price <= gold).ToList();
+        foreach (var r in removed) if (!items.Any(x => x.tpl == r.c.Template)) items.Add((r.c.Template, r.c.Tier, 0, r.c.Name, true));
+        foreach (var it in items)
+        {
+            if (!cards.TryGetProperty(it.tpl, out var def) || def.GetProperty("Type").GetString() != "Item") { cands.Add(new { it.name, it.tier, it.price, skip = "아이템 정의 없음" }); continue; }
+            var rm = removed.FirstOrDefault(r => r.c.Template == it.tpl);
+            CardData Make()
+            {
+                if (rm.c != null) { var x = JsonSerializer.Deserialize<CardData>(JsonSerializer.Serialize(rm.c))!; return x; }
+                var attrs = new Dictionary<string, int>();
+                foreach (var name in tiers.TakeWhile(x => x != it.tier).Append(it.tier))
+                    if (def.GetProperty("Tiers").TryGetProperty(name, out var step) && step.TryGetProperty("Attributes", out var at))
+                        foreach (var x in at.EnumerateObject()) attrs[x.Name] = (int)x.Value.GetDouble();
+                return new() { Id = "cf_" + it.tpl[..8], Template = it.tpl, Name = def.GetProperty("InternalName").GetString()!, Type = "Item", IsPlayer = true, Section = "Hand",
+                    Size = def.GetProperty("Size").GetString()!, Tier = it.tier, Tags = [.. Compiler.Strings(def, "Tags")], HiddenTags = [.. Compiler.Strings(def, "HiddenTags")],
+                    Heroes = [.. Compiler.Strings(def, "Heroes")], Attrs = attrs, AttrsAreBase = true };
+            }
+            var size = def.GetProperty("Size").GetString()!;
+            BattleData Place(IEnumerable<string> drop, int st)
+            {
+                var b = JsonSerializer.Deserialize<BattleData>(JsonSerializer.Serialize(start))!;
+                b.Cards.RemoveAll(c => drop.Contains(c.Id));
+                var m = Make(); m.Socket = st;
+                // 산 카드를 원래 자리에 넣을 때는 원래 목록 순서로
+                var idx = rm.c != null && st == rm.c.Socket && !drop.Any() ? Math.Min(rm.i, b.Cards.Count) : b.Cards.Count;
+                b.Cards.Insert(idx, m);
+                return b;
+            }
+            var options = new List<(string how, BattleData b)>();
+            for (var st = 0; st + W(size) <= 10; st++) if (Free(handNow, st, W(size))) options.Add(($"{st}번 칸", Place([], st)));
+            if (options.Count == 0)
+                for (var i = 0; i < handNow.Count; i++)
+                    for (var len = 1; len <= 2 && i + len <= handNow.Count; len++)
+                    {
+                        var gone = handNow.Skip(i).Take(len).Select(c => c.Id).ToList();
+                        var rest = handNow.Where(c => !gone.Contains(c.Id)).ToList();
+                        for (var st = 0; st + W(size) <= 10; st++)
+                            if (Free(rest, st, W(size))) options.Add(($"{string.Join("+", handNow.Skip(i).Take(len).Select(c => c.Name))} 빼고 {st}번 칸", Place(gone, st)));
+                    }
+            if (options.Count == 0) { cands.Add(new { it.name, it.tier, it.price, skip = "넣을 칸 없음" }); continue; }
+            var best = options.Count == 1 ? options[0] : options.MaxBy(o => Play(o.b, pick).Where(x => x >= 0).Sum())!;
+            var res = Play(best.b, measure);
+            cands.Add(new { it.name, it.tier, it.price, template = it.tpl, it.bought, how = best.how, rate = Rate(res), errors = res.Count(x => x < 0),
+                paired = Paired.Of([.. res.Zip(startRes).Where(z => z.First >= 0 && z.Second >= 0).Select(z => (double)(z.First - z.Second))]) });
+        }
+        lock (rows) rows.Add(new { head = Head(null), foes = foeInfo, window, per, startRate = Rate(startRes), startAll = startRes.All(x => x == 1) || startRes.All(x => x == 0), selfCheck,
+            bought = boughtT, candidates = cands, seconds = watch.Elapsed.TotalSeconds });
+        Console.WriteLine($"{run} {day}일 {t.GetProperty("seq").GetInt32()} 후보 {cands.Count} {watch.Elapsed.TotalSeconds:0}초");
     });
     File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals, WriteIndented = true }));
     return 0;
