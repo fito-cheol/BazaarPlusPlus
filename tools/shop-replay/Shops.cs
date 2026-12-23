@@ -82,6 +82,8 @@ static class Shops
         // stderr only: an owned card at the same tier (merge) the gold can buy, predicted vs shown.
         var mergeBins = new double[10, 3];
         var mergeShops = 0;
+        // Distinct showings: (shop, day, same-tier prediction, card-appears prediction, merge shown, cards shown).
+        var mergeShow = new List<(string Shop, string Kind, double? Same, double? Card, bool Hit, string Line)>();
         var bin2030 = new List<string>();
         // Calibration on distinct showings only: the first screen of a shop, and rerolls that bring new
         // cards. Same cards again and screens after a buy are left out. Slots come from the data. stderr only.
@@ -181,7 +183,12 @@ static class Shops
                     times[setting.Name].Add(clock.Elapsed.TotalMilliseconds);
                     results[setting.Name] = action;
                     if (setting.Name == "table" && adviceOut != null)
+                    {
                         WriteAdvice(adviceOut, record, action, clock.Elapsed.TotalMilliseconds, offers, builds40, owned, setting.Rules);
+                        // The overlay text too, for before/after comparisons (stderr only, not in the advice file).
+                        BazaarPlusPlus.Localization.L.Install(() => "ko", () => BazaarPlusPlus.Localization.BppChineseLocaleMode.Mainland);
+                        Console.Error.WriteLine($"SHOPTEXT {file} d{day} h{(int?)record["hour"]} {action.Kind} {action.Rule} {action.Card?.TemplateId} :: " + string.Join(" / ", ShopActionAdvisor.Describe(action, name)));
+                    }
                     if (setting.Name == "table" && action.Kind == ShopActionKind.SaveGold)
                         saveList.Add($"| {file} | {day} | {(int?)record["hour"]} | {action.Rule} | {action.NextShops:P0} | {action.SaveChanceValue:P0} |");
                     var label = action.Kind + "/" + action.Rule;
@@ -268,6 +275,15 @@ static class Shops
                         var offered = rs.Groups.SelectMany(g => g.Cards).Select(c => c.TemplateId).Distinct().ToArray();
                         var wanted = ShopActionAdvisor.Wanted(builds40, owned, offered, rules);
                         double? sp = wanted.Count > 0 ? MerchantOdds.AtLeastOne(rs.Groups, dt, wanted, slots) : null;
+                        if (gold is { } g2)
+                        {
+                            bool SameTier(Guid id, int tier) => tier < 3 && ownedTiers.TryGetValue(id, out var have) && have.Contains(TierNames[tier]) && pool.BuyPrice(id, tier) is { } pr && pr <= g2;
+                            // The game shows an owned card at the owned tier (records: every owned card shown was at its owned tier).
+                            bool CardAppears(Guid id, int _) => ownedTiers.TryGetValue(id, out var have) && have.Select(t => Array.IndexOf(TierNames, t)).Any(t => t >= 0 && t < 3 && pool.BuyPrice(id, t) is { } pr && pr <= g2);
+                            var hit = offers.Any(o => o.Tier is { } t && Array.IndexOf(TierNames, t) < 3 && ownedTiers.TryGetValue(o.TemplateId, out var have) && have.Contains(t) && o.Price <= g2);
+                            mergeShow.Add((shopKey, kind, MerchantOdds.AtLeastOne(rs.Groups, dt, SameTier, slots), MerchantOdds.AtLeastOne(rs.Groups, dt, CardAppears, slots), hit,
+                                $"{file} d{day} h{(int?)record["hour"]} {name(encounter)} {kind}"));
+                        }
                         showings.Add((shopKey, kind, day.Value, hp, offers.Any(o => heroWanted.Contains(o.TemplateId)), sp, offers.Any(o => wanted.Contains(o.TemplateId))));
                     }
                 }
@@ -348,6 +364,38 @@ static class Shops
                         var (lo, hi) = (Wilson(k, n), 1 - Wilson(n - k, n));
                         Console.Error.WriteLine($"   {i * 10}-{i * 10 + 10}%: shops {n}, predicted {mean:P1}, actual {k / n:P1} (95% {lo:P0}-{hi:P0}){(n >= 20 ? (mean >= lo && mean <= hi ? " in" : " OUT") : "")}");
                     }
+                foreach (var (label, pick) in new (string, Func<(string Shop, string Kind, double? Same, double? Card, bool Hit, string Line), double?>)[] { ("same tier", x => x.Same), ("card appears", x => x.Card) })
+                {
+                    Console.Error.WriteLine($"merge, distinct showings, {label} (95% by resampling shops):");
+                    double[] me = { 0, 0.1, 0.2, 0.3, 0.4, 0.5, 1.0001 };
+                    for (var i = 0; i < me.Length - 1; i++)
+                    {
+                        var rowsIn = mergeShow.Where(x => pick(x) is { } p && p >= me[i] && p < me[i + 1]).ToList();
+                        if (rowsIn.Count == 0)
+                            continue;
+                        var byShop = rowsIn.GroupBy(x => x.Shop).Select(g => (n: g.Count(), k: g.Count(x => x.Hit))).ToArray();
+                        var rng = new Random(7);
+                        var draws = new List<double>();
+                        for (var d = 0; d < 4000; d++)
+                        {
+                            double n = 0, k = 0;
+                            for (var j = 0; j < byShop.Length; j++)
+                            {
+                                var g = byShop[rng.Next(byShop.Length)];
+                                n += g.n;
+                                k += g.k;
+                            }
+                            draws.Add(k / n);
+                        }
+                        draws.Sort();
+                        var mean = rowsIn.Average(x => pick(x)!.Value);
+                        var actual = rowsIn.Count(x => x.Hit) / (double)rowsIn.Count;
+                        Console.Error.WriteLine($"   {me[i] * 100:F0}-{Math.Min(100, me[i + 1] * 100):F0}%: showings {rowsIn.Count}, shops {byShop.Length}, predicted {mean:P1}, actual {actual:P1} (95% {draws[100]:P0}-{draws[3899]:P0}) {(mean >= draws[100] && mean <= draws[3899] ? "in" : "OUT")}");
+                        if (me[i] >= 0.4 && label == "same tier")
+                            foreach (var x in rowsIn)
+                                Console.Error.WriteLine($"      {x.Line} predicted {pick(x):P0} shown {x.Hit}");
+                    }
+                }
                 Console.Error.WriteLine("showings: " + string.Join(", ", showKinds.Select(k => $"{k.Key} {k.Value}")) + $"; data slots differ from shown cards on {slotsDiffer} of {showings.Count} distinct showings");
                 double[] edges = { 0, 0.2, 0.4, 0.6, 1.0001 };
                 foreach (var (label, pick) in new (string, Func<(string Shop, string Kind, int Day, double? Hero, bool HeroHit, double? Similar, bool SimilarHit), (double?, bool)>)[]

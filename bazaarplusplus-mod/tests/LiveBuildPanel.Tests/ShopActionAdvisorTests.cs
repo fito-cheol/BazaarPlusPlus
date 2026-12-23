@@ -432,6 +432,31 @@ public sealed class ShopActionAdvisorTests
         Assert.Contains("M merge also possible · no slot used · 4 gold", TextM(action).Split('\n')[1]);
     }
 
+    [Fact]
+    public void AMergeTheLinesDoNotNameIsAddedAsAFact()
+    {
+        // X is owned at Bronze and in no ten-win build: no merge suggestion or note, but buying it still upgrades it.
+        var x = G(98);
+        var action = ShopActionAdvisor.Recommend(BuildsM, OwnedM.Append(x).ToArray(), new[] { new ShopOffer(x, 2) { Tier = "Bronze" } }, 10, 4, new TomorrowItems(0, false, 0), null, day: 3,
+            ownedTiers: new Dictionary<Guid, IReadOnlyCollection<string>> { [x] = new[] { "Bronze" } });
+        Assert.Null(action.MergeCard);
+        Assert.Single(action.MergeOffers);
+        var lines = ShopActionAdvisor.Describe(action, id => id == x ? "X" : "Card");
+        Assert.Contains("X: buying it upgrades it (Bronze → Silver)", lines[^1]);
+        // Not affordable: no fact.
+        var poor = ShopActionAdvisor.Recommend(BuildsM, OwnedM.Append(x).ToArray(), new[] { new ShopOffer(x, 2) { Tier = "Bronze" } }, 1, 4, new TomorrowItems(0, false, 0), null, day: 3,
+            ownedTiers: new Dictionary<Guid, IReadOnlyCollection<string>> { [x] = new[] { "Bronze" } });
+        Assert.Empty(poor.MergeOffers);
+    }
+
+    [Fact]
+    public void AMergeAlreadySuggestedIsNotRepeated()
+    {
+        var action = RunM(10, "Silver", new ShopOffer(M, 4) { Tier = "Silver" });
+        Assert.Equal(ShopActionKind.Merge, action.Kind);
+        Assert.DoesNotContain("upgrades it", TextM(action));
+    }
+
     private static ShopAction RunMFree(int gold, params ShopOffer[] shop) =>
         ShopActionAdvisor.Recommend(BuildsM, OwnedM, shop, gold, 4, new TomorrowItems(0, false, 0), null, day: 3,
             ownedTiers: new Dictionary<Guid, IReadOnlyCollection<string>> { [M] = new[] { "Silver" } });

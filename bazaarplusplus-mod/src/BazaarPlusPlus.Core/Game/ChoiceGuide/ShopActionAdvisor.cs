@@ -72,6 +72,9 @@ public enum ShopActionKind
 }
 
 /// <summary>A shop card that merges with an owned card of the same tier.</summary>
+/// <summary>A shown card that merges with an owned one (same card, same tier, Bronze-Gold) at a price the gold covers.</summary>
+public sealed record MergeOffer(Guid TemplateId, string Tier, string NextTier);
+
 public sealed record MergeOption(ShopOffer Offer, string Tier, string NextTier, TenWinFit Fit, int HeroPercent, double? Threshold, bool Passes);
 
 public sealed record ShopAction(
@@ -145,6 +148,9 @@ public sealed record ShopAction(
 
     /// <summary>Merge share (%) for every shop card that can merge, for the badges: the card itself left out of the owned cards.</summary>
     public IReadOnlyDictionary<Guid, int> MergePercents { get; init; } = new Dictionary<Guid, int>();
+
+    /// <summary>Every shown card that merges with an owned one and the gold can buy (the fact line, whatever the suggestion).</summary>
+    public IReadOnlyList<MergeOffer> MergeOffers { get; init; } = Array.Empty<MergeOffer>();
 
     public int Taken =>
         Kind switch
@@ -333,6 +339,13 @@ public static class ShopActionAdvisor
         var merges = Merges(heroBuilds, owned, shop, ownedTiers, table);
         var merge = merges.FirstOrDefault(m => m.Passes);
         var mergePercents = merges.ToDictionary(m => m.Offer.TemplateId, m => m.Fit.Percent);
+        var mergeOffers = ownedTiers == null || gold == null
+            ? Array.Empty<MergeOffer>()
+            : shop.Where(o => o.Tier is { } t && Array.IndexOf(MergeTiers, t) >= 0 && ownedTiers.TryGetValue(o.TemplateId, out var have) && have.Contains(t) && o.Price is { } p && p <= gold)
+                .GroupBy(o => o.TemplateId)
+                .Select(g => g.First())
+                .Select(o => new MergeOffer(o.TemplateId, o.Tier!, Array.IndexOf(MergeTiers, o.Tier) + 1 < MergeTiers.Length ? MergeTiers[Array.IndexOf(MergeTiers, o.Tier) + 1] : "Diamond"))
+                .ToArray();
         var candidates = shop.Where(o => !owned.Contains(o.TemplateId))
             .GroupBy(o => o.TemplateId)
             .ToDictionary(g => g.Key, g => g.First());
@@ -360,6 +373,7 @@ public static class ShopActionAdvisor
                 CardIsEconomy = card != null && candidates.TryGetValue(card.TemplateId, out var o) && o.Economy,
                 MergeCard = merge,
                 MergePercents = mergePercents,
+                MergeOffers = mergeOffers,
             };
 
         if (table == null)
@@ -480,6 +494,15 @@ public static class ShopActionAdvisor
         }
     }
 
+    private static string TierName(string tier) => tier switch
+    {
+        "Bronze" => T("Bronze", "브론즈"),
+        "Silver" => T("Silver", "실버"),
+        "Gold" => T("Gold", "골드"),
+        "Diamond" => T("Diamond", "다이아"),
+        _ => tier,
+    };
+
     private static string MergeText(MergeOption merge, string name) =>
         F(T("merge {0} · {1} → {2} · no slot used", "{0} 합치기 · {1} → {2} · 칸 안 씀"), name, merge.Tier, merge.NextTier);
 
@@ -571,6 +594,17 @@ public static class ShopActionAdvisor
         // (no evidence for an order between the two).
         if (MergeNote(action, nameOf, name) is { } note)
             second.Add(note);
+        // Merges the lines above do not name: the fact only (no %, no order, no border).
+        foreach (var m in action.MergeOffers)
+        {
+            var named = (action.Kind is ShopActionKind.Merge or ShopActionKind.MergeShortGold && action.Card?.TemplateId == m.TemplateId)
+                || (action.MergeCard?.Offer.TemplateId == m.TemplateId && second.Count > 0 && MergeNote(action, nameOf, name) != null);
+            if (named)
+                continue;
+            var fact = F(T("{0}: buying it upgrades it ({1} → {2})", "{0}: 사면 등급 올라감({1} → {2})"), nameOf(m.TemplateId), TierName(m.Tier), TierName(m.NextTier));
+            if (LineWrap.Wrap(string.Join(" · ", second.Append(fact)), t => t.Length * 12f, 1920).Split('\n').Length <= 2)
+                second.Add(fact);
+        }
         foreach (var id in action.Economy)
             second.Add(F(T("{0}: economy card · ten-win stats cannot price it", "{0}: 경제 카드 · 10승 통계로는 값어치를 알 수 없음"), nameOf(id)));
         if (action.Tomorrow is { } items)

@@ -60,6 +60,9 @@ public sealed record EncounterOption(
     /// <summary>An event pick takes income away (borrowing): never suggested on its own.</summary>
     public bool IncomeLoss { get; init; }
 
+    /// <summary>Shops: chance that the first screen shows an owned card at its tier (Bronze-Gold) the gold can buy (a merge).</summary>
+    public double? MergeChance { get; init; }
+
     /// <summary>The one item card the data gives here (free gift of a named card), else null.</summary>
     public Guid? FixedCard { get; init; }
 }
@@ -133,6 +136,9 @@ public static class EncounterChoiceAdvisor
         public IReadOnlyList<DayHourRow>? Rows { get; init; }
 
         public Guid? Current { get; init; }
+
+        /// <summary>Owned card id → its tiers (0 Bronze .. 3 Diamond), for the merge chance.</summary>
+        public IReadOnlyDictionary<Guid, IReadOnlyCollection<int>>? OwnedCardTiers { get; init; }
 
         /// <summary>Day tiers of tomorrow, for the next-shop average.</summary>
         public IReadOnlyList<double>? TomorrowTiers { get; init; }
@@ -267,6 +273,10 @@ public static class EncounterChoiceAdvisor
                     {
                         RerollChance = rerollChance,
                         RerollsUsed = used,
+                        // Same tier as owned, by the day's tier table (checked on distinct showings: 0-30% bins inside 95%).
+                        MergeChance = input.OwnedCardTiers is { } ownedTiers && input.DayTiers is { } dayTiers && gold is { } purse
+                            ? MerchantOdds.AtLeastOne(shop.Groups, dayTiers, (id, tier) => tier < 3 && ownedTiers.TryGetValue(id, out var have) && have.Contains(tier) && pool.BuyPrice(id, tier) is { } p && p <= purse, slots)
+                            : null,
                     }
                 );
             }
@@ -430,6 +440,22 @@ public static class EncounterChoiceAdvisor
         return parts.Length == 0 ? new[] { first } : new[] { first, string.Join(" · ", parts) };
     }
 
+    /// <summary>
+    /// Merge fact for a screen with no pick (S37, S39): the shop most likely to show an owned card at its
+    /// tier the gold can buy, from 5%. Numbers only below 30% (the checked bins) and not in order mode;
+    /// left out when the line would pass two 1080p lines.
+    /// </summary>
+    private static string MergeFact(EncounterChoice choice, string line, Func<Guid, string> nameOf, bool hide)
+    {
+        var best = choice.Options.Where(o => o.Kind == EncounterOptionKind.Shop && o.MergeChance >= 0.05).OrderByDescending(o => o.MergeChance).FirstOrDefault();
+        if (best == null)
+            return string.Empty;
+        var fact = " · " + (hide || best.MergeChance >= 0.30
+            ? F(T("a card to upgrade may show at {0}", "등급 올릴 카드가 나올 수 있음 {0}"), nameOf(best.Template))
+            : F(T("chance of a card to upgrade {0} {1}", "등급 올릴 카드가 나올 확률 {0} {1}"), nameOf(best.Template), Percent(best.MergeChance!.Value)));
+        return LineWrap.Wrap(line + fact, t => t.Length * 12f, 1920).Split('\n').Length <= 2 ? fact : string.Empty;
+    }
+
     private static IReadOnlyList<string> OrderLines(EncounterChoice choice, Func<Guid, string> nameOf)
     {
         var basis = " · " + T("whole-hero basis", "영웅 전체 기준");
@@ -449,6 +475,8 @@ public static class EncounterChoiceAdvisor
             : choice.OrderLow
                 ? T("Cannot judge", "판단 불가") + " · " + T("every fitting-card chance is low", "맞는 카드가 나올 가능성이 모두 낮음") + basis
                 : T("Cannot judge", "판단 불가") + " · " + T("the candidates are too close to order", "후보끼리 차이가 작아 순서를 정할 수 없음") + basis;
+        if (choice.Pick == null)
+            first += MergeFact(choice, first, nameOf, true);
         var parts = choice.Options.Select((o, i) => (o, i)).Where(x => x.i != choice.Pick).Select(x => nameOf(x.o.Template) + ": " + Short(x.o, nameOf, true)).ToArray();
         return parts.Length == 0 ? new[] { first } : new[] { first, string.Join(" · ", parts) };
     }
@@ -547,6 +575,7 @@ public static class EncounterChoiceAdvisor
                 first = bestItem != null && choice.FloorValue(bestItem) < choice.ItemMinimum
                     ? T("Cannot judge", "판단 불가") + " · " + LowText(bestItem, choice.FloorValue(bestItem), nameOf) + hero
                     : T("Cannot judge · no basis to compare these candidates", "판단 불가 · 이 후보들을 비교할 근거 없음") + nextText + hero;
+                first += MergeFact(choice, first, nameOf, false);
                 break;
             default:
                 first = T("Cannot judge (rule table unreadable)", "판단 불가 (규칙 표를 못 읽음)");

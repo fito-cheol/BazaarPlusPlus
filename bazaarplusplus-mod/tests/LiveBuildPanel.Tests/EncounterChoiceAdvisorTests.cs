@@ -473,4 +473,49 @@ public sealed class EncounterChoiceAdvisorTests
         Assert.Equal(0.0, choice.Options[1].Chance);
         Assert.EndsWith("not a fitting card, sells for gold", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
     }
+
+    private static EncounterChoice AdviseMerge(int gold, Dictionary<Guid, IReadOnlyCollection<int>> ownedTiers, IReadOnlyList<IReadOnlyCollection<Guid>> builds, Guid[] owned, ShopRules rules, params int[] candidates) =>
+        EncounterChoiceAdvisor.Advise(
+            Pool(),
+            new EncounterChoiceAdvisor.Input(builds, owned, "Vanessa", 1, Array.Empty<Guid>(), gold, new double[] { 1, 0, 0, 0 },
+                candidates.Select(c => new EncounterChoiceAdvisor.Candidate(G(c), "i" + c)).ToArray())
+            {
+                Income = 0,
+                Rows = Rows,
+                TomorrowTiers = new double[] { 1, 0, 0, 0 },
+                OwnedTiers = Array.Empty<int>(),
+                OwnedCardTiers = ownedTiers,
+            },
+            rules
+        );
+
+    [Fact]
+    public void S37AddsTheChanceOfACardToUpgrade()
+    {
+        // Merchant G(50) shows the hero's only item G(1) at Bronze (price 3); G(1) owned at Bronze: merge chance 1.
+        var owned = new[] { G(10), G(11), G(1) };
+        var tiers = new Dictionary<Guid, IReadOnlyCollection<int>> { [G(1)] = new[] { 0 } };
+        var choice = AdviseMerge(10, tiers, Builds, owned, ShopRules.Current!.With("encounter_item_minimum", 1.01), 50, 70);
+        Assert.Equal("S37", choice.Rule);
+        Assert.Equal(1.0, choice.Options[0].MergeChance!.Value, 6);
+        // 88% is above 30%: the fact without a number.
+        Assert.EndsWith(" · a card to upgrade may show at " + G(50), EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
+        // Gold below the price: no merge chance, no fact.
+        var poor = AdviseMerge(2, tiers, Builds, owned, ShopRules.Current!.With("encounter_item_minimum", 1.01), 50, 70);
+        Assert.Equal(0.0, poor.Options[0].MergeChance);
+        Assert.DoesNotContain("upgrade", EncounterChoiceAdvisor.Describe(poor, id => id.ToString())[0]);
+    }
+
+    [Fact]
+    public void TheUpgradeChanceIsANumberBelowThirtyPercentAndHiddenInOrderMode()
+    {
+        var choice = new EncounterChoice(new[] { Opt(EncounterOptionKind.Shop, 0.01, 1) with { MergeChance = 0.12 }, Opt(EncounterOptionKind.FreeItems, 0.01, 2) }, EncounterChoiceKind.NoBasis, "S37", null, 3, null, "Nearest", null);
+        Assert.EndsWith(" · chance of a card to upgrade " + G(1) + " 12%", EncounterChoiceAdvisor.Describe(choice, id => id.ToString())[0]);
+        var order = choice with { Kind = EncounterChoiceKind.NoBasis, Rule = "S39", Basis = "HeroOrder", HideNumbers = true, OrderLow = true };
+        var line = EncounterChoiceAdvisor.Describe(order, id => id.ToString())[0];
+        Assert.EndsWith(" · a card to upgrade may show at " + G(1), line);
+        // Below 5%: nothing.
+        var low = choice with { Options = new[] { Opt(EncounterOptionKind.Shop, 0.01, 1) with { MergeChance = 0.04 } } };
+        Assert.DoesNotContain("upgrade", EncounterChoiceAdvisor.Describe(low, id => id.ToString())[0]);
+    }
 }

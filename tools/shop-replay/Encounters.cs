@@ -100,6 +100,8 @@ static class Encounters
                 {
                     Income = (int?)a["player"]?["Income"],
                     OwnedTiers = items.Select(x => Array.IndexOf(TierNames, (string?)x["tier"])).Where(t => t >= 0).ToArray(),
+                    OwnedCardTiers = items.Select(x => (Id: Guid.Parse((string)x["template"]!), Tier: Array.IndexOf(TierNames, (string?)x["tier"]))).Where(x => x.Tier >= 0)
+                        .GroupBy(x => x.Id).ToDictionary(g => g.Key, g => (IReadOnlyCollection<int>)g.Select(x => x.Tier).ToArray()),
                     Rows = rows,
                     Current = Guid.TryParse((string?)a["encounter"], out var cur) ? cur : null,
                     TomorrowTiers = tiers.GetValueOrDefault(day + 1),

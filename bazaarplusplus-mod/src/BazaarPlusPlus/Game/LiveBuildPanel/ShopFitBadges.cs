@@ -457,6 +457,11 @@ internal sealed class ShopFitBadges : MonoBehaviour
             {
                 Income = TheBazaar.Data.Run?.Player?.GetAttributeValue(EPlayerAttributeType.Income),
                 OwnedTiers = walk.Board.Concat(walk.Stash).Select(card => Array.IndexOf(tierNames, card.Tier?.ToString())).Where(t => t >= 0).ToArray(),
+                OwnedCardTiers = walk.Board.Concat(walk.Stash)
+                    .Select(card => (card.TemplateId, Tier: Array.IndexOf(tierNames, card.Tier?.ToString())))
+                    .Where(x => x.Tier >= 0)
+                    .GroupBy(x => x.TemplateId)
+                    .ToDictionary(g => g.Key, g => (IReadOnlyCollection<int>)g.Select(x => x.Tier).ToArray()),
                 Rows = loaded.Rows,
                 Current = Guid.TryParse(TheBazaar.Data.CurrentState?.CurrentEncounterId, out var current) ? current : null,
                 TomorrowTiers = Tiers(day + 1),
