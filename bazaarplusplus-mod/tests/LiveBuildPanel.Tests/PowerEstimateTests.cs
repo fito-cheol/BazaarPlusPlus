@@ -155,13 +155,15 @@ public sealed class CardEffectTableTests
     private static string Row(string hero, string source, double v) =>
         $$"""{ "template": "{{Card}}", "type": "Item", "kind": "insert", "from": null, "to": "Bronze", "n": 5, "margin_pp": {{v}}, "hero": "{{hero}}", "source": "{{source}}" }""";
 
-    private static double? Pick(params string[] rows) =>
-        CardEffectTable
-            .Parse("{ \"rows\": [" + string.Join(",", rows) + "] }")
-            .Add(Guid.Parse(Card), 0, "Vanessa");
+    private static double? Pick(bool otherHero, params string[] rows)
+    {
+        var table = CardEffectTable.Parse("{ \"rows\": [" + string.Join(",", rows) + "] }");
+        table.AllowOtherHero = otherHero;
+        return table.Add(Guid.Parse(Card), 0, "Vanessa");
+    }
 
     [Fact]
-    public void Source_order_is_hero_runs_then_hero_tenwin_then_other_runs_then_other_tenwin()
+    public void Same_hero_runs_then_tenwin_and_other_heroes_only_when_allowed()
     {
         var all = new[]
         {
@@ -170,10 +172,11 @@ public sealed class CardEffectTableTests
             Row("Vanessa", "tenwin", 2),
             Row("Vanessa", "runs", 1),
         };
-        Assert.Equal(1, Pick(all));
-        Assert.Equal(2, Pick(all[0], all[1], all[2]));
-        Assert.Equal(3, Pick(all[0], all[1]));
-        Assert.Equal(4, Pick(all[0]));
+        Assert.Equal(1, Pick(false, all));
+        Assert.Equal(2, Pick(false, all[0], all[1], all[2]));
+        Assert.Null(Pick(false, all[0], all[1]));
+        Assert.Equal(3, Pick(true, all[0], all[1]));
+        Assert.Equal(4, Pick(true, all[0]));
     }
 
     [Fact]

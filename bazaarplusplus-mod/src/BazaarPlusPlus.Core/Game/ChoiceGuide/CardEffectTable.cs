@@ -152,7 +152,13 @@ public sealed class CardEffectTable
         }
     }
 
-    // Order: (1) asked hero, runs; (2) asked hero, tenwin; (3) other hero, runs; (4) other hero, tenwin; then the rest.
+    /// <summary>
+    /// Use another hero's row when the asked hero has none (replay comparison only; off in game: the same card's value
+    /// differs a lot by deck, so another hero's row is "not worked out").
+    /// </summary>
+    public bool AllowOtherHero { get; set; }
+
+    // Order: (1) asked hero, runs; (2) asked hero, tenwin; then, only with AllowOtherHero, other heroes the same way.
     private static int Rank((string? Hero, string? Source, double Value) x, string? hero)
     {
         var same = hero != null && string.Equals(x.Hero, hero, StringComparison.OrdinalIgnoreCase);
@@ -175,12 +181,11 @@ public sealed class CardEffectTable
         if (!from.TryGetValue((card, Tier(tier)), out var list) || list.Count == 0)
             return null;
         var best = list.OrderBy(x => Rank(x, hero)).First();
-        if (
-            hero != null
-            && !string.Equals(best.Hero, hero, StringComparison.OrdinalIgnoreCase)
-            && best.Hero != null
-        )
-            OtherHeroUses++;
+        if (hero != null && string.Equals(best.Hero, hero, StringComparison.OrdinalIgnoreCase))
+            return best.Value;
+        if (!AllowOtherHero)
+            return null;
+        OtherHeroUses++;
         return best.Value;
     }
 
