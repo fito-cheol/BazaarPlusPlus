@@ -243,6 +243,16 @@ public sealed class EncounterChoiceAdvisorTests
     }
 
     [Fact]
+    public void PlayerFightIsNotAPlaceEvenWithTheGamesPlaceholderMonster()
+    {
+        // The game puts the monster Viper's id on the player-fight card (3 gold, 3 xp in the data).
+        var viper = new Guid("b79845a7-f806-4e7a-9011-d98ebd22a323");
+        Assert.False(EncounterChoiceAdvisor.IsPlace(viper, nameof(BazaarPlusPlus.Core.Cards.CardType.PvpEncounter)));
+        Assert.True(EncounterChoiceAdvisor.IsPlace(viper, nameof(BazaarPlusPlus.Core.Cards.CardType.CombatEncounter)));
+        Assert.False(EncounterChoiceAdvisor.IsPlace(Guid.Empty, nameof(BazaarPlusPlus.Core.Cards.CardType.EventEncounter)));
+    }
+
+    [Fact]
     public void OrderModeWithOneComparedCandidateDoesNotSayMostLikely()
     {
         var choice = OrderChoice(Opt(EncounterOptionKind.Shop, 0.40, 1), Opt(EncounterOptionKind.Monster, null, 2));

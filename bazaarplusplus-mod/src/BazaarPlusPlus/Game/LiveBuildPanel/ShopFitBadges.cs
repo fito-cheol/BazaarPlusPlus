@@ -398,7 +398,7 @@ internal sealed class ShopFitBadges : MonoBehaviour
             if (!string.IsNullOrEmpty(entry)
                 && TheBazaar.Data.Entities.TryGetValue(new InstanceId(entry), out var card)
                 && card != null
-                && card.TemplateId != Guid.Empty
+                && EncounterChoiceAdvisor.IsPlace(card.TemplateId, card.Type.ToString())
                 && card is not BazaarGameClient.Domain.Models.Cards.ItemCard)
                 candidates.Add(new EncounterChoiceAdvisor.Candidate(card.TemplateId, entry));
         if (candidates.Count == 0)

@@ -117,6 +117,13 @@ public static class EncounterChoiceAdvisor
 {
     public sealed record Candidate(Guid Template, string? Instance);
 
+    /// <summary>
+    /// Whether a selectable card is a place to judge. A player fight is not: it has no card data, and the
+    /// game gives it a placeholder template (DTOUtils.CreateCard uses the monster Viper), whose rewards
+    /// would be shown although a player fight pays none.
+    /// </summary>
+    public static bool IsPlace(Guid template, string? cardType) => template != Guid.Empty && cardType != "PvpEncounter";
+
     public sealed record Input(
         IReadOnlyList<IReadOnlyCollection<Guid>> Builds,
         IReadOnlyCollection<Guid> Owned,
