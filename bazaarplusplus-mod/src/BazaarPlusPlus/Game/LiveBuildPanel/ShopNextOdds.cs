@@ -68,7 +68,10 @@ internal sealed class ShopNextOdds
                     return null;
                 var result = NextShopOdds.Run(data.Pool, data.Rows, input);
                 BppLog.InfoEvent(
-                    new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.shop_action.next_shops"),
+                    new BppLogEvent(
+                        BppLogFeatureScope.LiveBuildPanel,
+                        "live_build_panel.shop_action.next_shops"
+                    ),
                     ("average", result?.Average),
                     ("low", result?.Low),
                     ("high", result?.High),
@@ -84,7 +87,10 @@ internal sealed class ShopNextOdds
 
     private static void Fail(Exception error) =>
         BppLog.WarnEvent(
-            new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.next_shops.failed"),
+            new BppLogEvent(
+                BppLogFeatureScope.LiveBuildPanel,
+                "live_build_panel.next_shops.failed"
+            ),
             ("error", error.GetType().Name + ": " + error.Message)
         );
 
@@ -107,7 +113,10 @@ internal sealed class ShopNextOdds
                 command.CommandText = "SELECT Data FROM game_modes";
                 using var reader = command.ExecuteReader();
                 while (reader.Read() && prices == null)
-                    prices = MerchantPool.Child(JObject.Parse(Text(reader.GetValue(0))), "StandardPrices");
+                    prices = MerchantPool.Child(
+                        JObject.Parse(Text(reader.GetValue(0))),
+                        "StandardPrices"
+                    );
             }
             var pool = new MerchantPool(prices);
             using (var command = connection.CreateCommand())
@@ -117,6 +126,14 @@ internal sealed class ShopNextOdds
                 while (reader.Read())
                     if (Guid.TryParse(reader.GetString(0), out var id))
                         pool.Add(id, JObject.Parse(Text(reader.GetValue(1))));
+            }
+            // Monster boards (items and skills a win can hand out), for the power estimate.
+            using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT Data FROM monsters";
+                using var reader = command.ExecuteReader();
+                while (reader.Read())
+                    pool.AddMonster(JObject.Parse(Text(reader.GetValue(0))));
             }
             var rows = new List<DayHourRow>();
             using (var command = connection.CreateCommand())
@@ -129,7 +146,12 @@ internal sealed class ShopNextOdds
                             new DayHourRow(
                                 set,
                                 reader.GetInt32(1),
-                                JArray.Parse(Text(reader.GetValue(2))).Values<string>().Select(s => Guid.TryParse(s, out var g) ? g : Guid.Empty).Where(g => g != Guid.Empty).ToArray()
+                                JArray
+                                    .Parse(Text(reader.GetValue(2)))
+                                    .Values<string>()
+                                    .Select(s => Guid.TryParse(s, out var g) ? g : Guid.Empty)
+                                    .Where(g => g != Guid.Empty)
+                                    .ToArray()
                             )
                         );
             }
@@ -138,12 +160,18 @@ internal sealed class ShopNextOdds
         catch (Exception error)
         {
             BppLog.WarnEvent(
-                new BppLogEvent(BppLogFeatureScope.LiveBuildPanel, "live_build_panel.next_shops.load_failed"),
+                new BppLogEvent(
+                    BppLogFeatureScope.LiveBuildPanel,
+                    "live_build_panel.next_shops.load_failed"
+                ),
                 ("error", error.GetType().Name + ": " + error.Message)
             );
             return null;
         }
     }
 
-    private static string Text(object value) => value is byte[] bytes ? System.Text.Encoding.UTF8.GetString(bytes) : value.ToString() ?? string.Empty;
+    private static string Text(object value) =>
+        value is byte[] bytes
+            ? System.Text.Encoding.UTF8.GetString(bytes)
+            : value.ToString() ?? string.Empty;
 }

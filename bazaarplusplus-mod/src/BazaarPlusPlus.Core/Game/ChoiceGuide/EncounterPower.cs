@@ -16,6 +16,9 @@ public sealed record PowerValue(
     /// <summary>Board items counted as 0 because their numbers show nothing the estimate reads.</summary>
     public int UnreadBoard { get; init; }
 
+    /// <summary>Monsters: the value counts only if the fight is won (not computed).</summary>
+    public bool IfWon { get; init; }
+
     /// <summary>"table": the card effect table's unit (remaining health difference); "board": % of my board's numbers.</summary>
     public string Unit { get; init; } = "board";
 }
@@ -119,9 +122,12 @@ public static class EncounterPower
         foreach (
             var copy in input.Board.Where(c => c.Template == card && c.Tier == tier && tier < 3)
         )
-            if (fx.Up(card, tier) is { } up)
+            if (fx.Up(card, tier, input.Hero) is { } up)
                 best = Math.Max(best ?? 0, up);
-        if (fx.Add(card, tier) is not { } add || pool.ItemAt(card, tier) is not { } item)
+        if (
+            fx.Add(card, tier, input.Hero) is not { } add
+            || pool.ItemAt(card, tier) is not { } item
+        )
             return best is { } b0 ? Math.Max(0, b0) : null;
         var used = input.Board.Sum(c => pool.ItemAt(c.Template, Math.Max(0, c.Tier))?.Slots ?? 0);
         if (used + item.Slots <= BoardSlots)
@@ -131,7 +137,7 @@ public static class EncounterPower
                 (pool.ItemAt(c.Template, Math.Max(0, c.Tier))?.Slots ?? 0) + BoardSlots - used
                 >= item.Slots
             )
-            .Select(c => fx.Add(c.Template, c.Tier))
+            .Select(c => fx.Add(c.Template, c.Tier, input.Hero))
             .ToArray();
         if (weakest.Length == 0)
             return best is { } b1 ? Math.Max(0, b1) : 0;
@@ -257,7 +263,7 @@ public static class EncounterPower
     {
         var ups = input
             .Skills.Where(s => s.Tier is >= 0 and <= 2)
-            .Select(s => fx.Up(s.Template, s.Tier))
+            .Select(s => fx.Up(s.Template, s.Tier, input.Hero))
             .ToList();
         var pairs = new List<double>();
         var left = 0;
@@ -279,6 +285,46 @@ public static class EncounterPower
         {
             Pairs = pairs.Count,
             PairsLeftOut = left,
+        };
+    }
+
+    /// <summary>
+    /// A monster, if won: the best of its items as a new card (table only; skills have no "add" rows yet and are
+    /// counted as not worked out). Whether the fight is won is not computed; the text says "if won".
+    /// </summary>
+    public static PowerValue Monster(
+        MerchantPool pool,
+        PowerInput input,
+        Guid encounter,
+        CardEffectTable? fx
+    )
+    {
+        var loot = pool.MonsterLoot(encounter);
+        if (loot.Count == 0)
+            return new PowerValue(null, false, 0, 0, "monster loot not linked")
+            {
+                Unit = fx == null ? "board" : "table",
+                IfWon = true,
+            };
+        double? best = null;
+        var unsolved = 0;
+        foreach (var x in loot)
+        {
+            var g = x.Skill ? null : CardGain(pool, input, x.Card, x.Tier, fx);
+            if (g is { } v)
+                best = Math.Max(best ?? 0, v);
+            else
+                unsolved++;
+        }
+        return new PowerValue(
+            best,
+            false,
+            unsolved,
+            loot.Count,
+            best == null ? "loot not in table" : null
+        )
+        {
+            IfWon = true,
         };
     }
 

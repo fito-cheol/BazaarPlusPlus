@@ -158,6 +158,10 @@ public sealed class MerchantPool
     private readonly Dictionary<Guid, JObject> _skillData = new();
     private readonly HashSet<Guid> _itemCards = new();
     private readonly Dictionary<Guid, (string? Size, JObject? Tiers)> _itemData = new();
+    private readonly Dictionary<Guid, string> _combatNames = new();
+    private readonly Dictionary<string, (Guid Card, int Tier, bool Skill)[]> _monsterLoot = new(
+        StringComparer.Ordinal
+    );
     private readonly Dictionary<Guid, Guid[]> _steps = new();
     private readonly Dictionary<(Guid Encounter, Guid Step), JObject[]> _stepPrerequisites = new();
     private readonly Dictionary<string, string> _strings = new(StringComparer.Ordinal);
@@ -290,6 +294,8 @@ public sealed class MerchantPool
             };
         }
         var type = Str(Child(card, "$type"));
+        if (type == "TCardEncounterCombat" && Str(Child(card, "InternalName")) is { } combatName)
+            _combatNames[id] = combatName;
         if (type == "TCardItem")
         {
             _itemCards.Add(id);
@@ -701,6 +707,38 @@ public sealed class MerchantPool
                     ? i
                 : 0
         : 0;
+
+    /// <summary>
+    /// A monster from the monsters table: its hand items and skills with tiers. Linked to the combat encounter by
+    /// InternalName (124 of 169 combat encounters match by name on 2026-12-23; the game's own link is not read).
+    /// </summary>
+    public void AddMonster(JObject monster)
+    {
+        if (Str(Child(monster, "InternalName")) is not { } name)
+            return;
+        var player = Child(monster, "Player");
+        var names = new[] { "Bronze", "Silver", "Gold", "Diamond", "Legendary" };
+        IEnumerable<(Guid, int, bool)> Read(JToken? list, bool skill) =>
+            Objects(list)
+                .Select(x =>
+                    (
+                        Guid.TryParse(Str(Child(x, "TemplateId")), out var g) ? g : Guid.Empty,
+                        Array.IndexOf(names, Str(Child(x, "Tier"))),
+                        skill
+                    )
+                )
+                .Where(x => x.Item1 != Guid.Empty && x.Item2 >= 0);
+        _monsterLoot[name] = Read(Child(Child(player, "Hand"), "Items"), false)
+            .Concat(Read(Child(player, "Skills"), true))
+            .ToArray();
+    }
+
+    /// <summary>The monster's items and skills (what a win can hand out), or empty when the monster is not linked.</summary>
+    public IReadOnlyList<(Guid Card, int Tier, bool Skill)> MonsterLoot(Guid encounter) =>
+        _combatNames.TryGetValue(encounter, out var name)
+        && _monsterLoot.TryGetValue(name, out var loot)
+            ? loot
+            : Array.Empty<(Guid, int, bool)>();
 
     /// <summary>True when the card is an item card.</summary>
     public bool IsItem(Guid card) => _itemCards.Contains(card);

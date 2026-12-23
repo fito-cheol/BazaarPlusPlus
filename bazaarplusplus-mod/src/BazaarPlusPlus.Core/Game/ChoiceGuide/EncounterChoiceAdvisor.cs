@@ -329,6 +329,7 @@ public static class EncounterChoiceAdvisor
                     o,
                     fx
                 ),
+                EncounterOptionKind.Monster => EncounterPower.Monster(pool, power, o.Template, fx),
                 _ => new PowerValue(null, false, 0, 0, o.Kind.ToString().ToLowerInvariant()),
             };
         return choice with
@@ -1469,7 +1470,9 @@ public static class EncounterChoiceAdvisor
         if (v.Percent is not { } p)
             return T("power: not worked out", "전투력 계산 못 함"); // why: PowerValue.Why (advice log)
         // No "%" on screen (it reads like a win rate); the unit is in the advice log (power_unit).
-        var today = v.Today ? T("today only ", "오늘만 ") : string.Empty;
+        var today =
+            (v.IfWon ? T("if won ", "이겼을 때 ") : string.Empty)
+            + (v.Today ? T("today only ", "오늘만 ") : string.Empty);
         var number = p.ToString("0.0", CultureInfo.InvariantCulture);
         return v.Unsolved > 0
             ? today
