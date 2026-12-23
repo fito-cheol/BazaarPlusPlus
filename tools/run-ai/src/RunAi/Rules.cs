@@ -543,11 +543,11 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
 
     private void SelectEvent(RunState s, Offer o, JsonElement def, Random rng)
     {
-        s.Xp += Int(def, "ExperienceAwardUponSelection");
         RunAbilities(s, def, "TTriggerOnCardSelected", rng);
         if (def.TryGetProperty("SelectionContext", out var sc) && sc.ValueKind == JsonValueKind.Object
             && sc.TryGetProperty("SpawnContext", out var spawn) && spawn.ValueKind == JsonValueKind.Object)
         {
+            s.PendingXp += Int(def, "ExperienceAwardUponSelection");
             var rules = sc.TryGetProperty("Rules", out var r) && r.ValueKind == JsonValueKind.Object ? r : default;
             s.Encounter = o.Template;
             s.Free = Bool(rules, "SelectionIsFree");
@@ -571,6 +571,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             CheckLevel(s, rng);
             return;
         }
+        s.Xp += Int(def, "ExperienceAwardUponSelection");
         CheckLevel(s, rng);
         AfterSelection(s, rng);
     }
@@ -838,6 +839,13 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     {
         s.Offers = [];
         s.RerollQuery = null;
+        if (s.PendingXp != 0)
+        {
+            // 만남이 끝날 때 경험치를 주고, 레벨업 고르기는 그 뒤에 연다(기록 Encounter → LevelUp 순서).
+            s.Xp += s.PendingXp;
+            s.PendingXp = 0;
+            CheckLevel(s, rng);
+        }
         AfterSelection(s, rng);
     }
 

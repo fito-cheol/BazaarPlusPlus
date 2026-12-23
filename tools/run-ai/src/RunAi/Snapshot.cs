@@ -62,6 +62,10 @@ public sealed partial class Rules
         s.Multiple = Bool(rules, "multiple");
         s.CanExit = Bool(rules, "exit");
         s.Encounter = GameData.Str(b, "encounter") is { Length: > 0 } enc ? enc.ToLowerInvariant() : null;
+        // 만남 고르기 화면 안이면 그 만남의 경험치는 아직 안 받은 상태다(나갈 때 받음).
+        if (state == "Encounter" && s.Encounter != null && data.HasCard(s.Encounter)
+            && data.Card(s.Encounter).TryGetProperty("ExperienceAwardUponSelection", out var xpAward) && xpAward.ValueKind == JsonValueKind.Number)
+            s.PendingXp = (int)xpAward.GetDouble();
         s.RerollCost = Int(b, "reroll_cost");
         s.RerollsLeft = b.TryGetProperty("rerolls_remaining", out var rl) && rl.ValueKind == JsonValueKind.Number ? rl.GetInt32() : -1;
         if (s.Encounter != null && data.HasCard(s.Encounter) && rules.ValueKind == JsonValueKind.Object

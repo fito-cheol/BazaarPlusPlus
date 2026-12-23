@@ -56,6 +56,13 @@ public sealed class RunState
     public int Gold { get; set; }
     public int Income { get; set; }
     public int Xp { get; set; }
+
+    /// <summary>
+    /// 이벤트·상인 만남의 경험치 중 아직 안 준 것. 게임은 만남을 고를 때가 아니라 만남(고르기 화면)이 끝날 때 준다:
+    /// 기록에서 PlayerExperienceGained는 Encounter → Choice/LevelUp으로 넘어가는 응답(나가기 65, 아이템 고르기 31, 스킬 고르기 13)에 오고,
+    /// 만남을 고르는 응답(SelectEncounter → Encounter 122)에는 0번 온다(2026-12-23 개발용 6판).
+    /// </summary>
+    public int PendingXp { get; set; }
     public int Level { get; set; } = 1;
     public int Prestige { get; set; }
     public bool Fated { get; set; }
