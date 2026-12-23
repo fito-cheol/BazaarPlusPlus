@@ -634,7 +634,17 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     {
         var def = data.Card(stepId);
         s.Xp += Int(def, "ExperienceAwardUponSelection");
+        var pendingBefore = s.Pending.Count;
         RunAbilities(s, def, "TTriggerOnCardSelected", rng);
+        // 단계가 연 아이템·스킬 화면은 무료다(2026-12-23): 기록에서 단계를 고른 뒤 열린 화면 19번이 모두 free였다
+        // (만남 규칙이 유료인 A Strange Mushroom·Tiny Furry Creature 18번 포함). 전에는 만남 규칙을 따라 유료 상점으로 열었다.
+        var added = s.Pending.Count - pendingBefore;
+        for (var k = 0; k < s.Pending.Count && added > 0; k++)
+            if (s.Pending[k].Label == "단계" && !s.Pending[k].Free)
+            {
+                s.Pending[k] = s.Pending[k] with { Free = true, Offers = s.Pending[k].Offers.Select(x => x with { Price = 0 }).ToList() };
+                added--;
+            }
         OpenNested(s, stepId, def, rng);
         CheckLevel(s, rng);
     }
