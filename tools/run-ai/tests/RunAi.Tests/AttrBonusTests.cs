@@ -98,6 +98,25 @@ public class AttrBonusTests
         Assert.InRange(engine.Find("t")!.V[CombatSim.Core.Attr.CooldownMax], cooldown * (1 - cut / 100.0) - 1, cooldown * (1 - cut / 100.0) + 1);
     }
 
+    [Fact]
+    public void Selling_a_raffle_ticket_gives_a_small_item()
+    {
+        // 기록: Raffle Ticket을 팔면 작은 아이템이 하나 생긴다(81c7a046#130 Memory Card, #466 Trumpet 등).
+        const string RaffleTicket = "3174b74a-9e67-4db7-ba98-0d4935b2586d";
+        var rules = GameDataTests.MakeRules();
+        for (var seed = 1; seed <= 20; seed++)
+        {
+            var s = rules.NewRun("Vanessa", new Random(seed));
+            s.Items.Clear();
+            var ticket = new Card { Id = "rt", Template = RaffleTicket, Type = "Item", Tier = 0, Size = 1, Section = "Hand", Socket = 0 };
+            s.Items.Add(ticket);
+            s.Items.Remove(ticket);
+            var estimated = s.EffectsEstimated;
+            rules.FireOwned(s, Rules.CardSold, new Random(seed), ticket);
+            Assert.True(s.Items.Count == 1, $"시드 {seed}: 아이템 {s.Items.Count}개, 못 푼 효과 {s.EffectsEstimated - estimated} {string.Join(",", s.EstimatedWhy.Keys)} 해석 못 함 {string.Join(",", Spawner.Unknown.Keys.Take(5))}");
+        }
+    }
+
     private sealed class NoFight : IFighter
     {
         public FightOutcome Fight(RunState run, Opponent opponent, Random rng) => FightOutcome.Loss;

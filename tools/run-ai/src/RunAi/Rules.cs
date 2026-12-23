@@ -248,9 +248,11 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 var item = s.Items[a.Index];
                 // 판매가는 표준표 + 카드 효과로 오른 값. 판매 발동(돼지저금통 등)은 팔기 직전 값으로 실행한다.
                 var price = SellPrice(item);
+                // 판 카드를 먼저 빼고 발동한다(2026-12-23): 그 칸에 판매 효과가 만든 아이템이 들어간다.
+                // 기록 81c7a046#130 등 Raffle Ticket 판매에서 꽉 찬 보드에도 새 아이템이 생겼다. 발동 값은 빼기 전 카드 그대로다.
+                s.Items.Remove(item);
                 FireOwned(s, CardSold, rng, item);
                 s.Gold += price;
-                s.Items.Remove(item);
                 break;
             case "Stash":
                 Move(s, s.Items[a.Index], "Stash");

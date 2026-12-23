@@ -312,7 +312,15 @@ public static class StateCheck
                     var miss = rDelta != vDelta;
                     Field(label, miss);
                     if (miss)
-                        Cause($"{label}{flag} / {where}", $"{tag} 기록 {Pretty(rDelta, Name)} 가상 {Pretty(vDelta, Name)}");
+                    {
+                        // 뺀 카드가 같고 새로 생긴 카드 수가 같으면 무작위로 뽑힌 카드만 다른 것으로 본다(결정마다 같은 난수를 써서 기록과 같은 카드를 뽑을 수 없음).
+                        var rp = Pretty(rDelta, Name).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                        var vParts = Pretty(vDelta, Name).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                        var sameShape = rp.Where(x => x.StartsWith('-')).OrderBy(x => x).SequenceEqual(vParts.Where(x => x.StartsWith('-')).OrderBy(x => x))
+                            && rp.Count(x => x.StartsWith('+')) == vParts.Count(x => x.StartsWith('+')) && rp.Any(x => x.StartsWith('+'));
+                        Cause(sameShape ? $"[원인 앎] 무작위로 생긴 카드가 다름(개수 같음) {label}" : $"{label}{flag} / {where}",
+                            $"{tag} 기록 {Pretty(rDelta, Name)} 가상 {Pretty(vDelta, Name)}");
+                    }
                 }
             }
         }

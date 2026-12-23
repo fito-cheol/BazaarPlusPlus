@@ -220,6 +220,7 @@ IAgent MakeAgent(string name, Rules rules, EngineFighter fighter) => name switch
 
 void PrintUnknown()
 {
+    Console.WriteLine($"  「N초 동안」 효과 카드가 든 실제 전투 {EngineFighter.TimedFights}");
     Console.WriteLine($"  단계·만남 후보 화면 {LookaheadAgent.StepScreens}, 뒤 화면을 잰 화면 {LookaheadAgent.StepScreensNested}, 1등 값 같음: 고른 직후 {LookaheadAgent.StepTiesFlat} / 뒤 화면까지 {LookaheadAgent.StepTiesDeep}");
     foreach (var (k, v) in Spawner.Unknown.OrderByDescending(x => x.Value).Take(40))
         Console.WriteLine($"  해석 못 함 {v,5} {k}");

@@ -189,10 +189,19 @@ public sealed class EngineFighter(GameData data) : IFighter
         return new(r.Outcome == Outcome.PlayerWins, r.Transformed && r.TierSingle ? "등급 가정 하나" : null);
     }
 
+    /// <summary>실제 전투 중 양쪽 보드(내 손·스킬, 상대 카드)에 「N초 동안」(TCombatDuration) 효과가 든 카드가 있던 전투 수.</summary>
+    public static int TimedFights;
+    private static readonly ConcurrentDictionary<string, bool> _timed = new();
+    private bool HasTimed(string template) =>
+        _timed.GetOrAdd(template, t => data.HasCard(t) && data.Card(t).GetRawText().Contains("\"TCombatDuration\"", StringComparison.Ordinal));
+
     /// <summary>실제 전투. 계산 불가면 승패를 지어내지 않고 판단 불가를 돌려준다.</summary>
     public FightOutcome Fight(RunState s, Opponent o, Random rng)
     {
         Interlocked.Increment(ref _fights);
+        if (s.Items.Where(i => i.Section == "Hand").Select(i => i.Template).Concat(s.Skills.Select(k => k.Template))
+            .Concat(o.Cards?.Select(c => c.Template) ?? []).Any(HasTimed))
+            Interlocked.Increment(ref TimedFights);
         var seed = rng.Next();
         var result = Once(s, o, seed);
         if (result.Won == null)
