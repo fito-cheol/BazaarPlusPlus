@@ -112,6 +112,8 @@ public sealed class EncounterChoiceAdvisorTests
             [G(90)] = Event(91, 92),
             [G(91)] = Step("Gold", "Add", 9),
             [G(92)] = Step("Income", "Subtract", 1),
+            [G(95)] = Event(96),
+            [G(96)] = Step("HealthMax", "Add", 200),
         };
 
     // Every build holds the two owned cards and G(1): G(1) is wanted (2 kinds owned: 50% threshold).
@@ -907,6 +909,9 @@ public sealed class EncounterChoiceAdvisorTests
     }
 
     private static EncounterChoice AdviseShare(params int[] candidates) =>
+        AdviseShareAt(1, candidates);
+
+    private static EncounterChoice AdviseShareAt(int level, params int[] candidates) =>
         EncounterChoiceAdvisor.Advise(
             Pool(),
             new EncounterChoiceAdvisor.Input(
@@ -927,7 +932,7 @@ public sealed class EncounterChoiceAdvisorTests
                 TomorrowTiers = new double[] { 1, 0, 0, 0 },
                 OwnedTiers = Array.Empty<int>(),
             },
-            ShopRules.Current!.With("encounter_share_pick", 1)
+            ShopRules.Current!.With("encounter_share_pick", level)
         );
 
     [Fact]
@@ -1011,5 +1016,45 @@ public sealed class EncounterChoiceAdvisorTests
         Assert.Equal(current.Rule, none.Rule);
         Assert.Equal(current.Pick, none.Pick);
         Assert.Equal(embedded, none.Rule == "S44");
+    }
+
+    [Fact]
+    public void SharePickOneSkipsScreensWithAHealthCandidateAndTwoTakesEveryScreen()
+    {
+        // Shop G(50) with a max-health event G(95).
+        var one = AdviseShareAt(1, 50, 95);
+        Assert.NotNull(
+            one.Options[1].MaxHealth ?? (one.Options[1].Picks.Any(p => p.MaxHealth != 0) ? 1 : null)
+        );
+        Assert.NotEqual("S44", one.Rule);
+        var off = AdviseShareAt(0, 50, 95);
+        Assert.Equal(off.Rule, one.Rule);
+        Assert.Equal(
+            EncounterChoiceAdvisor.Describe(off, id => id.ToString()),
+            EncounterChoiceAdvisor.Describe(one, id => id.ToString())
+        );
+        var two = AdviseShareAt(2, 50, 95);
+        Assert.Equal("S44", two.Rule);
+        Assert.Equal(0, two.Pick);
+        // Without the health candidate, 1 is on.
+        Assert.Equal("S44", AdviseShareAt(1, 50, 80).Rule);
+    }
+
+    [Fact]
+    public void PowerTextIsLeftOutWhenFewerThanTwoCandidatesHaveANumber()
+    {
+        foreach (var level in new[] { 0, 2 })
+        {
+            var choice = AdviseShareAt(level, 50, 95);
+            Assert.All(choice.Options, o => Assert.True(o.HidePower));
+            var text = string.Join(
+                "\n",
+                EncounterChoiceAdvisor.Describe(choice, id => id.ToString())
+            );
+            Assert.DoesNotContain("power", text);
+            // S44 lists every candidate's facts: the health fact stays.
+            if (level == 2)
+                Assert.Contains("+200", text);
+        }
     }
 }

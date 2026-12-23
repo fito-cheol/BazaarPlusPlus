@@ -287,12 +287,15 @@ static class Encounters
                     TomorrowTiers = tiers.GetValueOrDefault(day + 1),
                 };
                 var clock = Stopwatch.StartNew();
-                // BPP_SHARE_PICK=1: the ten-win share chooser on (encounter_share_pick 1), to check before switching it on.
+                // BPP_SHARE_PICK=1 or 2: the ten-win share chooser on at that encounter_share_pick level, to check before switching it on.
                 var choice = EncounterChoiceAdvisor.Advise(
                     pool,
                     input,
-                    Environment.GetEnvironmentVariable("BPP_SHARE_PICK") == "1"
-                        ? ShopRules.Current!.With("encounter_share_pick", 1)
+                    Environment.GetEnvironmentVariable("BPP_SHARE_PICK") is "1" or "2"
+                        ? ShopRules.Current!.With(
+                            "encounter_share_pick",
+                            Environment.GetEnvironmentVariable("BPP_SHARE_PICK") == "2" ? 2 : 1
+                        )
                         : null
                 );
                 if (outcomesPath != null)

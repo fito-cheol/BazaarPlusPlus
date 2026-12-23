@@ -83,6 +83,9 @@ public sealed record EncounterOption(
 
     public IReadOnlyList<MerchantCard>? GiftCards { get; init; }
 
+    /// <summary>Power text left off screen: fewer than two candidates on the screen have a power number.</summary>
+    public bool HidePower { get; init; }
+
     /// <summary>Events: a pick turns one of my cards into a random card (Mandala).</summary>
     public bool Transform { get; init; }
 
@@ -262,6 +265,24 @@ public static class EncounterChoiceAdvisor
     public static bool SharePickOn(ShopRules? rules) =>
         Threshold(rules ?? ShopRules.Current, "encounter_share_pick", 0) >= 1;
 
+    /// <summary>
+    /// encounter_share_pick 1: only screens with no max-health or skill-upgrade candidate (the share knows nothing of
+    /// their value); 2: every screen; 0: off.
+    /// </summary>
+    public static bool SharePickOn(ShopRules? rules, EncounterChoice choice)
+    {
+        var level = Threshold(rules ?? ShopRules.Current, "encounter_share_pick", 0);
+        if (level >= 2)
+            return true;
+        if (level < 1)
+            return false;
+        return !choice.Options.Any(o =>
+            o.MaxHealth != null
+            || o.Picks.Any(p => p.MaxHealth != 0)
+            || o.Upgrades?.CardType == "Skill"
+        );
+    }
+
     public static EncounterChoice Advise(MerchantPool pool, Input input, ShopRules? rules = null)
     {
         // The game and the replay pass no table: read the embedded one, as AdviseCore does.
@@ -270,9 +291,16 @@ public static class EncounterChoiceAdvisor
         choice = FreeOverShopsRule(pool, input, choice) ?? choice;
         choice = WithPower(pool, input, choice);
         // Ten-win share chooser: always worked out for the advice log; it decides only with encounter_share_pick 1.
+        // Power text only when at least two candidates show a number (the table does not decide; a repeated
+        // "not worked out" on every candidate says nothing). The advice log keeps power_*.
+        if (choice.Options.Count(o => PowerText(o.Power) is { } t && t.Contains('+')) < 2)
+            choice = choice with
+            {
+                Options = choice.Options.Select(o => o with { HidePower = true }).ToArray(),
+            };
         var share = EncounterShare.Score(pool, input, choice);
         choice = choice with { Share = share };
-        if (SharePickOn(rules) && share.Pick is { } pick)
+        if (SharePickOn(rules, choice) && share.Pick is { } pick)
             choice = choice with
             {
                 Pick = pick,
@@ -1312,11 +1340,9 @@ public static class EncounterChoiceAdvisor
     )
     {
         if (hideNumbers && option.Kind is EncounterOptionKind.Shop)
-            return T("shop", "상점")
-                + (PowerText(option.Power) is { } ps ? ", " + ps : string.Empty);
+            return T("shop", "상점") + (ShownPower(option) is { } ps ? ", " + ps : string.Empty);
         if (hideNumbers && option.Kind is EncounterOptionKind.FreeItems && option.FixedCard == null)
-            return T("free", "무료")
-                + (PowerText(option.Power) is { } pf ? ", " + pf : string.Empty);
+            return T("free", "무료") + (ShownPower(option) is { } pf ? ", " + pf : string.Empty);
         var facts = new List<string>();
         switch (option.Kind)
         {
@@ -1491,7 +1517,7 @@ public static class EncounterChoiceAdvisor
                     );
                 break;
         }
-        if (PowerText(option.Power) is { } pt)
+        if (ShownPower(option) is { } pt)
             facts.Add(pt);
         return string.Join(", ", facts);
     }
@@ -1528,6 +1554,9 @@ public static class EncounterChoiceAdvisor
     }
 
     /// <summary>"power +4.7%", "today only power +10%", "power +2%+ (2 of 5 not worked out)", "power: not worked out".</summary>
+    private static string? ShownPower(EncounterOption option) =>
+        option.HidePower ? null : PowerText(option.Power);
+
     public static string? PowerText(PowerValue? v)
     {
         if (v == null)
