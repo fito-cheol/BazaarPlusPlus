@@ -1,6 +1,7 @@
 import json,glob,statistics as st,math
-P='C:/Users/ckim/bazaar-work/power/'
-N="C:/Users/ckim/AppData/Roaming/Claude/side-session-notes/local_1156ec40-1807-4c05-96c5-f0b3c986bad9/"
+import sys
+P=(sys.argv[1] if len(sys.argv)>1 else 'C:/Users/ckim/bazaar-work/power')+'/'
+N=(sys.argv[2] if len(sys.argv)>2 else P)+"/"
 dump={(s['run'],s['day'],s['hour'],s['seq']):s for s in map(json.loads,open(N+'shops-dump-tiers.jsonl',encoding='utf-8'))}
 adv={}
 for f in glob.glob(P+'advice-769af0d4/*.jsonl'):
@@ -70,8 +71,11 @@ print('-- 1~3일 카드 표(영웅별, 추천에 쓰지 않음)')
 tab={}
 for x in sc:
   if x['key'][1]>3: continue
-  for t,v in x['val'].items(): tab.setdefault((x['hero'],x['name'].get(t),x['tiers'].get(t)),[]).append(v)
-print('| 영웅 | 카드 | 등급 | 화면 수 | 값(이긴 비율 차이) | 95% 구간 |'); print('|---|---|---|---|---|---|')
-for (h,n,tr),v in sorted(tab.items(),key=lambda kv:(kv[0][0],-st.mean(kv[1]))):
-  if len(v)<3: print(f'| {h} | {n} | {tr} | {len(v)} | 표본 부족 | |'); continue
-  m,lo,hi,_=ci(v); print(f'| {h} | {n} | {tr} | {len(v)} | {m*100:+.1f}%p | {lo*100:+.1f} ~ {hi*100:+.1f} |')
+  for t,v in x['val'].items(): tab.setdefault((x['hero'],x['name'].get(t),x['tiers'].get(t)),[]).append((x['g'],v))
+print('| 영웅 | 카드 | 등급 | 화면 수 | 서로 다른 전투 수 | 값(이긴 비율 차이) | 95% 구간(전투별 평균으로) |'); print('|---|---|---|---|---|---|---|')
+for (h,n,tr),v in sorted(tab.items(),key=lambda kv:(kv[0][0],-st.mean(y for _,y in kv[1]))):
+  per={}
+  for g,y in v: per.setdefault(g,[]).append(y)
+  xs=[st.mean(y) for y in per.values()]
+  if len(xs)<3: print(f'| {h} | {n} | {tr} | {len(v)} | {len(xs)} | 표본 부족 | |'); continue
+  m,lo,hi,_=ci(xs); print(f'| {h} | {n} | {tr} | {len(v)} | {len(xs)} | {m*100:+.1f}%p | {lo*100:+.1f} ~ {hi*100:+.1f} |')
