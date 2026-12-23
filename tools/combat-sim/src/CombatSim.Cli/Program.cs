@@ -1657,6 +1657,30 @@ int TenFx(string buildsPath, string poolPath, string heroName, string mode, stri
     var onlyPath = Environment.GetEnvironmentVariable("TENFX_ONLY"); // 「template|tier」 줄 목록이면 그 카드만
     var only = onlyPath == null ? null : File.ReadAllLines(onlyPath).ToHashSet();
     var decks = mine.Select((b, i) => (i, day: b[2][3].GetInt32(), cards: Cards(b, true))).ToList();
+    var perDeck = int.Parse(Environment.GetEnvironmentVariable("TENFX_PERDECK") ?? "0");
+    if (perDeck > 0)
+    {
+        // 덱마다 아이템을 하나씩 뺀 값(있는 덱 − 뺀 덱)을 (덱, 카드)별로 남긴다. 덱은 목록에서 같은 간격으로 perDeck개.
+        var stepD = Math.Max(1.0, decks.Count / (double)perDeck);
+        var chosen = Enumerable.Range(0, Math.Min(perDeck, decks.Count)).Select(k => decks[(int)(k * stepD)]).ToList();
+        var drows = new List<object>(); var dinfo = new Dictionary<string, object>(); var wd = System.Diagnostics.Stopwatch.StartNew();
+        Parallel.ForEach(chosen, new ParallelOptions { MaxDegreeOfParallelism = int.Parse(Environment.GetEnvironmentVariable("POWER_THREADS") ?? "4") }, d =>
+        {
+            var id = $"{heroName}-{d.i}";
+            var w = Play(d.cards, d.day); var list = new List<object>();
+            if (w.Any(q => q.Win < 0)) return;
+            foreach (var c in d.cards.Where(c => c.Type == "Item"))
+            {
+                var o = Play([.. d.cards.Where(x => x != c)], d.day);
+                if (o.Any(q => q.Win < 0)) continue;
+                list.Add(new { deck = id, template = c.Template, kind = "insert", from = (string?)null, to = c.Tier, n = Foes(d.day).Count,
+                    margin_pp = w.Zip(o).Average(z => z.First.Margin - z.Second.Margin) * 100 });
+            }
+            lock (drows) { drows.AddRange(list); dinfo[id] = new { hero = heroName == "TheDragons" ? "Hero8" : heroName, cards = d.cards.Select(c => c.Template).ToList() }; if (dinfo.Count % 50 == 0) Console.WriteLine($"{dinfo.Count}/{chosen.Count} {wd.Elapsed.TotalSeconds:0}초"); }
+        });
+        File.WriteAllText(outPath, JsonSerializer.Serialize(new { decks = dinfo, rows = drows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals }));
+        return 0;
+    }
     var freq = decks.SelectMany(d => d.cards.Where(c => c.Type == "Item").Select(c => (c.Template, c.Tier)).Distinct().Select(k => (k, d.i)))
         .GroupBy(x => x.k).OrderByDescending(g => g.Count())
         .Where(g => only == null || only.Contains(g.Key.Template + "|" + g.Key.Tier)).Take(limit).ToList();
@@ -1775,7 +1799,13 @@ int EncVal(string specPath, string poolPath, string outPath)
         {
             var id = a.GetProperty("id").GetString()!; var kind = a.GetProperty("kind").GetString()!;
             var b = Copy(me); string? why = null; var removedCount = 0;
-            if (kind == "health")
+            if (kind == "remove")
+            {
+                var tplR = a.GetProperty("template").GetString()!;
+                var x = b.Cards.FirstOrDefault(c => c.IsPlayer && c.Section == "Hand" && c.Type == "Item" && c.Template == tplR);
+                if (x == null) why = "보드에 없음"; else b.Cards.Remove(x);
+            }
+            else if (kind == "health")
             {
                 var add = a.GetProperty("amount").GetInt32();
                 b.Player["HealthMax"] = b.Player.GetValueOrDefault("HealthMax") + add; b.Player["Health"] = b.Player.GetValueOrDefault("Health") + add;
