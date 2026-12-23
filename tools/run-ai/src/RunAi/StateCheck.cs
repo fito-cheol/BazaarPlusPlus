@@ -27,6 +27,7 @@ public static class StateCheck
         int held = 0, heldKnown = 0; // 가상 상태에 있는 칸의 어긋남 수, 그중 원인을 아는 것
         var drift = new Dictionary<string, int>(); // 칸별 (기록 변화 − 가상 변화)의 합: 시점만 다르면 0에 가깝다
         // 아이템 능력치가 바뀐 순간(같은 id·같은 등급, 엔진이 구한 기본값으로 오라를 뺌)을 원인별로 모은다(2026-12-23 BPP 요청).
+        var pvpDays = new SortedDictionary<int, (int Boards, int Hand, int Grown, int Unsplit, Dictionary<string, int> Sum)>();
         var grow = new Dictionary<string, (HashSet<string> Moments, int Changes, Dictionary<string, int> Sum, Dictionary<string, int> Sources)>();
         void Grow(string cause, string moment, string source, string key, int delta)
         {
@@ -81,6 +82,42 @@ public static class StateCheck
                 (Dictionary<string, double[]>? Before, Dictionary<string, double[]>? After)? bases = null;
                 var events = d.GetProperty("events").EnumerateArray().Select(x => x.GetString()).ToHashSet();
                 var growCause = GrowCause(data, cmd, b, chosenView, events);
+                if (growCause.StartsWith("전투") && Str(chosenView ?? default, "template") == "00000000-0000-0000-0000-000000000000")
+                {
+                    // PvP 직전 내 손 카드: 엔진이 오라를 빼 구한 기본값이 등급표 + 인챈트 값과 다른 카드(영구 증가로 봄).
+                    var board = BaseBoard(data, b);
+                    var day = Num(b, "day");
+                    var e = pvpDays.TryGetValue(day, out var e0) ? e0 : (Boards: 0, Hand: 0, Grown: 0, Unsplit: 0, Sum: new Dictionary<string, int>());
+                    e.Boards++;
+                    foreach (var it in b.GetProperty("items").EnumerateArray().Where(x => Str(x, "section") == "Hand" && (Str(x, "owner") ?? "Player") == "Player"))
+                    {
+                        e.Hand++;
+                        var template = (Str(it, "template") ?? "").ToLowerInvariant();
+                        if (board == null || !board.TryGetValue(Str(it, "id")!, out var baseValues) || !data.HasCard(template))
+                        {
+                            e.Unsplit++;
+                            continue;
+                        }
+                        var expect = data.TierAttributes(template, Math.Max(0, Array.IndexOf(GameData.Tiers, Str(it, "tier"))));
+                        if (Str(it, "enchant") is { } en)
+                            foreach (var (k, ev) in EnchantAttrs(data, template, en))
+                                expect[k] = expect.GetValueOrDefault(k) + ev;
+                        var grown = false;
+                        foreach (var (k, tv) in expect)
+                        {
+                            if (PriceKeys.Contains(k) || k is "Cooldown" or "Ammo" or "Charge" or "Freeze" or "Slow" or "Haste" or "Multicast" or "CooldownMax")
+                                continue;
+                            var diff = (int)Math.Round(baseValues[Attr.Id(k)] - tv);
+                            if (diff != 0)
+                            {
+                                grown = true;
+                                e.Sum[k] = e.Sum.GetValueOrDefault(k) + diff;
+                            }
+                        }
+                        e.Grown += grown ? 1 : 0;
+                    }
+                    pvpDays[day] = e;
+                }
                 foreach (var (id, after) in ai)
                 {
                     var template = Str(after, "template") ?? "";
@@ -300,6 +337,13 @@ public static class StateCheck
         Out("|---|---|---|---|---|");
         foreach (var (cause, g) in grow.OrderByDescending(x => x.Value.Moments.Count))
             Out($"| {cause} | {g.Moments.Count} | {g.Changes} | {string.Join(", ", g.Sum.OrderByDescending(x => Math.Abs(x.Value)).Take(6).Select(x => $"{x.Key} {x.Value:+0;-0}"))} | {string.Join(", ", g.Sources.OrderByDescending(x => x.Value).Take(5).Select(x => $"{x.Key} {x.Value}"))} |");
+        Out("");
+        Out("## 실제 PvP 직전 손 카드 중 기본값이 등급표 + 인챈트와 다른 카드(날별)");
+        Out("기본값 = 전투 엔진이 기록 값에서 오라를 뺀 값. 가격·쿨다운·탄약·Multicast는 뺌. 「가르지 못함」 = 엔진이 보드를 못 세움.");
+        Out("| 날 | 보드 | 손 카드 | 다른 카드 | 비율 | 가르지 못함 | 차이 합(큰 것 5개) |");
+        Out("|---|---|---|---|---|---|---|");
+        foreach (var (day, e) in pvpDays)
+            Out($"| {day} | {e.Boards} | {e.Hand} | {e.Grown} | {(e.Hand - e.Unsplit > 0 ? 100.0 * e.Grown / (e.Hand - e.Unsplit) : 0):F0}% | {e.Unsplit} | {string.Join(", ", e.Sum.OrderByDescending(x => Math.Abs(x.Value)).Take(5).Select(x => $"{x.Key} {x.Value:+0;-0}"))} |");
         Out("");
         Out("## 칸별 누적 차이(기록 변화 − 가상 변화의 합, 비교한 결정만)");
         foreach (var (k, v) in drift)
