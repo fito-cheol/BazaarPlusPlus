@@ -116,3 +116,13 @@ powershell -ExecutionPolicy Bypass -File .\uninstall-overlay.ps1
   Android는 별도 APK 빌드/서명이 필요해 아직 포함하지 않았습니다.
 - 샘플 데이터는 이 키트와 무관합니다. 내보낸 샘플 ZIP은 공개 저장소에
   올리지 말고 Private 저장소에만 보관하세요.
+
+## 한국어판과 함께 쓰기 (PersonalGuard)
+
+한국어판(BPP_Korean)의 자동 업데이트는 개인판과 같은 DLL 4개를 바꿉니다. `install-overlay.ps1`은 개인판 사본을 `BazaarPlusPlusV6\PersonalOverlay\current\`에 두고, `BepInEx\patchers\zz.BazaarPlusPlus.PersonalGuard.dll`을 설치합니다. 게임을 켤 때 플러그인을 읽기 전에 이 patcher가 개인판을 되돌립니다.
+
+- 되돌리는 경우: 깔린 DLL의 BPP 버전이 개인판과 같거나 낮을 때. 4개를 모두 바꾸고, 바꾸기 전 파일은 `PersonalOverlayBackup\guard-<시각(UTC)>\`에 둡니다.
+- 그대로 두는 경우: 깔린 BPP가 더 새것(로그 `PersonalGuard personal_update_needed`), 사본 해시가 기록과 다름(`copy_corrupt`), 꺼 둠.
+- 끄기: `BazaarPlusPlusV6\PersonalOverlay\guard.ini`에 `enabled = false` 한 줄.
+- 상태 보기: `update-from-github.ps1 -Check`의 `PersonalGuard` 줄, 또는 `PersonalOverlay\guard-state.txt`.
+- `uninstall-overlay.ps1`은 사본을 `PersonalOverlay\retired-<시각>`으로, patcher를 백업 폴더로 옮겨 다시 되돌리지 않게 합니다.

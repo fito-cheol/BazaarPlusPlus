@@ -161,6 +161,20 @@ foreach ($name in $script:DllNames) {
     Write-Host "Restored $name"
 }
 
+# PersonalGuard would put the personal DLLs back at the next start: retire its copy and move the
+# patcher into the backup folder (both moved, not deleted).
+$overlayDir = Join-Path $dataRoot 'PersonalOverlay'
+$currentDir = Join-Path $overlayDir 'current'
+if (Test-Path -LiteralPath $currentDir) {
+    Move-Item -LiteralPath $currentDir -Destination (Join-Path $overlayDir ("retired-" + (Get-Date -Format 'yyyyMMdd-HHmmss')))
+    Write-Host 'PersonalGuard copy retired (PersonalOverlay\current moved aside)'
+}
+$guardPatcher = Join-Path $gameRoot 'BepInEx\patchers\zz.BazaarPlusPlus.PersonalGuard.dll'
+if (Test-Path -LiteralPath $guardPatcher) {
+    Move-Item -LiteralPath $guardPatcher -Destination (Join-Path $backupDir 'zz.BazaarPlusPlus.PersonalGuard.dll.removed') -Force
+    Write-Host 'PersonalGuard patcher moved to the backup folder'
+}
+
 Write-Host ''
 Write-Host 'Official DLLs restored from backup.'
 Write-Host "The backup folder was kept at: $backupDir"

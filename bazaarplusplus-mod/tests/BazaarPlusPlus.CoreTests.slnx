@@ -30,6 +30,7 @@
         <Project Path="RunLoggingPipeline.Net10.Tests/RunLoggingPipeline.Net10.Tests.csproj" />
         <Project Path="SteamSnapshot.Tests/SteamSnapshot.Tests.csproj" />
         <Project Path="Updater.Tests/Updater.Tests.csproj" />
+        <Project Path="PersonalGuard.Tests/PersonalGuard.Tests.csproj" />
         <Project Path="UpgradePreviewValueMath.Tests/UpgradePreviewValueMath.Tests.csproj" />
         <Project Path="VoiceSubtitles.Tests/VoiceSubtitles.Tests.csproj" />
     </Folder>

@@ -125,6 +125,14 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet build failed with exit code $LASTEXITCODE. Common causes: game updated past what this fork supports, missing NuGet network access, or an SDK older than .NET 10."
 }
 
+# The guard patcher (BepInEx\patchers): puts the personal DLLs back when another mod's updater
+# (the Korean edition) replaced them with the same or an older BPP version.
+$guardProject = Join-Path $repoRoot 'bazaarplusplus-mod\src\BazaarPlusPlus.PersonalGuard\BazaarPlusPlus.PersonalGuard.csproj'
+& dotnet build $guardProject -c $Configuration --nologo
+if ($LASTEXITCODE -ne 0) { throw "dotnet build of the PersonalGuard patcher failed with exit code $LASTEXITCODE." }
+$guardDll = Join-Path $repoRoot "bazaarplusplus-mod\src\BazaarPlusPlus.PersonalGuard\bin\$Configuration\netstandard2.1\zz.BazaarPlusPlus.PersonalGuard.dll"
+if (-not (Test-Path -LiteralPath $guardDll)) { throw "PersonalGuard build output not found at '$guardDll'." }
+
 # The desktop project copies its references next to BazaarPlusPlus.dll, so all
 # four DLLs normally sit in one bin folder. Search robustly anyway and prefer
 # the newest copy of each.
@@ -173,6 +181,16 @@ try {
             bytes  = (Get-Item -LiteralPath $destination).Length
             sha256 = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
         }
+    }
+
+    $payloadPatchers = Join-Path $staging 'payload\BepInEx\patchers'
+    New-Item -ItemType Directory -Path $payloadPatchers -Force | Out-Null
+    $guardTarget = Join-Path $payloadPatchers 'zz.BazaarPlusPlus.PersonalGuard.dll'
+    Copy-Item -LiteralPath $guardDll -Destination $guardTarget -Force
+    $fileRecords += [ordered]@{
+        path   = 'payload/BepInEx/patchers/zz.BazaarPlusPlus.PersonalGuard.dll'
+        bytes  = (Get-Item -LiteralPath $guardTarget).Length
+        sha256 = (Get-FileHash -LiteralPath $guardTarget -Algorithm SHA256).Hash.ToLowerInvariant()
     }
 
     foreach ($scriptName in @('install-overlay.ps1', 'uninstall-overlay.ps1')) {

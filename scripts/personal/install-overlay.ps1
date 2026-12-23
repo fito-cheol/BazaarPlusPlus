@@ -199,6 +199,38 @@ foreach ($name in $script:DllNames) {
     Write-Host "Installed $name"
 }
 
+# PersonalGuard: a copy of the four DLLs and their hashes for the guard patcher, which puts them
+# back at game start when another mod's updater (the Korean edition) replaced them with the same or
+# an older BPP version. The previous copy is moved aside, not deleted.
+$overlayDir = Join-Path $dataRoot 'PersonalOverlay'
+$currentDir = Join-Path $overlayDir 'current'
+if (Test-Path -LiteralPath $currentDir) {
+    Move-Item -LiteralPath $currentDir -Destination (Join-Path $overlayDir "previous-$timestamp")
+}
+New-Item -ItemType Directory -Path $currentDir -Force | Out-Null
+$personalVersion = ([Reflection.AssemblyName]::GetAssemblyName((Join-Path $payloadDir 'BazaarPlusPlus.dll')).Version)
+$commit = $null
+$zipManifest = Join-Path $PSScriptRoot 'manifest.json'
+if (Test-Path -LiteralPath $zipManifest) { $commit = (Get-Content -LiteralPath $zipManifest -Raw | ConvertFrom-Json).source_commit }
+$lines = @("version $($personalVersion.Major).$($personalVersion.Minor).$([Math]::Max(0, $personalVersion.Build))", "commit $(if ($commit) { $commit } else { 'unknown' })")
+foreach ($name in $script:DllNames) {
+    Copy-Item -LiteralPath (Join-Path $payloadDir $name) -Destination (Join-Path $currentDir $name) -Force
+    $lines += "sha256 $name $((Get-FileHash -LiteralPath (Join-Path $currentDir $name) -Algorithm SHA256).Hash.ToLowerInvariant())"
+}
+Set-Content -LiteralPath (Join-Path $currentDir 'record.txt') -Value $lines -Encoding ASCII
+
+$guardSource = Join-Path $PSScriptRoot 'payload\BepInEx\patchers\zz.BazaarPlusPlus.PersonalGuard.dll'
+$guardInstalled = $false
+if (Test-Path -LiteralPath $guardSource) {
+    $patchersDir = Join-Path $gameRoot 'BepInEx\patchers'
+    New-Item -ItemType Directory -Path $patchersDir -Force | Out-Null
+    $guardTarget = Join-Path $patchersDir 'zz.BazaarPlusPlus.PersonalGuard.dll'
+    if (Test-Path -LiteralPath $guardTarget) { Copy-Item -LiteralPath $guardTarget -Destination (Join-Path $backupDir 'zz.BazaarPlusPlus.PersonalGuard.dll') -Force }
+    Copy-Item -LiteralPath $guardSource -Destination $guardTarget -Force
+    $guardInstalled = $true
+    Write-Host 'Installed PersonalGuard patcher (BepInEx\patchers\zz.BazaarPlusPlus.PersonalGuard.dll)'
+}
+
 $record = [ordered]@{
     schema       = 1
     kind         = 'personal-overlay-install'
@@ -206,6 +238,7 @@ $record = [ordered]@{
     game_path    = $gameRoot
     backup_dir   = $backupDir
     files        = $records
+    personal_guard = $guardInstalled
 }
 $recordPath = Join-Path $backupDir 'install-record.json'
 $record | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $recordPath -Encoding UTF8

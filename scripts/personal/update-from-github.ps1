@@ -81,6 +81,20 @@ if ($Check) {
     }
     $waiting = @(Get-NewerStagedVersions -DataRoot $s.data_root -PluginsDir $s.plugins_dir)
     foreach ($w in $waiting) { Write-Host "  WAITING official $($w.version) (installed $($w.installed)): the next start installs it over the overlay ($($w.path))"; $bad++ }
+    # PersonalGuard (does not change the exit code): installed, and its last run.
+    $gameDir = Split-Path -Parent (Split-Path -Parent $s.plugins_dir)
+    $guardPatcher = Join-Path $gameDir 'BepInEx\patchers\zz.BazaarPlusPlus.PersonalGuard.dll'
+    $guardCopy = Join-Path $s.data_root 'PersonalOverlay\current\record.txt'
+    $guardState = Join-Path $s.data_root 'PersonalOverlay\guard-state.txt'
+    Write-Host ("  PersonalGuard patcher: {0}, copy: {1}" -f $(if (Test-Path -LiteralPath $guardPatcher) { 'installed' } else { 'missing' }), $(if (Test-Path -LiteralPath $guardCopy) { 'present' } else { 'missing' }))
+    if (Test-Path -LiteralPath $guardState) {
+        $g = @{}
+        foreach ($line in Get-Content -LiteralPath $guardState) { $i = $line.IndexOf(' = '); if ($i -gt 0) { $g[$line.Substring(0, $i)] = $line.Substring($i + 3) } }
+        Write-Host "  PersonalGuard last run $($g['last_run_at']): $($g['last_action']) ($($g['last_reason']))"
+        if ($g.ContainsKey('last_restored_at')) { Write-Host "  PersonalGuard last restore $($g['last_restored_at']): $($g['last_restored_reason'])" }
+    } else {
+        Write-Host '  PersonalGuard has not run yet (no guard-state.txt)'
+    }
     if ($bad) { Write-Host 'Not the personal build anymore, or it will be replaced: see above.'; exit 1 }
     Write-Host 'Personal build in place, nothing waiting.'
     exit 0
