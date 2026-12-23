@@ -347,13 +347,14 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     }
 
     /// <summary>아이템을 얻는다: 합칠 수 있으면 합치고, 아니면 손 → 보관함 순서로 빈 칸에 둔다. 칸이 없으면 버린다(가정, false).</summary>
-    public bool Gain(RunState s, string template, int tier)
+    /// <param name="fuse">같은 아이템과 합칠지. 효과로 생긴 아이템은 합치지 않는다(2026-12-23, 기록 81c7a046#500: Salvage Yard가 준 Chunk of Gold 두 개가 따로 들어감).</param>
+    public bool Gain(RunState s, string template, int tier, bool fuse = true)
     {
-        var fuse = FuseTarget(s, new Offer("Item", template, "", tier, 0));
-        if (fuse != null)
+        var target = fuse ? FuseTarget(s, new Offer("Item", template, "", tier, 0)) : null;
+        if (target != null)
         {
-            fuse.Tier++;
-            _log?.Add($"    합치기 {fuse.Name} → {GameData.Tiers[Math.Min(fuse.Tier, GameData.Tiers.Length - 1)]}");
+            target.Tier++;
+            _log?.Add($"    합치기 {target.Name} → {GameData.Tiers[Math.Min(target.Tier, GameData.Tiers.Length - 1)]}");
             return true;
         }
         var size = ItemSize(template);
@@ -895,7 +896,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                     if (type == "Item")
                     {
                         var before = s.Items.Count;
-                        if (Gain(s, p.Template, p.Tier) && s.Items.Count > before)
+                        if (Gain(s, p.Template, p.Tier, fuse: false) && s.Items.Count > before)
                             EnchantSpawned(s, action.GetProperty("SpawnContext"), null, s.Items[^1], rng);
                     }
                     else if (type == "Skill")

@@ -282,7 +282,7 @@ public sealed partial class Rules
                     if (type == "Item")
                     {
                         var before = s.Items.Count;
-                        if (!Gain(s, p.Template, p.Tier))
+                        if (!Gain(s, p.Template, p.Tier, fuse: false))
                             s.LostToFullStash++;
                         else if (s.Items.Count > before)
                             EnchantSpawned(s, ctx, card, s.Items[^1], rng);
