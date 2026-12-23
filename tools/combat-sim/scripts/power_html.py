@@ -159,8 +159,14 @@ function fightLine(b){
   const wl = w.direct + w.burn + w.poison;
   if (w.returned > 0 && w.returned / Math.max(1, w.start) > dealt / Math.max(1, l.start))
     return head + `${who[0]} 체력을 ${fmt(w.returned,0)}만큼 되돌려 ${who[1]} 피해(${fmt(wl,0)})를 버텼습니다`;
-  return head + `${who[0]} ${fmt(x.f.seconds)}초 동안 피해 ${fmt(dealt,0)}(주로 ${main[0]})를 주어 먼저 쓰러뜨렸습니다`;
+  const also = w.returned / Math.max(1, w.start) >= 0.5 ? ` ${who[0]} 체력도 ${fmt(w.returned,0)}만큼 되돌렸습니다.` : '';
+  return head + `${who[0]} ${fmt(x.f.seconds)}초 동안 피해 ${fmt(dealt,0)}(주로 ${main[0]})를 주어 먼저 쓰러뜨렸습니다.` + also;
 }
+// 실제 승패와 허수아비 「다 깎는 시간」 비교가 반대인 날(내가 1.2배 넘게 빠른데 졌거나, 상대가 빠른데 이김)
+function dummyMisses(b){ const me = b.sides.me.result, foe = b.sides.foe.result; if (me.Error || foe.Error) return false;
+  const tm = killAt(me.damage, b.sides.foe.health), tf = killAt(foe.damage, b.sides.me.health);
+  const meFaster = tm != null && (tf == null || tm < tf / 1.2), foeFaster = tf != null && (tm == null || tf < tm / 1.2);
+  return b.won ? foeFaster : meFaster; }
 function divNote(b){ const d = DIV[b.Id.slice(0,4)]; if (!d) return '기록 대조 자료 없음';
   return d.diverge == null ? '끝까지 기록과 같음' : d.diverge === 0 ? '처음부터 기록과 다름(추정)' : `${fmt(d.diverge/20,0)}초까지는 기록과 같음, 그 뒤는 추정`; }
 function fightTable(b){ const x = fightOf(b); if (!x) return '';
@@ -195,7 +201,7 @@ function foesNear(day){ // 그날 기록 상대. 5건 미만이면 앞뒤 날을
 const metricOf = (m, b, side, real) => { const r = b.sides[side].result; if (r.Error) return null;
   return m.get(r, b, real ? b.sides[side === 'me' ? 'foe' : 'me'].health : undefined); };
 function rank(v, arr){ if (!arr.length || v == null) return null; return (arr.filter(x => x < v).length + arr.filter(x => x === v).length/2) / arr.length; }
-function fillRuns(){ $('run').innerHTML = runIds.map(r => `<option value="${r}">${esc(runName(r))}</option>`).join(''); $('run').value = runIds.includes(D.target) ? D.target : runIds[0]; fillDays(); }
+function fillRuns(){ $('run').innerHTML = runIds.map(r => `<option value="${r}">${esc(runName(r))}</option>`).join(''); $('run').value = runIds.includes(D.target) ? D.target : (runIds.find(r => (RUNS[r]||{}).status === 'completed') ?? runIds[0]); fillDays(); }
 function fillDays(){ const bs = D.battles.filter(b => b.Run === $('run').value).sort((a,b)=>a.Day-b.Day);
   $('day').innerHTML = bs.map(b => `<option value="${b.Id}">${b.Day}일 (${b.won?'이김':'짐'})</option>`).join(''); draw(); }
 function scaled(p, k){ return p ? {...p, Mean:p.Mean*k, Low:p.Low*k, High:p.High*k} : p; }
@@ -261,7 +267,7 @@ function draw(){
   const b = D.battles.find(x => x.Id === $('day').value); const me = b.sides.me, r = me.result, p = pr(b.Day);
   dayCharts(b);
   const base = foesNear(b.Day);
-  $('why').textContent = fightLine(b) ?? reason(b);
+  $('why').textContent = (fightLine(b) ?? reason(b)) + (dummyMisses(b) ? ' · 허수아비로는 덜 재지는 날(허수아비 비교는 반대 쪽이 빠름)' : '');
   $('fightTable').innerHTML = fightTable(b);
   $('basis').textContent = `${b.Day}일 기록 상대 ${base.n}건` + (base.w ? ` (5건 미만이라 ${b.Day-base.w}~${b.Day+base.w}일 ${base.pool.length}건으로 넓힘, 표본 부족)` : '');
   if (r.Error){ $('fact').textContent = '이 날 보드는 계산할 수 없는 효과가 있어 재지 못했습니다: ' + r.Error; $('lack').textContent=''; ['meters','curve','skills','items'].forEach(k=>$(k).innerHTML=''); return; }
@@ -331,11 +337,13 @@ function draw(){
     const disLine = noDisrupt ? '' : `<div class="uk-small">방해 ${contribText(scaled(c.FireReduction,100), '%p', 1)}</div><div class="pm-bar dis" style="width:${w(c.FireReduction, maxF)}%"></div>`;
     const virt = c.Name === 'Virtuoso' ? '<div class="uk-small pm-unk">방어를 깎는 까닭 미확인</div>' : '';
     const cw = CW[b.Id] && CW[b.Id].cards.find(z => z.Id === c.Id);
-    const winLine = cw ? `<div class="uk-small"><b>실제 상대와의 전투에서 ${c.Type === 'Skill' ? '빈 스킬로 바꾸면' : '빼면'} 이긴 횟수 ${CW[b.Id].fullWins} → ${cw.wins} / ${CW[b.Id].seeds}</b>${cw.same === CW[b.Id].seeds ? ' (시드마다 결과가 같음)' : ''}</div>` : '';
+    const mg = cw && cw.margin, unknownM = !mg || mg.N < 2 || mg.Low == null || (mg.Low <= 0 && mg.High >= 0);
+    const leftTxt = cw && cw.foeLeft != null && CW[b.Id].fullFoeLeft != null ? (unknownM ? ', 남은 체력 차이를 알 수 없음' : `, 상대 남은 체력 ${fmt(CW[b.Id].fullFoeLeft*100,0)}% → ${fmt(cw.foeLeft*100,0)}%`) : '';
+    const winLine = cw ? `<div class="uk-small"><b>실제 상대와의 전투에서 ${c.Type === 'Skill' ? '빈 스킬로 바꾸면' : '빼면'} 이긴 횟수 ${CW[b.Id].fullWins} → ${cw.wins} / ${CW[b.Id].seeds}${leftTxt}</b></div>` : '';
     const reachNote = REACH[c.Name] === 'both' ? '<div class="uk-small pm-warn">상대에게도 걸리는 효과: 내 쪽에 주는 변화만 쟀고, 상대 것을 줄이거나 바꾸는 이득은 재지 않음</div>' : '';
-    return `<div class="pm-card">${img}<div style="flex:1"><b>${esc(c.Name)}</b>${winLine}<div class="uk-small uk-muted">참고: 허수아비 기준</div>
+    return `<div class="pm-card">${img}<div style="flex:1"><b>${esc(c.Name)}</b>${winLine}<details${cw ? '' : ' open'}><summary class="uk-small uk-muted">참고: 허수아비 기준</summary>
       <div class="uk-small">공격(20초 피해) ${contribText(c.Damage20, '', 0)}</div><div class="pm-bar" style="width:${w(c.Damage20, maxA)}%"></div>
-      ${defLine}${disLine}${virt}${reachNote}</div></div>`; };
+      ${defLine}${disLine}</details>${virt}${reachNote}</div></div>`; };
   const order = list => list.sort((x,y) => (x.Damage20?.Mean ?? 0) - (y.Damage20?.Mean ?? 0));
   const note = '<p class="uk-small uk-muted">막대가 길수록 그 카드가 많이 보탭니다(빼면 줄어드는 양). 시드 30개를 같은 시드끼리 짝지어 잰 차이의 99.9% 구간이 0을 지나면 숫자 대신 「차이를 알 수 없음」으로 적습니다. 스킬은 빼지 않고 아무 일도 안 하는 빈 스킬로 바꿔 재므로, 시드 30개가 모두 똑같으면 「이 덱에서는 효과 없음」입니다.</p>';
   if (!me.contributions){ $('skills').innerHTML = $('items').innerHTML = '<div class="uk-empty">이 판은 카드별 기여를 재지 않았습니다.</div>'; }
