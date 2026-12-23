@@ -258,15 +258,21 @@ public static class EncounterChoiceAdvisor
     private static double Threshold(ShopRules? table, string name, double fallback) =>
         table != null && table.Thresholds.TryGetValue(name, out var v) ? v : fallback;
 
+    /// <summary>encounter_share_pick of the given table, or of the embedded one when none is given.</summary>
+    public static bool SharePickOn(ShopRules? rules) =>
+        Threshold(rules ?? ShopRules.Current, "encounter_share_pick", 0) >= 1;
+
     public static EncounterChoice Advise(MerchantPool pool, Input input, ShopRules? rules = null)
     {
+        // The game and the replay pass no table: read the embedded one, as AdviseCore does.
+        rules ??= ShopRules.Current;
         var choice = AdviseCore(pool, input, rules);
         choice = FreeOverShopsRule(pool, input, choice) ?? choice;
         choice = WithPower(pool, input, choice);
         // Ten-win share chooser: always worked out for the advice log; it decides only with encounter_share_pick 1.
         var share = EncounterShare.Score(pool, input, choice);
         choice = choice with { Share = share };
-        if (Threshold(rules, "encounter_share_pick", 0) >= 1 && share.Pick is { } pick)
+        if (SharePickOn(rules) && share.Pick is { } pick)
             choice = choice with
             {
                 Pick = pick,

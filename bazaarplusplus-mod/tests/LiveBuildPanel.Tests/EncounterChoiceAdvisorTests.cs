@@ -978,4 +978,38 @@ public sealed class EncounterChoiceAdvisorTests
             EncounterChoiceAdvisor.Describe(on, id => id.ToString())
         );
     }
+
+    [Fact]
+    public void SharePickReadsTheEmbeddedTableWhenNoneIsPassed()
+    {
+        var embedded = ShopRules.Current!.Thresholds["encounter_share_pick"] >= 1;
+        Assert.Equal(embedded, EncounterChoiceAdvisor.SharePickOn(null));
+        Assert.True(
+            EncounterChoiceAdvisor.SharePickOn(ShopRules.Current.With("encounter_share_pick", 1))
+        );
+        // A call without a table gives what the embedded table gives (encounter_share_pick 0 today: no S44).
+        var input = new EncounterChoiceAdvisor.Input(
+            Builds,
+            TwoKinds,
+            "Vanessa",
+            1,
+            Array.Empty<Guid>(),
+            10,
+            new double[] { 1, 0, 0, 0 },
+            new[] { 50, 80 }
+                .Select(c => new EncounterChoiceAdvisor.Candidate(G(c), "i" + c))
+                .ToArray()
+        )
+        {
+            Income = 0,
+            Rows = Rows,
+            TomorrowTiers = new double[] { 1, 0, 0, 0 },
+            OwnedTiers = Array.Empty<int>(),
+        };
+        var none = EncounterChoiceAdvisor.Advise(Pool(), input);
+        var current = EncounterChoiceAdvisor.Advise(Pool(), input, ShopRules.Current);
+        Assert.Equal(current.Rule, none.Rule);
+        Assert.Equal(current.Pick, none.Pick);
+        Assert.Equal(embedded, none.Rule == "S44");
+    }
 }
