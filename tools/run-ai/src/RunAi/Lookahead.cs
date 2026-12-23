@@ -725,7 +725,7 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
             var game = new Random(rng.Next());
             rules.Apply(clone, a, NoFight.Instance, game);
             double? nestedValue = null;
-            if (NestedPicks && _nested == 0 && offer.Kind is "Step" or "Encounter" && OpensPick(offer.Template))
+            if (NestedPicks && _nested == 0 && offer.Kind is "Step" or "Encounter" && (NestedWide ? MayChange(s, a) : OpensPick(offer.Template)))
             {
                 nestedCount++;
                 nestedValue = NestedMean(s, a, nestedBase, opponents, seeds);
@@ -763,6 +763,22 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
                     : details.All(d => d.Win <= 0) ? "모두 짐"
                     : "그 밖";
                 TieKinds.AddOrUpdate($"{(nestedCount > 0 ? "뒤 화면 잼" : "뒤 화면 안 잼")} / {kind}", 1, (_, n) => n + 1);
+                if (kind == "후보가 전투에 영향 없음")
+                {
+                    // 보드가 같은 동률 나누기(BPP 2026-12-23): 후보마다 고른 뒤 무엇이 바뀌는지, 지금 AI가 무엇을 고르는지.
+                    var kinds = tied.Select(x => StepKind(s, x.Action)).ToList();
+                    for (var i = 0; i < tied.Count; i++)
+                    {
+                        TieCandKinds.AddOrUpdate(kinds[i], 1, (_, n) => n + 1);
+                        TieCandNames.AddOrUpdate($"{kinds[i]} / {s.Offers[tied[i].Action.Index].Name}", 1, (_, n) => n + 1);
+                    }
+                    TieScreenKinds.AddOrUpdate(string.Join(" + ", kinds.Distinct().Order()), 1, (_, n) => n + 1);
+                    var spread = tied.Max(x => x.Value) - tied.Min(x => x.Value);
+                    var firstIdx = tied.Min(x => x.Action.Index);
+                    var rule = spread < 1e-12 ? (best!.Index == firstIdx ? "값이 정확히 같음 → 앞 칸" : "값이 정확히 같음 → 앞 칸 아님")
+                        : "값 차이 0.0005 안 → 작은 가산(골드·레벨)이 큰 쪽";
+                    TieRules.AddOrUpdate(rule, 1, (_, n) => n + 1);
+                }
             }
         }
         // 승률이 같은 후보 가르기(RUNAI_TIEBREAK=1, 기본 끔, BPP 2026-12-23): 값이 같은(0.0005 안) 후보끼리만
@@ -860,6 +876,40 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     /// <summary>뒤 화면을 몇 번 뽑아 평균할지(RUNAI_NESTED_DRAWS, 기본 8). 후보마다 같은 난수 묶음(nestedBase + k)을 쓴다.</summary>
     public int NestedDraws { get; init; } = Knob("RUNAI_NESTED_DRAWS", 8);
 
+    /// <summary>
+    /// 뒤 화면을 재는 조건 넓히기(RUNAI_NESTED_WIDE, 기본 끔, BPP 2026-12-23): 설명의 「Choose」 대신, 들어가면 보드·스킬·골드·경험치(수입·레벨·최대 체력 포함) 중
+    /// 하나라도 바뀌거나 새 화면이 열릴 수 있는 단계는 모두 잰다. 상점은 진열을 뽑아 지금 골드로 가장 나은 한 번의 구매까지, 이벤트는 고르기와 결과까지 본다.
+    /// 뽑기는 앞보기 자기 난수(판 진행 난수와 다른 묶음)로 NestedDraws번 평균한다.
+    /// </summary>
+    public bool NestedWide { get; init; } = Knob("RUNAI_NESTED_WIDE", 0) == 1;
+
+    /// <summary>고른 뒤 새 고르기 화면이 열렸나: 고르기·상점 상태이고, 진열이 고르기 전 화면에서 고른 것을 뺀 나머지와 다르면 새 화면이다.</summary>
+    private static bool Opened(RunState s, GameAction a, RunState c)
+    {
+        if (c.Phase is not (Phase.Shop or Phase.Pick) || c.Offers.Count == 0)
+            return false;
+        var rest = s.Offers.Where((_, i) => i != a.Index).Select(o => o.Template).Order();
+        return !c.Offers.Select(o => o.Template).Order().SequenceEqual(rest);
+    }
+
+    /// <summary>들어가면 무엇이든 바뀔 수 있는가: 서로 다른 앞보기 난수 3개로 적용해 하나라도 상태가 바뀌면 참.</summary>
+    private bool MayChange(RunState s, GameAction a)
+    {
+        for (var k = 0; k < 3; k++)
+        {
+            var c = s.Clone();
+            rules.Apply(c, a, NoFight.Instance, new Random(104729 * (k + 1)));
+            if (Opened(s, a, c))
+                return true;
+            if (c.Gold != s.Gold || c.Xp != s.Xp || c.Level != s.Level || c.Income != s.Income || c.HealthMax != s.HealthMax
+                || c.Items.Count != s.Items.Count || c.Skills.Count != s.Skills.Count
+                || c.Items.Zip(s.Items).Any(p => p.First.Template != p.Second.Template || p.First.Tier != p.Second.Tier || p.First.Enchant != p.Second.Enchant
+                    || !p.First.AttrBonus.OrderBy(x => x.Key).SequenceEqual(p.Second.AttrBonus.OrderBy(x => x.Key))))
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>단계·만남 후보 화면 수, 그중 뒤 화면을 잰 화면 수, 1등 값이 같은(차이 0.0005 이하) 화면 수(고른 직후 값 / 뒤 화면까지 본 값).</summary>
     public static int StepScreens, StepScreensNested, StepTiesFlat, StepTiesDeep;
 
@@ -873,6 +923,45 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     /// 앞보기는 고르기 전에 보이는 것만 쓴다(BPP 2026-12-23): 단계 설명 문구에 「Choose」(고르기 화면이 열림)가 있을 때만 뒤 화면을 잰다.
     /// 예) Feed It 「(if you have a Food) Choose a Skill」은 잼, Pet It 「Gain … Max Health」는 고른 직후 값만 씀.
     /// </summary>
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> TieCandKinds = new();
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> TieCandNames = new();
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> TieScreenKinds = new();
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> TieRules = new();
+
+    /// <summary>
+    /// 단계 후보를 고르면 무엇이 바뀌는지(집계용): 서로 다른 난수 3개로 적용해 본다.
+    /// 상점 / 뒤에 스킬·아이템·단계 고르기 / 아이템·스킬 바로 받음 / 골드·경험치·수입 / 변화 없음, 결과가 난수마다 다르면 「(무작위)」, 못 푼 효과가 있으면 「자료로 결과 모름」.
+    /// </summary>
+    private string StepKind(RunState s, GameAction a)
+    {
+        var results = new List<string>();
+        string kind = "";
+        var unsolved = false;
+        for (var k = 0; k < 3; k++)
+        {
+            var c = s.Clone();
+            var u0 = Spawner.ThreadUnsolved;
+            var e0 = c.EffectsEstimated;
+            rules.Apply(c, a, NoFight.Instance, new Random(7919 * (k + 1)));
+            unsolved |= Spawner.ThreadUnsolved > u0 || c.EffectsEstimated > e0;
+            var opened = Opened(s, a, c);
+            var nextKinds = c.Offers.Select(o => o.Kind).Distinct().ToList();
+            var k0 = c.Phase == Phase.Shop && !c.Free && opened ? "상점"
+                : opened && nextKinds.All(x => x == "Skill") ? "뒤에 스킬 고르기"
+                : opened && nextKinds.All(x => x == "Item") ? "뒤에 아이템 고르기"
+                : opened ? "뒤에 단계·섞인 고르기"
+                : c.Items.Count + c.Skills.Count > s.Items.Count + s.Skills.Count ? "아이템·스킬 바로 받음"
+                : c.Gold != s.Gold || c.Xp != s.Xp || c.Level != s.Level || c.Income != s.Income || c.HealthMax != s.HealthMax ? "골드·경험치·수입"
+                : "변화 없음";
+            if (k == 0)
+                kind = k0;
+            results.Add($"{c.Gold}/{c.Xp}/{c.Income}/{string.Join(",", c.Items.Select(i => i.Template + i.Tier + i.Enchant).Order())}/{string.Join(",", c.Skills.Select(i => i.Template).Order())}/{string.Join(",", c.Offers.Select(o => o.Template + o.Tier))}");
+        }
+        if (unsolved)
+            return "자료로 결과 모름";
+        return results.Distinct().Count() > 1 ? kind + "(무작위)" : kind;
+    }
+
     private bool OpensPick(string template)
     {
         if (!rules.Data.HasCard(template))
@@ -968,7 +1057,11 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
                 var (choice, _) = ChooseTake(clone, next, game, 2, 1);
                 if (choice == Undecided)
                     break;
+                var paidShop = clone.Phase == Phase.Shop && !clone.Free && choice.Kind == "Buy";
                 rules.Apply(clone, choice, NoFight.Instance, game);
+                // 넓힌 앞보기는 상점에서 한 번만 산다(BPP: 지금 골드로 가장 나은 한 번의 구매까지).
+                if (NestedWide && paidShop)
+                    break;
             }
         }
         finally { _nested--; }
