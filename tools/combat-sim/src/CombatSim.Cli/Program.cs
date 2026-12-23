@@ -38,6 +38,22 @@ switch (args.FirstOrDefault())
         return Fresh();
     case "tenwin":
         return RunTenWin(args[1], args[2], args[3], int.Parse(args[4]));
+    case "basefrac":
+    {
+        var (bt, _) = Load(args[1]);
+        var cj = CardsAt(bt.RecordedAtMs);
+        var en = new Engine(bt, cj, 1);
+        foreach (var c in bt.Cards) { var card = en.Find(c.Id); if (card == null) continue;
+            foreach (var k in c.Attrs.Keys) { var v = card.Base[Attr.Id(k)]; if (Math.Abs(v - Math.Round(v)) > 1e-6) Console.WriteLine($"{c.Name} {k} {v:0.###}"); } }
+        foreach (var (n, pl, d) in new[] { ("me", en.Player, bt.Player), ("foe", en.Opponent, bt.Opponent) })
+            foreach (var k in d.Keys) { var v = pl.Base[Attr.Id(k)]; if (Math.Abs(v - Math.Round(v)) > 1e-6) Console.WriteLine($"{n} {k} {v:0.###}"); }
+        var eb = new Engine(BaseBoard.From(bt, cj), cj, 1);
+        foreach (var c in bt.Cards) { var x = en.Find(c.Id); var y = eb.Find(c.Id); if (x == null || y == null) continue;
+            for (var i = 0; i < x.V.Length; i++) if (x.V[i] != y.V[i] || x.Has[i] != y.Has[i]) Console.WriteLine($"시작 값 다름 {c.Name} {Attr.Name(i)} {x.V[i]} → {y.V[i]} (있음 {x.Has[i]} → {y.Has[i]})"); }
+        foreach (var (n, x, y) in new[] { ("me", en.Player, eb.Player), ("foe", en.Opponent, eb.Opponent) })
+            for (var i = 0; i < x.V.Length; i++) if (x.V[i] != y.V[i]) Console.WriteLine($"시작 값 다름 {n} {Attr.Name(i)} {x.V[i]} → {y.V[i]}");
+        return 0;
+    }
     case "powertrace":
         return PowerTrace(args[1], args[2]);
     case "power":
