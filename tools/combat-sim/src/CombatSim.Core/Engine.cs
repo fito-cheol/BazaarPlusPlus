@@ -96,6 +96,9 @@ public sealed class Engine
     public Random Random { get; }
     public int Day { get; }
     public int Frame { get; private set; } = -1;
+    private readonly List<(int Frame, Action Undo)> _expiries = [];
+    /// <summary>ms 뒤 프레임 끝에 되돌림을 실행한다(「N초 동안」 효과).</summary>
+    public void Expire(int ms, Action undo) => _expiries.Add((Frame + Math.Max(1, ms / FrameMs), undo));
     public bool SandstormActive => _sandstormTicks > 0;
 
     /// <summary>지금까지 모래폭풍이 한쪽 플레이어에게 준 피해 합계(양쪽 같음).</summary>
@@ -1141,6 +1144,12 @@ public sealed class Engine
                 RunPending();
                 Cleanse(Player);
                 Cleanse(Opponent);
+                // 「N초 동안」(TCombatDuration) 효과가 끝나면 그만큼 되돌린다(관찰 없음: 카드 정의의 DurationInMs만 보고 정함, 미확인).
+                foreach (var undo in _expiries.Where(x => x.Frame <= Frame).ToList())
+                {
+                    _expiries.Remove(undo);
+                    undo.Undo();
+                }
                 // 사용 효과가 없는 아이템의 「사용됨」 이벤트.
                 foreach (var (card, _) in _used.Where(x => x.Frame <= Frame).ToList())
                     RaiseUsed(card);

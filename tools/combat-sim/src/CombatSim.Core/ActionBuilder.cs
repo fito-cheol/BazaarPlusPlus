@@ -102,11 +102,18 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
                 var attribute = Attr.Id(action.GetProperty("AttributeType").GetString()!);
                 var value = compiler.Value(action.GetProperty("Value"));
                 var operation = action.GetProperty("Operation").GetString()!;
+                var duration = DurationMs(action);
                 return c =>
                 {
                     foreach (var target in targets(c))
                     {
-                        engine.ChangePlayer(target, attribute, Apply(target.Base[attribute], operation, value(c)), card);
+                        var before = target.Base[attribute];
+                        engine.ChangePlayer(target, attribute, Apply(before, operation, value(c)), card);
+                        if (duration > 0)
+                        {
+                            var delta = target.Base[attribute] - before;
+                            engine.Expire(duration, () => engine.ChangePlayer(target, attribute, target.Base[attribute] - delta, card));
+                        }
                         Traced(card, id, type, [target.Side]);
                     }
                 };
@@ -119,12 +126,21 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
                 var attribute = Attr.Id(action.GetProperty("AttributeType").GetString()!);
                 var value = compiler.Value(action.GetProperty("Value"));
                 var operation = action.GetProperty("Operation").GetString()!;
+                var duration = DurationMs(action);
                 return c =>
                 {
                     var list = targets(c);
                     var amount = value(c);
                     foreach (var target in list)
-                        engine.ChangeCard(target, attribute, Apply(target.Base[attribute], operation, amount));
+                    {
+                        var before = target.Base[attribute];
+                        engine.ChangeCard(target, attribute, Apply(before, operation, amount));
+                        if (duration > 0)
+                        {
+                            var delta = target.Base[attribute] - before;
+                            engine.Expire(duration, () => engine.ChangeCard(target, attribute, target.Base[attribute] - delta));
+                        }
+                    }
                     Traced(card, id, type, list.Select(x => x.Id).ToList());
                 };
             }
@@ -540,4 +556,10 @@ public sealed class ActionBuilder(Engine engine, Compiler compiler)
         var parts = e.GetProperty("Constraints").EnumerateArray().Select(Constraint).ToList();
         return all ? d => parts.All(p => p(d)) : d => parts.Any(p => p(d));
     }
+
+    /// <summary>「N초 동안」(TCombatDuration)의 ms. 없거나 다른 종류면 0(전투 끝까지).</summary>
+    private static int DurationMs(JsonElement action) =>
+        action.TryGetProperty("Duration", out var d) && d.ValueKind == JsonValueKind.Object
+        && d.TryGetProperty("$type", out var t) && t.GetString() == "TCombatDuration" && d.TryGetProperty("DurationInMs", out var ms)
+            ? (int)ms.GetDouble() : 0;
 }

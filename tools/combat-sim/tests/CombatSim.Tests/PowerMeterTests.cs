@@ -10,9 +10,12 @@ public class PowerMeterTests
     private const string Weapon = """{"Tiers":{"Bronze":{"AbilityIds":["0"],"AuraIds":[],"Attributes":{}}},"Abilities":{"0":{"Trigger":{"$type":"TTriggerOnCardFired"},"ActiveIn":"HandOnly","Action":{"$type":"TActionPlayerDamage","Target":{"$type":"TTargetPlayerRelative","TargetMode":"Opponent"}},"Priority":"Medium","Prerequisites":null}},"Auras":{}}""";
     private const string Slower = """{"Tiers":{"Bronze":{"AbilityIds":["0"],"AuraIds":[],"Attributes":{}}},"Abilities":{"0":{"Trigger":{"$type":"TTriggerOnFightStarted"},"ActiveIn":"HandOnly","Action":{"$type":"TActionCardSlow","Target":{"$type":"TTargetCardSection","TargetSection":"OpponentHand"}},"Priority":"Medium","Prerequisites":null}},"Auras":{}}""";
 
+    // 2초마다 피해, 전투 시작 때 3초 동안 자기 피해 +20(TCombatDuration).
+    private const string Buffed = """{"Tiers":{"Bronze":{"AbilityIds":["0","1"],"AuraIds":[],"Attributes":{}}},"Abilities":{"0":{"Trigger":{"$type":"TTriggerOnCardFired"},"ActiveIn":"HandOnly","Action":{"$type":"TActionPlayerDamage","Target":{"$type":"TTargetPlayerRelative","TargetMode":"Opponent"}},"Priority":"Medium","Prerequisites":null},"1":{"Trigger":{"$type":"TTriggerOnFightStarted"},"ActiveIn":"HandOnly","Action":{"$type":"TActionCardModifyAttribute","AttributeType":"DamageAmount","Operation":"Add","Value":{"$type":"TFixedValue","Value":20.0},"Duration":{"$type":"TCombatDuration","DurationInMs":3000},"Target":{"$type":"TTargetCardSelf"}},"Priority":"Medium","Prerequisites":null}},"Auras":{}}""";
+
     private static PowerMeter Meter()
     {
-        using var json = JsonDocument.Parse("{\"w\":" + Weapon + ",\"s\":" + Slower + "}");
+        using var json = JsonDocument.Parse("{\"w\":" + Weapon + ",\"s\":" + Slower + ",\"b\":" + Buffed + "}");
         return new PowerMeter(json.RootElement);
     }
 
@@ -71,5 +74,14 @@ public class PowerMeterTests
         Assert.InRange(r.FireReduction, 0.2, 0.35);
         Assert.True(r.BySlow >= 0.8 * r.FireReduction, $"감속 몫 {r.BySlow}, 전체 {r.FireReduction}");
         Assert.Equal(0, r.ByDestroy);
+    }
+
+    [Fact]
+    public void N초_동안_효과는_끝나면_되돌아간다_3초_동안_피해_더하기_20()
+    {
+        // 2.05초에 30(더해진 값), 3초 뒤 되돌아가 4.05·6.05·8.05초에 10씩 → 10초에 60. 되돌리지 않으면 120.
+        var r = Meter().Measure(Board(1000, Card("b1", "b", 0, ("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 10))), Pressure(), runs: 1);
+        Assert.Null(r.Error);
+        Assert.Equal(60, r.Damage[10], 0);
     }
 }
