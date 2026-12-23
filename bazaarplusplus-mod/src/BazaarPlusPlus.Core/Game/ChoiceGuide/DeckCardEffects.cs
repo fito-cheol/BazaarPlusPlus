@@ -108,7 +108,11 @@ public sealed class DeckCardEffects
             var score = ownedSet.Where(d.Value.Cards.Contains).Sum(id => weight[id]);
             scores[d.Key] = score;
         }
-        return new Weights(scores);
+        return new Weights(
+            scores,
+            weight,
+            decks.ToDictionary(d => d.Key, d => d.Value.Cards, StringComparer.Ordinal)
+        );
     }
 
     /// <summary>Weighted mean of the card's per-deck values (insert at that tier, or tier_up from it), or null.</summary>
@@ -120,25 +124,38 @@ public sealed class DeckCardEffects
             || !_values.TryGetValue((card, up, TierNames[tier]), out var list)
         )
             return null;
-        // Decks of my hero that have a value for this card; fewer than MinimumDecks: not worked out.
-        var held = list.Where(x => weights.Score.ContainsKey(x.Deck)).ToArray();
-        if (held.Length < MinimumDecks)
+        // Per deck (not per row): rows of the same deck, card and tier are averaged first (a deck can hold the card twice).
+        // Decks of my hero only; fewer than MinimumDecks: not worked out.
+        var perDeck = list.Where(x => weights.Score.ContainsKey(x.Deck))
+            .GroupBy(x => x.Deck, StringComparer.Ordinal)
+            .Select(g => (Deck: g.Key, Value: g.Average(x => x.Value)))
+            .ToArray();
+        if (perDeck.Length < MinimumDecks)
             return null;
-        // The Nearest decks by overlap score (ties by deck id, ordinal), weighted by that score.
+        // The card itself does not count toward closeness: its weight is taken off every deck holding it, then the
+        // Nearest decks by score (ties by deck id, ordinal) are averaged weighted by that score.
+        var own = weights.CardWeight.TryGetValue(card, out var cw) ? cw : 0;
+        double Score(string deck) =>
+            weights.Score[deck] - (weights.DeckCards[deck].Contains(card) ? own : 0);
         double sum = 0,
             total = 0;
         foreach (
-            var (deck, value) in held.OrderByDescending(x => weights.Score[x.Deck])
+            var (deck, value) in perDeck
+                .OrderByDescending(x => Score(x.Deck))
                 .ThenBy(x => x.Deck, StringComparer.Ordinal)
                 .Take(Nearest)
         )
         {
-            var w = weights.Score[deck];
+            var w = Score(deck);
             sum += w * value;
             total += w;
         }
         return total > 0 ? sum / total : null;
     }
 
-    public sealed record Weights(IReadOnlyDictionary<string, double> Score);
+    public sealed record Weights(
+        IReadOnlyDictionary<string, double> Score,
+        IReadOnlyDictionary<Guid, double> CardWeight,
+        IReadOnlyDictionary<string, HashSet<Guid>> DeckCards
+    );
 }

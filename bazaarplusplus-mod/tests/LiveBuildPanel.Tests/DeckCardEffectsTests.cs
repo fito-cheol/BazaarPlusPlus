@@ -21,6 +21,8 @@ public sealed class DeckCardEffectsTests
             var cards = new List<Guid> { G(2), G(9) };
             if (i <= 3)
                 cards.Add(G(1));
+            if (i == 1)
+                cards.Add(G(4));
             if (i is >= 4 and <= 9)
                 cards.Add(G(3));
             decks[id] = new JObject
@@ -31,6 +33,14 @@ public sealed class DeckCardEffectsTests
             rows.Add(Row(id, G(9), i));
             if (i <= 2)
                 rows.Add(Row(id, G(8), 100));
+            // Raising card 1 (held by d01-d03): worth 10, 20, 30.
+            if (i <= 3)
+                rows.Add(Row(id, G(1), 10 * i, up: true));
+            // Card 7: d01 holds two copies, measured as 0 and 10 (deck value 5); d02 20, d03 30.
+            if (i == 1)
+                rows.Add(Row(id, G(7), 0));
+            if (i <= 3)
+                rows.Add(Row(id, G(7), 10 * i));
         }
         decks["z1"] = new JObject
         {
@@ -43,39 +53,54 @@ public sealed class DeckCardEffectsTests
         );
     }
 
-    private static JObject Row(string deck, Guid card, double value) =>
+    private static JObject Row(string deck, Guid card, double value, bool up = false) =>
         new()
         {
             ["deck"] = deck,
             ["template"] = card.ToString(),
-            ["kind"] = "insert",
-            ["from"] = null,
-            ["to"] = "Bronze",
+            ["kind"] = up ? "tier_up" : "insert",
+            ["from"] = up ? "Bronze" : null,
+            ["to"] = up ? "Silver" : "Bronze",
             ["n"] = 60,
             ["margin_pp"] = value,
         };
 
-    public static readonly (string Name, int[] Owned, int Card, double? Expected)[] Examples =
+    public static readonly (
+        string Name,
+        int[] Owned,
+        int Card,
+        double? Expected,
+        bool Up
+    )[] Examples =
     {
-        ("rare card shared by d01-d03: their plain mean", new[] { 1 }, 9, 2.0),
-        ("card 3 shared by d04-d09", new[] { 3 }, 9, 6.5),
-        ("both: d01-d03 weigh log 4, d04-d09 log 2", new[] { 1, 3 }, 9, 51.0 / 12),
-        ("only a card every deck holds: all scores 0", new[] { 2 }, 9, null),
-        ("card 8 has values in 2 decks only", new[] { 1 }, 8, null),
+        ("rare card shared by d01-d03: their plain mean", new[] { 1 }, 9, 2.0, false),
+        ("card 3 shared by d04-d09", new[] { 3 }, 9, 6.5, false),
+        ("both: d01-d03 weigh log 4, d04-d09 log 2", new[] { 1, 3 }, 9, 51.0 / 12, false),
+        ("only a card every deck holds: all scores 0", new[] { 2 }, 9, null, false),
+        ("card 8 has values in 2 decks only", new[] { 1 }, 8, null, false),
+        (
+            "raising my card 1: card 1 itself is left out of closeness, only card 4 (d01) counts",
+            new[] { 1, 4 },
+            1,
+            10.0,
+            true
+        ),
+        (
+            "card 7: two rows in d01 averaged first (5), decks counted not rows",
+            new[] { 1 },
+            7,
+            55.0 / 3,
+            false
+        ),
     };
 
     [Fact]
     public void Shared_examples_give_the_expected_values()
     {
         var table = DeckCardEffects.Parse(ExampleTable());
-        foreach (var (name, owned, card, expected) in Examples)
+        foreach (var (name, owned, card, expected, up) in Examples)
         {
-            var got = table.Value(
-                table.WeightsFor("Vanessa", owned.Select(G)),
-                G(card),
-                0,
-                up: false
-            );
+            var got = table.Value(table.WeightsFor("Vanessa", owned.Select(G)), G(card), 0, up);
             if (expected == null)
                 Assert.True(got == null, name);
             else
@@ -87,7 +112,7 @@ public sealed class DeckCardEffectsTests
         var file = new JObject
         {
             ["note"] =
-                "DeckCardEffects reference: value = mean of margin_pp over the top 10 decks of the hero by overlap score (ties by deck id), weighted by score; null when fewer than 3 hero decks have the card or all scores are 0. Overlap score = sum over my cards in the deck of ln(hero decks / hero decks holding that card).",
+                "DeckCardEffects reference: rows of one deck with the same card, kind and tier are averaged first; decks (not rows) are counted. Value = mean of the per-deck margin_pp over the top 10 hero decks by overlap score (ties by deck id, ordinal), weighted by score; null when fewer than 3 hero decks have the card or all scores are 0. Overlap score = sum over my board cards in the deck of ln(hero decks / hero decks holding that card), leaving out the candidate card itself. tier is the insert tier or the tier_up from tier.",
             ["table"] = JObject.Parse(ExampleTable()),
             ["examples"] = new JArray(
                 Examples.Select(e => new JObject
@@ -96,7 +121,7 @@ public sealed class DeckCardEffectsTests
                     ["hero"] = "Vanessa",
                     ["board"] = new JArray(e.Owned.Select(n => G(n).ToString())),
                     ["candidate"] = G(e.Card).ToString(),
-                    ["kind"] = "insert",
+                    ["kind"] = e.Up ? "tier_up" : "insert",
                     ["tier"] = "Bronze",
                     ["expected"] = e.Expected is { } x ? Math.Round(x, 9) : null,
                 })
