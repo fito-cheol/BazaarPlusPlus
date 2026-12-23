@@ -306,6 +306,25 @@ public sealed class UiFoundationTests
 
     private sealed record FontRef(string Name);
 
+    [Fact]
+    public void NativeLabelCoverageRetriesOnlyWhileFontsAreNotReady()
+    {
+        Xunit.Assert.True(NativeGameFontSelection.ShouldRetryCoverage(true, 1));
+        Xunit.Assert.True(
+            NativeGameFontSelection.ShouldRetryCoverage(
+                true,
+                NativeGameFontSelection.MaxCoverageAttempts - 1
+            )
+        );
+        Xunit.Assert.False(
+            NativeGameFontSelection.ShouldRetryCoverage(
+                true,
+                NativeGameFontSelection.MaxCoverageAttempts
+            )
+        );
+        Xunit.Assert.False(NativeGameFontSelection.ShouldRetryCoverage(false, 1));
+    }
+
     private static void Assert(bool condition, string message) =>
         Xunit.Assert.True(condition, message);
 }

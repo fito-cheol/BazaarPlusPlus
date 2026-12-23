@@ -91,4 +91,13 @@ internal static class NativeGameFontSelection
                 return false;
         return true;
     }
+
+    internal const int MaxCoverageAttempts = 30;
+
+    internal const float CoverageRetrySeconds = 1f;
+
+    // Game labels are built before the game's font rules load; keep asking while the
+    // answer is "not ready yet", but stop after a bounded number of tries.
+    internal static bool ShouldRetryCoverage(bool waiting, int attempts) =>
+        waiting && attempts < MaxCoverageAttempts;
 }
