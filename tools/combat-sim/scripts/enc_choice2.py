@@ -56,7 +56,7 @@ def ratio_fn(x):
         near = sorted(range(len(bs)), key=lambda k: (-sum(w[y] for y in o if y in bs[k]), k))[:40]
         memo[t] = sum(t in bs[k] for k in near) / 40; return memo[t]
     return lambda b, k: share(json.loads(k)['template']) if json.loads(k)['kind'] == 'add' else 0.0
-res = {}; skipped = 0
+res = {}; skipped = 0; PICKS = []
 for x, s in zip(L, screens):
     bid = s['battle']
     def value(c, f): return st.mean(max([0.0] + [f(bid, k) for k in o]) for o in c['outs'])
@@ -71,7 +71,8 @@ for x, s in zip(L, screens):
         return st.mean(best - tv[i] for i in top), st.mean(1.0 if i in ok else 0.0 for i in top)
     rf = ratio_fn(x)
     out = {'tied': tied}
-    out['pick'] = pick([value(c, lambda b, k: table_value(x, k)) for c in s['cands']])
+    pv = [value(c, lambda b, k: table_value(x, k)) for c in s['cands']]
+    out['pick'] = pick(pv); PICKS.append([i for i, v in enumerate(pv) if v == max(pv)])
     out['ratio'] = pick([value(c, rf) for c in s['cands']])
     out['engine'] = pick(tv)
     out['rand'] = (st.mean(best - v for v in tv), len(ok) / len(tv))
@@ -94,3 +95,5 @@ for other in ['rand', 'ratio']:
     print(f'놓친 크기(효과 표 − {other}) 판 평균 {m:+.2f}%p (95% {lo:+.2f} ~ {hi:+.2f}), 효과 표가 덜 놓친 판 {sum(1 for q in d if q < 0)}/{len(d)}')
 d = [st.mean(o['pick'][0] - o['rand'][0] for o in v) for v in res.values()]; m, lo, hi = tci(d)
 print('판정:', '판단 불가' if n < 20 or len(res) < 4 else ('합격' if m < 0 and hi < 0 else '숫자만 표시'))
+import os
+if os.environ.get('PICKS_OUT'): json.dump(PICKS, open(os.environ['PICKS_OUT'], 'w'))
