@@ -38,6 +38,8 @@ switch (args.FirstOrDefault())
         return Fresh();
     case "tenwin":
         return RunTenWin(args[1], args[2], args[3], int.Parse(args[4]));
+    case "cardfx":
+        return CardFx(args[1], args[2], args[3], int.Parse(args[4]), args.Length > 5 ? int.Parse(args[5]) : int.MaxValue);
     case "eventval":
         return EventVal(args[1], args[2], args[3]);
     case "shopcf2":
@@ -1161,8 +1163,7 @@ int ShopCf(string specPath, string outPath)
 int ShopCf2(string specPath, string poolPath, string outPath, bool baseOnly)
 {
     var spec = JsonDocument.Parse(File.ReadAllText(specPath)).RootElement.EnumerateArray().ToList();
-    var pool = JsonDocument.Parse(File.ReadAllText(poolPath)).RootElement.EnumerateArray()
-        .Select(x => (id: x.GetProperty("id").GetString()!, run: x.GetProperty("run").GetString(), day: x.GetProperty("day").GetInt32())).ToList();
+    var pool = FoePool.Read(poolPath).Select(x => (id: x.Id, run: (string?)x.Run, day: x.Day)).ToList();
     var rows = new List<object>();
     string[] tiers = ["Bronze", "Silver", "Gold", "Diamond", "Legendary"];
     int W(string size) => size switch { "Large" => 3, "Medium" => 2, _ => 1 };
@@ -1299,11 +1300,8 @@ int ShopCf2(string specPath, string poolPath, string outPath, bool baseOnly)
 // (가) 하루(모자라면 이틀) 안쪽 기록 상대와의 승률·남은 체력 차이 변화 (나) PowerMeter 공격·버티기 변화를 짝으로 잰다. 게임 밖 전용.
 int EventVal(string poolPath, string runsCsv, string outPath)
 {
-    string[] sealedRuns = ["795557ca", "8d016806", "c678065a", "81be19e1"];
     var runs = runsCsv.Split(',');
-    var pool = JsonDocument.Parse(File.ReadAllText(poolPath)).RootElement.EnumerateArray()
-        .Select(x => (id: x.GetProperty("id").GetString()!, run: x.GetProperty("run").GetString()!, day: x.GetProperty("day").GetInt32()))
-        .Where(x => !sealedRuns.Contains(x.run)).ToList();
+    var pool = FoePool.Read(poolPath).Select(x => (id: x.Id, run: x.Run, day: x.Day)).ToList();
     var boards = pool.Where(x => runs.Contains(x.run)).ToList();
     string[] tiers = ["Bronze", "Silver", "Gold", "Diamond", "Legendary"];
     var cache = new Dictionary<string, (BattleData b, PowerMeter m, int level)>();
@@ -1422,6 +1420,127 @@ int EventVal(string poolPath, string runsCsv, string outPath)
         }
         lock (rows) rows.Add(new { head = Head(), per, n = plan.Count, approx = basePow.Approximate, changes = outs, skipped, seconds = watch.Elapsed.TotalSeconds });
         Console.WriteLine($"{bd.run} {bd.day}일 변경 {outs.Count} {watch.Elapsed.TotalSeconds:0}초");
+    });
+    File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals, WriteIndented = true }));
+    return 0;
+}
+
+
+// 카드별 「한 등급 올릴 때」 효과: 개발용 판 카드(스킬·아이템)마다 그 영웅이 쓸 수 있는 보드 K개에서
+// (그 카드를 지금 등급으로 가진 보드) 대 (한 등급 올린 보드)를 하루(모자라면 이틀) 안쪽 기록 상대와 짝으로 잰다.
+// 보드에 그 카드가 없으면 같은 등급으로 넣고(스킬은 그냥 더하고, 아이템은 빈 칸이 있을 때만) 잰다. 봉인 판은 보드·상대 모두 뺀다. 게임 밖 전용.
+int CardFx(string poolPath, string runsCsv, string outPath, int perCard, int limit)
+{
+    var runs = runsCsv.Split(',');
+    var pool = FoePool.Read(poolPath).Select(x => (id: x.Id, run: x.Run, day: x.Day)).ToList();
+    var boards = pool.Where(x => runs.Contains(x.run)).ToList();
+    string[] tiers = ["Bronze", "Silver", "Gold", "Diamond", "Legendary"];
+    int W(string size) => size switch { "Large" => 3, "Medium" => 2, _ => 1 };
+    var cache = new Dictionary<string, (BattleData b, JsonElement cards)>();
+    (BattleData b, JsonElement cards) Based(string id)
+    {
+        lock (cache)
+        {
+            if (cache.TryGetValue(id, out var c)) return c;
+            var (battle, _) = Load(id);
+            var cs = new PowerMeter(CardsAt(battle.RecordedAtMs)).Cards;
+            return cache[id] = (BaseBoard.From(battle, cs), cs);
+        }
+    }
+    foreach (var bd in boards) Based(bd.id);
+    // 잴 카드: 개발용 보드에 나온 (템플릿, 등급), Diamond 아래
+    var targets = boards.SelectMany(bd => Based(bd.id).b.Cards.Where(c => c.IsPlayer && c.Section != "Stash" && c.Type is "Item" or "Skill")
+            .Select(c => (c.Template, c.Type, c.Tier, c.Name, c.Size, heroes: c.Heroes)))
+        .Where(t => Array.IndexOf(tiers, t.Tier) is >= 0 and < 3)
+        .GroupBy(t => (t.Template, t.Tier)).Select(g => g.First()).Take(limit).ToList();
+    Console.WriteLine($"카드 {targets.Count}개, 보드 {boards.Count}개");
+    Dictionary<string, int> TierAttrs(JsonElement def, string tier)
+    {
+        var a = new Dictionary<string, int>();
+        foreach (var name in tiers.TakeWhile(t => t != tier).Append(tier))
+            if (def.GetProperty("Tiers").TryGetProperty(name, out var step) && step.TryGetProperty("Attributes", out var at))
+                foreach (var x in at.EnumerateObject()) a[x.Name] = (int)x.Value.GetDouble();
+        return a;
+    }
+    BattleData Copy(BattleData b) => JsonSerializer.Deserialize<BattleData>(JsonSerializer.Serialize(b))!;
+    BattleData Versus(BattleData mine, BattleData foe)
+    {
+        var b = Copy(mine);
+        b.Cards.RemoveAll(c => !c.IsPlayer);
+        foreach (var c in foe.Cards.Where(c => !c.IsPlayer))
+        { var x = JsonSerializer.Deserialize<CardData>(JsonSerializer.Serialize(c))!; x.Id = "foe_" + x.Id; b.Cards.Add(x); }
+        b.Opponent = new(foe.Opponent); b.OpponentHero = foe.OpponentHero; b.OpponentAttrsAreBase = foe.OpponentAttrsAreBase;
+        return b;
+    }
+    var fightsPerSide = int.Parse(Environment.GetEnvironmentVariable("CARDFX_FIGHTS") ?? "45");
+    var rows = new List<object>();
+    var watchAll = System.Diagnostics.Stopwatch.StartNew();
+    Parallel.ForEach(targets, new ParallelOptions { MaxDegreeOfParallelism = int.Parse(Environment.GetEnvironmentVariable("POWER_THREADS") ?? "4") }, t =>
+    {
+        var to = tiers[Array.IndexOf(tiers, t.Tier) + 1];
+        var samples = new List<object>(); var skipped = new Dictionary<string, int>();
+        void Skip(string why) { skipped[why] = skipped.GetValueOrDefault(why) + 1; }
+        // 그 카드를 가진 보드 먼저, 그다음 영웅이 쓸 수 있는 보드(판·날 순서로 고정)
+        var order = boards.OrderByDescending(bd => Based(bd.id).b.Cards.Any(c => c.IsPlayer && c.Template == t.Template && c.Section != "Stash"))
+            .ThenBy(bd => bd.run).ThenBy(bd => bd.day).ToList();
+        foreach (var bd in order)
+        {
+            if (samples.Count >= perCard) break;
+            var (me, cards) = Based(bd.id);
+            if (!cards.TryGetProperty(t.Template, out var def) || !def.GetProperty("Tiers").TryGetProperty(to, out _)) { Skip($"GameData에 {to} 없음"); continue; }
+            var heroes = Compiler.Strings(def, "Heroes").ToList();
+            if (heroes.Count > 0 && !heroes.Contains(me.PlayerHero ?? "") && !heroes.Contains("Common")) { Skip("다른 영웅 카드"); continue; }
+            var low = Copy(me);
+            var have = low.Cards.Where(c => c.IsPlayer && c.Section != "Stash" && c.Template == t.Template).ToList();
+            CardData x;
+            string how;
+            if (have.Count == 1 && have[0].Tier == t.Tier) { x = have[0]; how = "가진 카드"; }
+            else if (have.Count > 0) { Skip("같은 카드가 다른 등급이거나 둘 이상"); continue; }
+            else
+            {
+                x = new() { Id = "fx_" + t.Template[..8], Template = t.Template, Name = t.Name, Type = t.Type, IsPlayer = true, Section = "Hand", Size = t.Size, Tier = t.Tier,
+                    Tags = [.. Compiler.Strings(def, "Tags")], HiddenTags = [.. Compiler.Strings(def, "HiddenTags")], Heroes = heroes, Attrs = TierAttrs(def, t.Tier), AttrsAreBase = true, Socket = -1 };
+                if (t.Type == "Item")
+                {
+                    var hand = low.Cards.Where(c => c.IsPlayer && c.Section == "Hand" && c.Type == "Item").ToList();
+                    var st = Enumerable.Range(0, 11 - W(t.Size)).Where(s0 => hand.All(c => c.Socket + W(c.Size) <= s0 || s0 + W(t.Size) <= c.Socket)).DefaultIfEmpty(-1).First();
+                    if (st < 0) { Skip("빈 칸 없음"); continue; }
+                    x.Socket = st;
+                }
+                low.Cards.Add(x); how = "넣음";
+            }
+            var high = Copy(low); var y = high.Cards.First(c => c.Id == x.Id);
+            var cur = TierAttrs(def, t.Tier); var up = TierAttrs(def, to);
+            foreach (var k in up.Keys) y.Attrs[k] = y.Attrs.GetValueOrDefault(k, cur.GetValueOrDefault(k)) + up[k] - cur.GetValueOrDefault(k);
+            y.Tier = to;
+            var foes = pool.Where(f => f.id != bd.id && Math.Abs(f.day - bd.day) <= 1).ToList();
+            if (foes.Count < 5) foes = pool.Where(f => f.id != bd.id && Math.Abs(f.day - bd.day) <= 2).ToList();
+            if (foes.Count < 5) { Skip("상대 부족"); continue; }
+            var per = Math.Max(2, (int)Math.Ceiling((double)fightsPerSide / foes.Count));
+            var plan = foes.SelectMany((f, i) => Enumerable.Range(1, per).Select(k => (i, k))).ToList();
+            var fb = foes.Select(f => Based(f.id).b).ToList();
+            (int Win, double Margin)[] Play(BattleData mine)
+            {
+                var vs = new Dictionary<int, BattleData>();
+                return [.. plan.Select(p =>
+                {
+                    if (!vs.TryGetValue(p.i, out var b)) vs[p.i] = b = Versus(mine, fb[p.i]);
+                    try
+                    {
+                        var e = new Engine(b, cards, p.k);
+                        var won = e.Run().Outcome == Outcome.PlayerWins ? 1 : 0;
+                        double Left(Player pl) => Math.Max(0, pl.V[Attr.Health]) / (double)Math.Max(1, pl.V[Attr.HealthMax]);
+                        return (won, Left(e.Player) - Left(e.Opponent));
+                    }
+                    catch { return (-1, double.NaN); }
+                })];
+            }
+            var a = Play(low); var h = Play(high);
+            if (a.Any(q => q.Win < 0) || h.Any(q => q.Win < 0)) { Skip("엔진 오류"); continue; }
+            samples.Add(new { board = bd.id, how, n = plan.Count, rate = h.Average(q => (double)q.Win) - a.Average(q => (double)q.Win), margin = h.Zip(a).Average(z => z.First.Margin - z.Second.Margin) });
+        }
+        lock (rows) rows.Add(new { template = t.Template, type = t.Type, from = t.Tier, to, name = t.Name, samples, skipped });
+        Console.WriteLine($"{rows.Count}/{targets.Count} {watchAll.Elapsed.TotalSeconds:0}초");
     });
     File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals, WriteIndented = true }));
     return 0;
