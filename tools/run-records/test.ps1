@@ -56,6 +56,20 @@ $left = & python -I $chkFile $db $file.FullName $Run
 Write-Host $left
 Check 'no original id, name or account in the file' ($left -match '^left 0 of')
 
+# The real repository already has main with a README: the first upload goes on top of it.
+$bare5 = Join-Path $T 'remote5.git'
+& git init -q --bare -b main $bare5
+$seed = Join-Path $T 'seed'
+& git init -q -b main $seed
+Set-Content (Join-Path $seed 'README.md') '# bpp-run-records'
+& git -C $seed add README.md
+& git -C $seed -c user.name=seed -c user.email=seed@localhost commit -q -m init
+& git -C $seed push -q $bare5 main 2>$null
+$rs = Join-Path $T 'rstate'
+$o11 = RR (@('-Remote', $bare5, '-StateDir', $rs, '-OnlyRun', $Run) + $common)
+$tree = & git -C $bare5 ls-tree -r --name-only main
+Check 'first upload on a main that has a README' ((Commits $bare5) -eq 2 -and ($tree -contains 'README.md') -and @($tree | Where-Object { $_ -like 'runs/*' }).Count -eq 1)
+
 # Pull back on "the analysis PC".
 $pullState = Join-Path $T 'pull'
 $out = Join-Path $T 'restored'
