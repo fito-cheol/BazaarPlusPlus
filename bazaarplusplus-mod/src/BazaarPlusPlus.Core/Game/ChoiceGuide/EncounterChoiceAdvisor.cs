@@ -226,6 +226,9 @@ public static class EncounterChoiceAdvisor
         /// <summary>Board items (template, tier) for the power estimate; null: no power numbers.</summary>
         public IReadOnlyList<(Guid Template, int Tier)>? BoardItems { get; init; }
 
+        /// <summary>Board items with their current numbers (records, game); used before BoardItems when given.</summary>
+        public IReadOnlyList<PowerCard>? BoardCards { get; init; }
+
         /// <summary>Owned skills (template, tier) for the power estimate of skill upgrades.</summary>
         public IReadOnlyList<(Guid Template, int Tier)>? SkillCards { get; init; }
     }
@@ -261,7 +264,7 @@ public static class EncounterChoiceAdvisor
     private static EncounterChoice WithPower(MerchantPool pool, Input input, EncounterChoice choice)
     {
         if (
-            input.BoardItems is not { } items
+            (input.BoardCards == null && input.BoardItems == null)
             || input.PlayerAttributes is not { } attrs
             || !attrs.TryGetValue("HealthMax", out var hp)
         )
@@ -271,30 +274,13 @@ public static class EncounterChoiceAdvisor
             input.Day,
             attrs.GetValueOrDefault("Level"),
             hp,
-            EncounterPower.Board(pool, items),
+            input.BoardCards ?? EncounterPower.Board(pool, input.BoardItems!),
             (input.SkillCards ?? Array.Empty<(Guid, int)>())
                 .Select(s => new PowerSkill(s.Item1, s.Item2))
                 .ToArray()
         );
+        // Board items whose numbers show no damage, burn, poison, shield, heal or regen count as 0 and are named.
         var unreadBoard = EncounterPower.UnreadBoard(power);
-        if (unreadBoard > 0)
-            return choice with
-            {
-                Options = choice
-                    .Options.Select(o =>
-                        o with
-                        {
-                            Power = new PowerValue(
-                                null,
-                                false,
-                                unreadBoard,
-                                power.Board.Count,
-                                "board"
-                            ),
-                        }
-                    )
-                    .ToArray(),
-            };
         PowerValue? Of(EncounterOption o) =>
             o.Kind switch
             {
@@ -316,7 +302,14 @@ public static class EncounterChoiceAdvisor
             };
         return choice with
         {
-            Options = choice.Options.Select(o => o with { Power = Of(o) }).ToArray(),
+            Options = choice
+                .Options.Select(o =>
+                    o with
+                    {
+                        Power = Of(o) is { } v ? v with { UnreadBoard = unreadBoard } : null,
+                    }
+                )
+                .ToArray(),
         };
     }
 
@@ -1433,6 +1426,10 @@ public static class EncounterChoiceAdvisor
         if (v.Percent is not { } p)
             return T("power: not worked out", "전투력 계산 못 함"); // why: PowerValue.Why (advice log)
         var today = v.Today ? T("today only ", "오늘만 ") : string.Empty;
+        var board =
+            v.UnreadBoard > 0
+                ? F(T(" (board: {0} items unread)", " (내 보드 {0}장 값 모름)"), N(v.UnreadBoard))
+                : string.Empty;
         return v.Unsolved > 0
             ? today
                 + F(
@@ -1444,11 +1441,13 @@ public static class EncounterChoiceAdvisor
                     N(v.Unsolved),
                     N(v.Considered)
                 )
+                + board
             : today
                 + F(
                     T("power +{0}%", "전투력 +{0}%"),
                     p.ToString("0.0", CultureInfo.InvariantCulture)
-                );
+                )
+                + board;
     }
 
     /// <summary>

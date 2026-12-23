@@ -11,7 +11,11 @@ public sealed record PowerValue(
     int Unsolved,
     int Considered,
     string? Why = null
-);
+)
+{
+    /// <summary>Board items counted as 0 because their numbers show nothing the estimate reads.</summary>
+    public int UnreadBoard { get; init; }
+}
 
 /// <summary>
 /// Expected power gain per encounter candidate, from card numbers only (no fight is run).

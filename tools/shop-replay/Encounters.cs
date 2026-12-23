@@ -188,6 +188,22 @@ static class Encounters
                 {
                     Income = (int?)a["player"]?["Income"],
                     // Every player item counts as on the board (the records do not say board or stash).
+                    // Board: items in the hand (section Hand) with their recorded numbers; older records without them use data tiers.
+                    BoardCards = items.Any(x => x["attrs"] is JObject)
+                        ? items
+                            .Where(x => (string?)x["section"] is null or "Hand")
+                            .Select(x => new PowerCard(
+                                Guid.Parse((string)x["template"]!),
+                                Array.IndexOf(TierNames, (string?)x["tier"]),
+                                (x["attrs"] as JObject ?? new JObject())
+                                    .Properties()
+                                    .Where(p =>
+                                        p.Value.Type is JTokenType.Integer or JTokenType.Float
+                                    )
+                                    .ToDictionary(p => p.Name, p => (double)p.Value)
+                            ))
+                            .ToArray()
+                        : null,
                     BoardItems = items
                         .Select(x =>
                             (
