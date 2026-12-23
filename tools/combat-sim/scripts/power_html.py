@@ -169,7 +169,8 @@ function dummyMisses(b){ const me = b.sides.me.result, foe = b.sides.foe.result;
   return b.won ? foeFaster : meFaster; }
 // 카드 보탬 점수(클수록 보탬): 이긴 횟수 감소, 그다음 남은 체력 차·준 피해·버틴 시간 감소
 function cardScore(b, cw){ const f = CW[b.Id]; const sig = p => p && p.N > 1 && p.Low != null && !(p.Low <= 0 && p.High >= 0) ? p.Mean : 0;
-  return (winsOk(f, cw) ? f.fullWins - cw.wins : 0) * 1000 - sig(cw.margin) * 100 - sig(cw.dealt) * 10 - sig(cw.secs) * 0.1; }
+  // 이긴 날: 준 피해는 쓰지 않고, 이기는 데 걸린 시간은 짧을수록 좋음(빼서 늘면 보탬)
+  return (winsOk(f, cw) ? f.fullWins - cw.wins : 0) * 1000 - sig(cw.margin) * 100 + (b.won ? sig(cw.secs) * 0.1 : - sig(cw.dealt) * 10 - sig(cw.secs) * 0.1); }
 // 실제 전투에서 차이가 확인된 값만(99.9% 구간이 0을 지나지 않고, 1%p·0.1초 이상)
 function sigP(p){ return p && p.N > 1 && p.Low != null && !(p.Low <= 0 && p.High >= 0); }
 function pct(a, c){ const r = Math.abs(a - c) < 0.05 ? 1 : 0; return [fmt(a*100, r), fmt(c*100, r)]; }
