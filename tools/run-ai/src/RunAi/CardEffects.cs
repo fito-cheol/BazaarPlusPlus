@@ -598,7 +598,7 @@ public sealed partial class Rules
     {
         "TCardConditionalAnd" or "TCardConditionalOr" => c.GetProperty("Conditions").EnumerateArray().All(Solvable),
         "TCardConditionalTag" or "TCardConditionalHiddenTag" => GameData.Str(c, "Operator") is "Any" or "" or "None",
-        "TCardConditionalId" or "TCardConditionalSize" or "TCardConditionalTier" => true,
+        "TCardConditionalId" or "TCardConditionalSize" or "TCardConditionalTier" or "TCardConditionalType" => true,
         "TCardConditionalAttribute" => GameData.Str(c.GetProperty("ComparisonValue"), "$type") == "TFixedValue",
         "TCardConditionalCanCrit" or "TCardConditionalHasEnchantment" => true,
         _ => false,
@@ -620,6 +620,9 @@ public sealed partial class Rules
                 return GameData.Strs(c, "Tags").Any(card.HiddenTags.Contains) != (not ^ GameData.Str(c, "Operator") == "None");
             case "TCardConditionalId":
                 return string.Equals(GameData.Str(c, "Id"), card.Template, StringComparison.OrdinalIgnoreCase) != not;
+            // 카드 종류(2026-12-23, 퀘스트 「아이템을 팔 때」 등): 스킬 칸 카드는 Skill, 나머지는 카드 정의의 Type.
+            case "TCardConditionalType":
+                return string.Equals(GameData.Str(c, "CardType"), card.Section == "Skill" ? "Skill" : GameData.Str(data.Card(card.Template), "Type"), StringComparison.OrdinalIgnoreCase) != not;
             case "TCardConditionalSize":
                 return GameData.Strs(c, "Sizes").Select(GameData.SizeOf).Contains(card.Size) != not;
             case "TCardConditionalTier":
