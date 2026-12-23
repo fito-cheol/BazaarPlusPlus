@@ -905,4 +905,77 @@ public sealed class EncounterChoiceAdvisorTests
             EncounterChoiceAdvisor.Describe(low, id => id.ToString())[0]
         );
     }
+
+    private static EncounterChoice AdviseShare(params int[] candidates) =>
+        EncounterChoiceAdvisor.Advise(
+            Pool(),
+            new EncounterChoiceAdvisor.Input(
+                Builds,
+                TwoKinds,
+                "Vanessa",
+                1,
+                Array.Empty<Guid>(),
+                10,
+                new double[] { 1, 0, 0, 0 },
+                candidates
+                    .Select(c => new EncounterChoiceAdvisor.Candidate(G(c), "i" + c))
+                    .ToArray()
+            )
+            {
+                Income = 0,
+                Rows = Rows,
+                TomorrowTiers = new double[] { 1, 0, 0, 0 },
+                OwnedTiers = Array.Empty<int>(),
+            },
+            ShopRules.Current!.With("encounter_share_pick", 1)
+        );
+
+    [Fact]
+    public void SharePickNamesNotComparedCandidatesAndKeepsEveryCandidatesFacts()
+    {
+        // Shop G(50) can show G(1), held by every build; the gold event and the monster have no cards.
+        var choice = AdviseShare(50, 80, 70);
+        Assert.Equal("S44", choice.Rule);
+        Assert.Equal(0, choice.Pick);
+        Assert.Null(choice.Share!.Values[1]);
+        Assert.Null(choice.Share.Values[2]);
+        var en = EncounterChoiceAdvisor.Describe(choice, id => "C" + id.ToString()[^2..]);
+        Assert.Equal(
+            "Suggest C50 · a card often used in similar ten-win decks is most likely to show · not compared: C80, C70",
+            en[0]
+        );
+        Assert.StartsWith("C50: ", en[1]);
+        Assert.Contains("C80: ", en[1]);
+        Assert.Contains("gold +5", en[1]);
+        Assert.Contains("C70: ", en[1]);
+        L.Install(() => "ko", () => BppChineseLocaleMode.Mainland);
+        try
+        {
+            var ko = EncounterChoiceAdvisor.Describe(choice, id => "C" + id.ToString()[^2..]);
+            Assert.Equal(
+                "C50 추천 · 비슷한 10승 덱에서 자주 쓰는 카드가 나올 가능성이 가장 큼 · 비교 못 함: C80, C70",
+                ko[0]
+            );
+            Assert.Contains("골드 +5", ko[1]);
+        }
+        finally
+        {
+            L.Install(() => "en", () => BppChineseLocaleMode.Mainland);
+        }
+    }
+
+    [Fact]
+    public void SharePickWithEveryValueZeroLeavesTheUsualSuggestion()
+    {
+        var on = AdviseShare(70, 71);
+        Assert.Null(on.Share!.Pick);
+        Assert.NotEqual("S44", on.Rule);
+        var off = Advise(10, TwoKinds, 0, 70, 71);
+        Assert.Equal(off.Rule, on.Rule);
+        Assert.Equal(off.Pick, on.Pick);
+        Assert.Equal(
+            EncounterChoiceAdvisor.Describe(off, id => id.ToString()),
+            EncounterChoiceAdvisor.Describe(on, id => id.ToString())
+        );
+    }
 }

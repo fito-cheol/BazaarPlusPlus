@@ -796,6 +796,12 @@ internal sealed class ShopFitBadges : MonoBehaviour
                     })
                 ),
                 ["card"] = choice.Pick is { } p ? choice.Options[p].Template.ToString() : null,
+                // Ten-win share chooser, logged with the switch off too (null = not compared).
+                ["share"] =
+                    choice.Share == null
+                        ? null
+                        : new Newtonsoft.Json.Linq.JArray(choice.Share.Values.Select(v => v)),
+                ["share_pick"] = choice.Share?.Pick,
                 ["choices"] = new Newtonsoft.Json.Linq.JArray(
                     choice.Options.Select(o => new Newtonsoft.Json.Linq.JObject
                     {

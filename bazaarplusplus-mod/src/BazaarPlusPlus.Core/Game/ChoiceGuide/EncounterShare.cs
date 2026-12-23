@@ -55,6 +55,9 @@ public static class EncounterShare
         if (scores.Length == 0)
             return new Result(values, null, false);
         var best = scores.Max();
+        // Nothing to go on (every value 0, e.g. monsters only): no pick, the usual suggestion stays.
+        if (best <= 0)
+            return new Result(values, null, false);
         var top = Enumerable.Range(0, scores.Length).Where(i => scores[i] == best).ToArray();
         return new Result(values, top[0], top.Length > 1);
     }

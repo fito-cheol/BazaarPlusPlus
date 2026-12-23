@@ -1581,6 +1581,11 @@ public static class EncounterChoiceAdvisor
                                 + string.Join(", ", notCompared)
                             : string.Empty
                     ),
+                // Every candidate's facts stay below (health +260 (+4.7%) and the like), so the player can compare.
+                string.Join(
+                    " · ",
+                    choice.Options.Select(o => nameOf(o.Template) + ": " + Short(o, nameOf))
+                ),
             };
         }
         if (choice.HideNumbers)

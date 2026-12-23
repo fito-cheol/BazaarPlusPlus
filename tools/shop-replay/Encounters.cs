@@ -233,7 +233,9 @@ static class Encounters
                             ))
                             .ToArray()
                         : null,
+                    // Board only (section Hand or unknown), like the game's walk.Board and like BoardCards below.
                     BoardItems = items
+                        .Where(x => (string?)x["section"] is null or "Hand")
                         .Select(x =>
                             (
                                 Guid.Parse((string)x["template"]!),
