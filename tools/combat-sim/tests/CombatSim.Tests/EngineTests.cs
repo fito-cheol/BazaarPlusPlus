@@ -112,6 +112,51 @@ public class EngineTests
         }
     }
 
+    private static BattleData RecordedAuraBoard()
+    {
+        // 기록 값: 무기 피해 15(기본 10 + 옆 카드 오라 5), 체력 1100(기본 1000 + 오라 100).
+        var stats = new Dictionary<string, int> { ["Health"] = 1100, ["HealthMax"] = 1100, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 };
+        var foe = new Dictionary<string, int> { ["Health"] = 1000, ["HealthMax"] = 1000, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 };
+        return new BattleData
+        {
+            Cards = [Card("w1", "w", socket: 0, attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 15)]), Card("b1", "b", socket: 1)],
+            Player = stats, Opponent = foe,
+        };
+    }
+
+    [Fact]
+    public void 기본값_보드로_바꿔도_시작_값은_기록과_같다()
+    {
+        AuraBoard(true, out var json);
+        using (json)
+        {
+            var based = BaseBoard.From(RecordedAuraBoard(), json.RootElement);
+            Assert.Equal(10, based.Cards[0].Attrs["DamageAmount"]);
+            Assert.Equal(1000, based.Player["HealthMax"]);
+            var engine = new Engine(based, json.RootElement, 1);
+            Assert.Equal(15, engine.Find("w1")!.V[Attr.Id("DamageAmount")]);
+            Assert.Equal(1100, engine.Player.V[Attr.HealthMax]);
+        }
+    }
+
+    [Fact]
+    public void 기본값_보드에서_오라_카드를_빼면_그_오라만큼만_준다()
+    {
+        AuraBoard(true, out var json);
+        using (json)
+        {
+            var based = BaseBoard.From(RecordedAuraBoard(), json.RootElement);
+            based.Cards = [.. based.Cards.Where(c => c.Id != "b1")];
+            var engine = new Engine(based, json.RootElement, 1);
+            Assert.Equal(10, engine.Find("w1")!.V[Attr.Id("DamageAmount")]);
+            Assert.Equal(1000, engine.Player.V[Attr.HealthMax]);
+            // 기록 값에서 바로 빼면(고치기 전) 오라가 기본값에 굳어 15가 남는다.
+            var recorded = RecordedAuraBoard();
+            recorded.Cards = [.. recorded.Cards.Where(c => c.Id != "b1")];
+            Assert.Equal(15, new Engine(recorded, json.RootElement, 1).Find("w1")!.V[Attr.Id("DamageAmount")]);
+        }
+    }
+
     [Fact]
     public void 아이템은_쿨다운이_끝난_다음_프레임에_효과를_낸다()
     {
@@ -619,5 +664,21 @@ public class EngineTests
             Card("b", "t", false, attrs: [("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 50), ("CritChance", 50)]),
         ], 7).Result;
         Assert.Equal(Once(), Once());
+    }
+
+    [Fact]
+    public void 기본값_보드에서_카드_자체_쿨다운_감소_5퍼센트가_시작_값에_든다()
+    {
+        // 오라 없이 카드에 PercentCooldownReduction 5만 있는 기본값 보드: 3000 → 2850(8c38 Darts는 2849, 게임 반올림 차이).
+        using var cards = JsonDocument.Parse("""{"x":{"Tiers":{"Bronze":{"AbilityIds":[],"AuraIds":[],"Attributes":{}}},"Abilities":{},"Auras":{}}}""");
+        var battle = new BattleData
+        {
+            Player = new() { ["Health"] = 100, ["HealthMax"] = 100 }, PlayerAttrsAreBase = true,
+            Opponent = new() { ["Health"] = 100, ["HealthMax"] = 100 }, OpponentAttrsAreBase = true,
+            Cards = [new CardData { Id = "c", Template = "x", Name = "x", Type = "Item", IsPlayer = true, Socket = 0, AttrsAreBase = true,
+                Attrs = new() { ["CooldownMax"] = 3000, ["Cooldown"] = 3000, ["PercentCooldownReduction"] = 5 } }],
+        };
+        var engine = new Engine(battle, cards.RootElement, 1);
+        Assert.InRange(engine.Find("c")!.V[Attr.CooldownMax], 2849, 2850);
     }
 }

@@ -36,6 +36,30 @@ switch (args.FirstOrDefault())
         return 0;
     case "fresh":
         return Fresh();
+    case "tenwin":
+        return RunTenWin(args[1], args[2], args[3], int.Parse(args[4]));
+    case "basefrac":
+    {
+        var (bt, _) = Load(args[1]);
+        var cj = CardsAt(bt.RecordedAtMs);
+        var en = new Engine(bt, cj, 1);
+        foreach (var c in bt.Cards) { var card = en.Find(c.Id); if (card == null) continue;
+            foreach (var k in c.Attrs.Keys) { var v = card.Base[Attr.Id(k)]; if (Math.Abs(v - Math.Round(v)) > 1e-6) Console.WriteLine($"{c.Name} {k} {v:0.###}"); } }
+        foreach (var (n, pl, d) in new[] { ("me", en.Player, bt.Player), ("foe", en.Opponent, bt.Opponent) })
+            foreach (var k in d.Keys) { var v = pl.Base[Attr.Id(k)]; if (Math.Abs(v - Math.Round(v)) > 1e-6) Console.WriteLine($"{n} {k} {v:0.###}"); }
+        var eb = new Engine(BaseBoard.From(bt, cj), cj, 1);
+        foreach (var c in bt.Cards) { var x = en.Find(c.Id); var y = eb.Find(c.Id); if (x == null || y == null) continue;
+            for (var i = 0; i < x.V.Length; i++) if (x.V[i] != y.V[i] || x.Has[i] != y.Has[i]) Console.WriteLine($"시작 값 다름 {c.Name} {Attr.Name(i)} {x.V[i]} → {y.V[i]} (있음 {x.Has[i]} → {y.Has[i]})"); }
+        foreach (var (n, x, y) in new[] { ("me", en.Player, eb.Player), ("foe", en.Opponent, eb.Opponent) })
+            for (var i = 0; i < x.V.Length; i++) if (x.V[i] != y.V[i]) Console.WriteLine($"시작 값 다름 {n} {Attr.Name(i)} {x.V[i]} → {y.V[i]}");
+        return 0;
+    }
+    case "powertrace":
+        return PowerTrace(args[1], args[2]);
+    case "power":
+        return RunPower(args[1], args[2], args.Length > 3 ? args[3] : "");
+    case "ablation":
+        return RunAblation(args[1], args[2], args.Length > 3 ? int.Parse(args[3]) : 200, args.Length > 4 ? args[4] : "PO");
     default:
         Console.Error.WriteLine("사용법: extract | log | diverge [전투 앞글자] | score [dev|test|extra|holdout] | fresh | dummy | coverage");
         return 2;
@@ -372,6 +396,78 @@ int Fresh()
     return 0;
 }
 
+// 실험 1: 전투 목록(줄마다 「전투id 판 날짜」)의 전투마다 조건별 승률을 재어 JSON으로 쓴다.
+int RunAblation(string listPath, string outPath, int seeds, string sides)
+{
+    var rows = new List<object>();
+    foreach (var line in File.ReadAllLines(listPath).Where(l => l.Trim() != ""))
+    {
+        var parts = line.Split(' ');
+        var (battle, actual) = Load(parts[0]);
+        var cards = CardsAt(battle.RecordedAtMs);
+        // 빼기는 원래 보드에서 구한 기본값 위에서 한다(오라를 두 번 빼지 않게). 「0b」는 바꾼 것 없이 기본값으로만 준 보드: 「0」과 같아야 한다.
+        var based = Ablation.ToBase(battle, cards);
+        var conditions = new List<(string Name, Func<int, (BattleData B, object? S)> Make, int Seeds)>
+        {
+        };
+        if (sides.Contains('P'))
+        {
+            conditions.Add(("0", _ => (battle, null), 200));
+            conditions.Add(("0b", _ => (based, null), 200));
+        }
+        // 속성 하나만 되돌리기(영구 증가의 종류별 영향). 환경 변수 ABLATION_ATTRS="DamageAmount,ShieldApplyAmount" 처럼 준다.
+        foreach (var attr in (Environment.GetEnvironmentVariable("ABLATION_ATTRS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries))
+            foreach (var (side, player) in new[] { ("P", true), ("O", false) }.Where(x => sides.Contains(x.Item1)))
+                conditions.Add(($"{side}2:{attr}", _ => { var b = Ablation.Copy(based); return (b, Ablation.RemoveGrowth(b, cards, player, k => k == attr)); }, 200));
+        var growthLog = new List<object>();
+        foreach (var (side, player) in new[] { ("P", true), ("O", false) })
+        {
+            var g = new List<object>();
+            Ablation.RemoveGrowth(Ablation.Copy(based), cards, player, null, g);
+            growthLog.AddRange(g.Select(x => (object)new { battle = parts[0][..8], day = parts.Length > 2 ? parts[2] : "", side, detail = x }));
+        }
+        File.AppendAllLines(outPath + ".growth.jsonl", growthLog.Select(x => JsonSerializer.Serialize(x)));
+        foreach (var (side, player) in new[] { ("P", true), ("O", false) }.Where(x => sides.Contains(x.Item1)))
+        {
+            conditions.Add(($"{side}1", _ => { var b = Ablation.Copy(based); return (b, Ablation.RemoveEnchant(b, cards, player)); }, 200));
+            conditions.Add(($"{side}2", _ => { var b = Ablation.Copy(based); return (b, Ablation.RemoveGrowth(b, cards, player)); }, 200));
+            // 스킬 절반: 무작위 20가지 × 시드 10개 = 200번
+            conditions.Add(($"{side}3", k => { var b = Ablation.Copy(based); return (b, Ablation.RemoveHalfSkills(b, player, new Random(1000 + k))); }, 20));
+            conditions.Add(($"{side}4", k =>
+            {
+                var b = Ablation.Copy(based);
+                var s1 = Ablation.RemoveEnchant(b, cards, player);
+                var s2 = Ablation.RemoveGrowth(b, cards, player);
+                var s3 = Ablation.RemoveHalfSkills(b, player, new Random(1000 + k));
+                return (b, new { s1, s2, s3 });
+            }, 20));
+        }
+        foreach (var (name, make, variants) in conditions)
+        {
+            var runs = new List<(int Variant, int Seed)>();
+            // 시드 수 seeds. 스킬 절반은 무작위 20가지(seeds가 20보다 작으면 seeds가지)에 나눠 돌린다.
+            if (variants == 200)
+                runs.AddRange(Enumerable.Range(0, seeds).Select(s => (0, s)));
+            else
+            {
+                var kinds = Math.Min(20, seeds);
+                for (var k = 0; k < kinds; k++)
+                    runs.AddRange(Enumerable.Range(0, Math.Max(1, seeds / kinds)).Select(s => (k, s)));
+            }
+            var boards = runs.Select(r => r.Variant).Distinct().ToDictionary(k => k, k => make(k));
+            var outcomes = new Outcome[runs.Count];
+            Parallel.For(0, runs.Count, i => outcomes[i] = Engine.Simulate(boards[runs[i].Variant].B, cards, runs[i].Seed).Outcome);
+            var valid = outcomes.Count(o => o != Outcome.Unsupported);
+            var wins = outcomes.Count(o => o == Outcome.PlayerWins);
+            rows.Add(new { id = parts[0], run = parts[1], day = int.Parse(parts[2]), actualWin = actual.PlayerWon, cond = name,
+                runs = runs.Count, valid, wins, stats = boards[0].S });
+        }
+        Console.WriteLine($"{parts[0][..4]} 끝");
+    }
+    File.WriteAllText(outPath, JsonSerializer.Serialize(rows, json));
+    return 0;
+}
+
 string GitHead()
 {
     try
@@ -398,8 +494,207 @@ List<string> Split(string set)
 
 static string FindRoot()
 {
+    // 다른 폴더로 빌드한 실행 파일은 COMBAT_SIM_ROOT로 tools/combat-sim 위치를 받는다.
+    if (Environment.GetEnvironmentVariable("COMBAT_SIM_ROOT") is { Length: > 0 } fixedRoot)
+        return fixedRoot;
     for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         if (File.Exists(Path.Combine(dir.FullName, "split.json")))
             return dir.FullName;
     throw new DirectoryNotFoundException("split.json이 있는 tools/combat-sim 폴더를 찾지 못했습니다.");
+}
+
+
+// 내 보드 힘 재기(게임 밖 전용): 끝난 판 전투 목록(줄마다 「전투id 판 날짜」)에서 날짜별 힘과 기준선, 승자 맞히기 자료를 JSON으로 쓴다.
+// target 판은 내 쪽 카드마다 기여도 함께 잰다.
+int RunPower(string listPath, string outPath, string target)
+{
+    var lines = PowerCli.ReadList(listPath);
+    var meters = new Dictionary<long, PowerMeter>();
+    PowerMeter MeterAt(long at)
+    {
+        CardsAt(at);
+        var key = cardVersions.Where(v => v.Key <= at).MaxBy(v => v.Key).Key;
+        lock (meters)
+            return meters.TryGetValue(key, out var m) ? m : meters[key] = new PowerMeter(CardsAt(at));
+    }
+    var loaded = lines.Select(l => (Line: l, Battle: Load(l.Id))).ToList();
+    foreach (var x in loaded)
+        MeterAt(x.Battle.Item1.RecordedAtMs);
+    // 1) 기록 상대의 공격 곡선·체력·카드 수·쿨다운(허수아비 세기의 근거).
+    var foes = new List<(int Day, int Health, double[] Curve, int Cards, int Cooldown)>();
+    var foeRows = new List<object>();
+    Parallel.ForEach(loaded, new ParallelOptions { MaxDegreeOfParallelism = int.Parse(Environment.GetEnvironmentVariable("POWER_THREADS") ?? "4") }, x =>
+    {
+        var (battle, _) = x.Battle;
+        var meter = MeterAt(battle.RecordedAtMs);
+        var board = PowerMeter.FromBattle(battle, meter.Cards, false);
+        var myHealth = battle.Player.GetValueOrDefault("HealthMax", 1000);
+        var probe = new PowerPressure(x.Line.Day, myHealth, [.. Enumerable.Range(0, 31).Select(_ => 0.0)], 0, 0, "");
+        var r = meter.Measure(board, probe, runs: 20);
+        var items = battle.Cards.Where(c => !c.IsPlayer && c.Type == "Item" && c.Section != "Stash" && c.Attrs.GetValueOrDefault("CooldownMax") > 0).ToList();
+        var cooldown = items.Count == 0 ? 5000 : items.Select(c => c.Attrs["CooldownMax"]).Order().ElementAt(items.Count / 2);
+        lock (foes)
+        {
+            if (r.Error == null)
+                foes.Add((x.Line.Day, battle.Opponent.GetValueOrDefault("HealthMax", 1000), r.Damage, items.Count, cooldown));
+            foeRows.Add(new { x.Line.Id, x.Line.Day, health = battle.Opponent.GetValueOrDefault("HealthMax", 1000), cards = items.Count, cooldown, r.Error });
+        }
+    });
+    var days = loaded.Select(x => x.Line.Day).Distinct().Order().ToList();
+    var pressures = days.ToDictionary(d => d, d => PowerCli.PressureFor(d, foes));
+    // 2) 모든 전투 양쪽을 그날 세기로 잰다(내 쪽 값, 상대 기준선, 승자 맞히기).
+    var rows = new List<object>();
+    Parallel.ForEach(loaded, new ParallelOptions { MaxDegreeOfParallelism = int.Parse(Environment.GetEnvironmentVariable("POWER_THREADS") ?? "4") }, x =>
+    {
+        var (battle, actual) = x.Battle;
+        var meter = MeterAt(battle.RecordedAtMs);
+        var p = pressures[x.Line.Day];
+        var sides = new Dictionary<string, object>();
+        foreach (var (side, mine) in new[] { ("me", true), ("foe", false) })
+        {
+            var board = PowerMeter.FromBattle(battle, meter.Cards, mine);
+            var r = meter.Measure(board, p);
+            List<object>? contrib = null;
+            if (mine && x.Line.Run == target && r.Error == null)
+                contrib = [.. meter.Contributions(board, p, 10).Select(c => (object)c)];
+            sides[side] = new
+            {
+                hero = board.PlayerHero,
+                health = (mine ? battle.Player : battle.Opponent).GetValueOrDefault("HealthMax", 0),
+                cards = board.Cards.Where(c => c.Section != "Stash").Select(c => new { c.Id, c.Name, c.Template, c.Type, c.Tier, c.Size, c.Socket, c.Enchant }),
+                result = PowerCli.Result(r),
+                contributions = contrib,
+            };
+        }
+        lock (rows)
+            rows.Add(new { x.Line.Id, x.Line.Run, x.Line.Day, won = actual.PlayerWon, sides });
+        Console.WriteLine($"{x.Line.Id[..4]} 끝");
+    });
+    var output = new
+    {
+        made = DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm"),
+        target,
+        pressures = pressures.Values.Select(p => new { p.Day, p.OpponentHealth, curve = p.PressureCurve, p.DummyCards, p.DummyCooldownMs, p.Basis }),
+        foes = foeRows,
+        battles = rows,
+    };
+    File.WriteAllText(outPath, JsonSerializer.Serialize(output, new JsonSerializerOptions { WriteIndented = false, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals }));
+    return 0;
+}
+
+
+// 10승 빌드 기준선: 영웅마다 고르게 perHero개를 골라 그 빌드의 대표 날(p75 최종 날)의 허수아비 세기로 잰다.
+// 자료에 스킬과 영구 증가가 없어 실제 10승 보드보다 낮게 나온다. 체력은 그날 기록 상대 최대 체력 중앙값으로 둔다(가정).
+int RunTenWin(string buildsPath, string powerPath, string outPath, int perHero)
+{
+    using var buildsDoc = JsonDocument.Parse(File.ReadAllBytes(buildsPath));
+    using var powerDoc = JsonDocument.Parse(File.ReadAllBytes(powerPath));
+    var b = buildsDoc.RootElement;
+    var pressures = powerDoc.RootElement.GetProperty("pressures").EnumerateArray().Select(p => new PowerPressure(
+        p.GetProperty("Day").GetInt32(), p.GetProperty("OpponentHealth").GetInt32(),
+        [.. p.GetProperty("curve").EnumerateArray().Select(x => x.GetDouble())], p.GetProperty("DummyCards").GetInt32(),
+        p.GetProperty("DummyCooldownMs").GetInt32(), p.GetProperty("Basis").GetString()!)).ToList();
+    var cards = CardsAt(long.MaxValue);
+    var meter = new PowerMeter(cards);
+    var ids = b.GetProperty("cards").EnumerateArray().Select(x => x.GetString()!).ToList();
+    var enchants = b.GetProperty("enchantments").EnumerateArray().Select(x => x.ValueKind == JsonValueKind.Null ? null : x.GetString()).ToList();
+    string[] tiers = ["Bronze", "Silver", "Gold", "Diamond", "Legendary"];
+    string[] sizes = ["", "Small", "Medium", "Large"];
+    var jobs = new List<(string Hero, int Index, int Day, BattleData Board)>();
+    foreach (var hero in b.GetProperty("heroes").EnumerateObject())
+    {
+        var builds = hero.Value.GetProperty("builds").EnumerateArray().ToList();
+        var step = Math.Max(1.0, builds.Count / (double)perHero);
+        for (var k = 0; k < Math.Min(perHero, builds.Count); k++)
+        {
+            var build = builds[(int)(k * step)];
+            var day = build[2][3].GetInt32();
+            var p = pressures.MinBy(x => Math.Abs(x.Day - day))!;
+            var board = new BattleData
+            {
+                Id = $"{hero.Name}-{k}", Day = day, PlayerHero = hero.Name, PlayerAttrsAreBase = true,
+                Player = new() { ["Health"] = p.OpponentHealth, ["HealthMax"] = p.OpponentHealth, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 },
+            };
+            var n = 0;
+            foreach (var slot in build[1].EnumerateArray())
+            {
+                var template = ids[slot[0].GetInt32()];
+                if (!cards.TryGetProperty(template, out var def))
+                    continue;
+                var tier = Math.Clamp(slot[2].GetInt32() - 1, 0, 4);
+                var attrs = new Dictionary<string, int>();
+                for (var t = 0; t <= tier; t++)
+                    if (def.GetProperty("Tiers").TryGetProperty(tiers[t], out var level) && level.TryGetProperty("Attributes", out var a) && a.ValueKind == JsonValueKind.Object)
+                        foreach (var x in a.EnumerateObject().Where(x => x.Value.ValueKind == JsonValueKind.Number))
+                            attrs[x.Name] = (int)x.Value.GetDouble();
+                var enchant = enchants[slot[3].GetInt32()];
+                if (enchant != null && def.TryGetProperty("Enchantments", out var all) && all.ValueKind == JsonValueKind.Object
+                    && all.TryGetProperty(enchant, out var e) && e.TryGetProperty("Attributes", out var ea) && ea.ValueKind == JsonValueKind.Object)
+                    foreach (var x in ea.EnumerateObject().Where(x => x.Value.ValueKind == JsonValueKind.Number))
+                        attrs[x.Name] = attrs.GetValueOrDefault(x.Name) + (int)x.Value.GetDouble();
+                if (attrs.TryGetValue("CooldownMax", out var cd)) attrs["Cooldown"] = cd;
+                if (attrs.TryGetValue("AmmoMax", out var am)) attrs["Ammo"] = am;
+                attrs.TryAdd("Multicast", 1);
+                board.Cards.Add(new CardData
+                {
+                    Id = $"c{n++}", Template = template, Name = def.TryGetProperty("InternalName", out var nm) ? nm.GetString()! : template,
+                    Type = def.GetProperty("Type").GetString()!, IsPlayer = true, Section = "Hand", Socket = slot[1].GetInt32(),
+                    Size = sizes[Math.Clamp(slot[4].GetInt32(), 1, 3)], Tier = tiers[tier], Enchant = enchant,
+                    Tags = def.TryGetProperty("Tags", out var tg) && tg.ValueKind == JsonValueKind.Array ? [.. tg.EnumerateArray().Select(x => x.GetString()!)] : [],
+                    HiddenTags = def.TryGetProperty("HiddenTags", out var ht) && ht.ValueKind == JsonValueKind.Array ? [.. ht.EnumerateArray().Select(x => x.GetString()!)] : [],
+                    Heroes = def.TryGetProperty("Heroes", out var hs) && hs.ValueKind == JsonValueKind.Array ? [.. hs.EnumerateArray().Select(x => x.GetString()!)] : [],
+                    Attrs = attrs, AttrsAreBase = true,
+                });
+            }
+            jobs.Add((hero.Name, k, day, board));
+        }
+    }
+    var rows = new List<object>();
+    Parallel.ForEach(jobs, new ParallelOptions { MaxDegreeOfParallelism = int.Parse(Environment.GetEnvironmentVariable("POWER_THREADS") ?? "4") }, j =>
+    {
+        var p = pressures.MinBy(x => Math.Abs(x.Day - j.Day))!;
+        PowerResult r;
+        try
+        {
+            r = meter.Measure(j.Board, p, runs: 10);
+        }
+        catch (Exception e)
+        {
+            r = new PowerResult { Error = "엔진 오류: " + e.GetType().Name };
+        }
+        lock (rows)
+            rows.Add(new { hero = j.Hero, j.Index, day = j.Day, pressureDay = p.Day, result = PowerCli.Result(r) });
+    });
+    File.WriteAllText(outPath, JsonSerializer.Serialize(new
+    {
+        note = "10승 빌드 자료(7일치)에는 스킬과 영구 증가가 없어 실제 10승 보드보다 낮게 나옵니다. 날짜는 빌드의 p75 최종 날, 체력은 그날 기록 상대 최대 체력 중앙값(가정), 기록 상대가 없는 날은 가장 가까운 날의 허수아비 세기를 씁니다.",
+        perHero, rows,
+    }));
+    return 0;
+}
+
+
+// 힘 재기 확인용: 기록 전투 내 쪽 보드를 허수아비(공격력 계산과 같은 조건)와 20초 싸우게 해 이벤트를 종류·카드별로 센다. 카드 이름을 주면 그 카드를 뺀 보드도 센다.
+int PowerTrace(string id, string drop)
+{
+    var (battle, _) = Load(id);
+    var meter = new PowerMeter(CardsAt(battle.RecordedAtMs));
+    var board = PowerMeter.FromBattle(battle, meter.Cards, true);
+    foreach (var (label, b) in new[] { ("원래", board), ($"{drop} 뺌", new BattleData { Id = board.Id, Day = board.Day, PlayerHero = board.PlayerHero, Player = board.Player, PlayerAttrsAreBase = true, Cards = [.. board.Cards.Where(c => c.Name != drop)] }) })
+    {
+        var counts = new Dictionary<string, int>();
+        var foe = new Dictionary<string, int> { ["Health"] = 3000, ["HealthMax"] = 3000, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 };
+        var engine = new Engine(new BattleData { Id = b.Id, Day = b.Day, PlayerHero = b.PlayerHero, Player = b.Player, PlayerAttrsAreBase = true, Opponent = foe, OpponentAttrsAreBase = true, Cards = b.Cards }, meter.Cards, 1)
+        {
+            OpponentImmortal = true,
+            Observed = ev => { var k = ev.Kind + " " + (ev.Source?.Data.Name ?? "-"); counts[k] = counts.GetValueOrDefault(k) + 1; },
+            FrameEnded = e => { if (e.Frame >= 400) throw new OperationCanceledException(); },
+        };
+        string end;
+        try { end = engine.Run().Outcome.ToString(); } catch (OperationCanceledException) { end = "20초"; } catch (Exception e) { end = "예외 " + e.Message; }
+        Console.WriteLine($"== {label}: {end}, 상대 화상 {engine.Opponent.V[Attr.Burn]}");
+        foreach (var (k, v) in counts.Where(x => x.Key.StartsWith("CardFired") || x.Key.Contains("Burn") || x.Key.StartsWith("ItemUsed")).OrderBy(x => x.Key))
+            Console.WriteLine($"  {k}: {v}");
+    }
+    return 0;
 }

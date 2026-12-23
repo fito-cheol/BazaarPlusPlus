@@ -96,6 +96,15 @@ public sealed class Engine
     public Random Random { get; }
     public int Day { get; }
     public int Frame { get; private set; } = -1;
+    private readonly List<(int Frame, Action Undo)> _expiries = [];
+    /// <summary>ms 뒤 프레임 끝에 되돌림을 실행한다(「N초 동안」 효과).</summary>
+    public void Expire(int ms, Action undo)
+    {
+        Interlocked.Increment(ref ExpireScheduled);
+        _expiries.Add((Frame + Math.Max(1, ms / FrameMs), undo));
+    }
+    /// <summary>확인용 셈: 「N초 동안」 효과가 걸린 수와 전투 중 되돌린 수(모든 엔진 합계).</summary>
+    public static int ExpireScheduled, ExpireRun;
     public bool SandstormActive => _sandstormTicks > 0;
 
     /// <summary>지금까지 모래폭풍이 한쪽 플레이어에게 준 피해 합계(양쪽 같음).</summary>
@@ -107,6 +116,12 @@ public sealed class Engine
 
     /// <summary>실행된 효과를 받아 보는 곳(대조·시험용).</summary>
     public Action<int, Card, string, string, IReadOnlyList<string>>? Trace { get; init; }
+
+    /// <summary>힘 재기용 관찰: (플레이어, 종류, 양). 종류는 direct·poison·burn(받은 피해), absorbed(방어막이 막은 양), heal·regen(실제로 찬 체력). 결과는 바꾸지 않는다.</summary>
+    public Action<Player, string, int>? Measured { get; init; }
+
+    /// <summary>힘 재기용 관찰: 모든 이벤트. 결과는 바꾸지 않는다.</summary>
+    public Action<GameEvent>? Observed { get; init; }
 
     /// <summary>프레임이 끝날 때마다 불린다(대조용).</summary>
     public Action<Engine>? FrameEnded { get; init; }
@@ -582,7 +597,13 @@ public sealed class Engine
             (entity.Mods, entity.NextMods) = (entity.NextMods, entity.Mods);
             // 기본값으로 받은 것은 거꾸로 구하지 않는다(오라는 아래 Recompute에서 더한다).
             if (entity.BaseGiven)
+            {
+                // 카드 자체에 붙은 쿨다운 감소(오라가 아님)는 Recompute가 다시 계산하지 않으므로 여기서 한 번 줄인다(8c38: Darts 3000 → 2849).
+                if (entity is Card given && given.Has[Attr.CooldownMax]
+                    && (given.V[Attr.PercentCooldownReduction] != 0 || given.V[Attr.FlatCooldownReduction] != 0))
+                    Refresh(given, Attr.CooldownMax);
                 continue;
+            }
             foreach (var attribute in entity.Mods.Select(m => m.Attribute).Distinct().ToList())
             {
                 if (Untouched.Contains(attribute) || attribute == Attr.CooldownMax)
@@ -736,6 +757,9 @@ public sealed class Engine
     public void DealDamage(Player target, int amount, Card? source = null)
     {
         var absorbed = Math.Min(target.V[Attr.Shield], amount);
+        Measured?.Invoke(target, "direct", amount);
+        if (absorbed > 0)
+            Measured?.Invoke(target, "absorbed", absorbed);
         if (absorbed > 0)
             SetVital(target, Attr.Shield, target.V[Attr.Shield] - absorbed, source);
         if (amount > absorbed)
@@ -756,6 +780,7 @@ public sealed class Engine
         var before = target.V[Attr.Health];
         var after = Math.Min(target.V[Attr.HealthMax], before + amount);
         SetVital(target, Attr.Health, Math.Max(before, after), source);
+        Measured?.Invoke(target, "heal", Math.Max(0, after - before));
         // 회복량의 5%만큼 화상과 독을 줄인다. 남는 값을 짝수 쪽으로 반올림하고, 적어도 1은 줄인다
         // (192, 회복 90 → 188 / 화상 8, 회복 5 → 7 관찰).
         foreach (var status in new[] { Attr.Burn, Attr.Poison })
@@ -789,6 +814,7 @@ public sealed class Engine
 
     public void Raise(GameEvent ev)
     {
+        Observed?.Invoke(ev);
         if (!_byKind.TryGetValue(ev.Kind, out var listeners))
             return;
         if (++_eventDepth > 64)
@@ -1020,12 +1046,17 @@ public sealed class Engine
                 player.TempoTimer -= FrameMs;
         }
         if (Frame % SecondPeriod == 0 && player.V[Attr.Poison] > 0)
+            Measured?.Invoke(player, "poison", player.V[Attr.Poison]);
+        if (Frame % SecondPeriod == 0 && player.V[Attr.Poison] > 0)
             SetVital(player, Attr.Health, player.V[Attr.Health] - player.V[Attr.Poison]);
         if (Frame % BurnPeriod == 0 && player.V[Attr.Burn] > 0)
         {
             // 방어막에는 화상이 절반만 들어간다. 매번 3%(최소 1)씩 준다. 절반이 0이면 틱 자체가 없다.
             var burn = player.V[Attr.Burn];
             var absorbed = Math.Min(player.V[Attr.Shield], burn / 2);
+            Measured?.Invoke(player, "burn", player.V[Attr.Shield] > 0 && burn < 2 ? 0 : burn);
+            if (absorbed > 0)
+                Measured?.Invoke(player, "absorbed", absorbed);
             if (player.V[Attr.Shield] > 0 && burn < 2)
                 burn = 0;
             else if (player.V[Attr.Shield] <= 0)
@@ -1039,6 +1070,8 @@ public sealed class Engine
             if (burn > 0)
                 SetVital(player, Attr.Burn, burn - Math.Max(1, (int)(burn * 0.03f)));
         }
+        if (Frame % SecondPeriod == 0 && player.V[Attr.HealthRegen] > 0)
+            Measured?.Invoke(player, "regen", Math.Min(player.V[Attr.HealthMax], player.V[Attr.Health] + player.V[Attr.HealthRegen]) - player.V[Attr.Health]);
         if (Frame % SecondPeriod == 0 && player.V[Attr.HealthRegen] > 0)
             SetVital(player, Attr.Health,
                 Math.Min(player.V[Attr.HealthMax], player.V[Attr.Health] + player.V[Attr.HealthRegen]));
@@ -1117,6 +1150,13 @@ public sealed class Engine
                 RunPending();
                 Cleanse(Player);
                 Cleanse(Opponent);
+                // 「N초 동안」(TCombatDuration) 효과가 끝나면 그만큼 되돌린다(관찰 없음: 카드 정의의 DurationInMs만 보고 정함, 미확인).
+                foreach (var undo in _expiries.Where(x => x.Frame <= Frame).ToList())
+                {
+                    _expiries.Remove(undo);
+                    Interlocked.Increment(ref ExpireRun);
+                    undo.Undo();
+                }
                 // 사용 효과가 없는 아이템의 「사용됨」 이벤트.
                 foreach (var (card, _) in _used.Where(x => x.Frame <= Frame).ToList())
                     RaiseUsed(card);

@@ -1,0 +1,252 @@
+"""힘 재기 결과(power 명령의 JSON)를 혼자 열리는 HTML 하나로 만든다.
+
+쓰는 법: python power_html.py <power-data.json> <out.html> [--runs runs.json] [--tenwin tenwin.json]
+- runs.json: {판 앞 8자: {hero, date, wins, status}} (판 기록 DB에서 읽기 전용으로 뽑은 것). 판 이름을 「줄스 · 12월 18일 · 최종 9승」처럼 쓴다.
+- 화면 부품은 ~/.claude/ui-kit/ui-kit.css를 그대로 넣는다(외부 파일 없이 열림).
+- 카드 그림은 모드의 아키타입 가이드와 같은 곳(%LOCALAPPDATA%/BazaarPlusPlusInstaller/card-catalog/index.json의
+  names → cards 파일)에서 이름으로 찾아 data URI로 넣는다. 없으면 이름 칸으로 대신한다.
+- 게임 밖 전용. 끝난 판만 들어 있다(power 명령이 끝난 판만 읽음).
+"""
+import argparse, base64, json, os
+
+ap = argparse.ArgumentParser()
+ap.add_argument('data'); ap.add_argument('out')
+ap.add_argument('--runs'); ap.add_argument('--tenwin')
+a = ap.parse_args()
+data = json.load(open(a.data, encoding='utf-8'))
+runs = json.load(open(a.runs, encoding='utf-8')) if a.runs else {}
+kit = open(os.path.expanduser('~/.claude/ui-kit/ui-kit.css'), encoding='utf-8').read()
+
+tenwin = None
+if a.tenwin:
+    t = json.load(open(a.tenwin, encoding='utf-8'))
+    heroes = {}
+    for r in t['rows']:
+        if not r['result']['Error']:
+            heroes.setdefault(r['hero'], []).append(r['result'])
+    tenwin = {'note': t['note'], 'bad': sum(1 for r in t['rows'] if r['result']['Error']), 'heroes': heroes}
+
+# 카드 그림(모드 CardCatalogArt와 같은 색인)
+art = {}
+catalog = os.path.join(os.environ.get('LOCALAPPDATA', ''), 'BazaarPlusPlusInstaller', 'card-catalog')
+index_path = os.path.join(catalog, 'index.json')
+names = {c['Name'] for b in data['battles'] for s in b['sides'].values() for c in s['cards']}
+if os.path.exists(index_path):
+    index = json.load(open(index_path, encoding='utf-8'))
+    file_by_name = {}
+    for key, name in (index.get('names') or {}).items():
+        f = (index.get('cards') or {}).get(key)
+        if isinstance(name, str) and f:
+            file_by_name.setdefault(name.strip().lower(), f)
+    for n in names:
+        f = file_by_name.get(n.strip().lower())
+        p = os.path.join(catalog, f) if f else None
+        if p and os.path.exists(p):
+            art[n] = 'data:image/webp;base64,' + base64.b64encode(open(p, 'rb').read()).decode()
+
+payload = json.dumps({'data': data, 'art': art, 'tenwin': tenwin, 'runs': runs}, ensure_ascii=False, allow_nan=True)
+payload = payload.replace('NaN', 'null').replace('Infinity', 'null').replace('</', '<\\/')
+
+page = r'''<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>내 보드 힘 재기</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>''' + kit + r'''
+.pm-fact{font-size:17px;font-weight:600;padding:12px 16px;border-radius:var(--uk-radius);background:var(--uk-info-bg);color:var(--uk-info);margin-bottom:8px}
+.pm-lack{font-size:14px;padding:8px 16px;border-radius:var(--uk-radius-sm);background:#eef1f5;color:var(--uk-muted);margin-bottom:16px}
+.pm-lack.ok{background:var(--uk-warn-bg);color:var(--uk-warn)}
+.pm-track{position:relative;height:18px;background:#eef1f5;border-radius:9px;margin-top:4px}
+.pm-fill{position:absolute;left:0;top:0;bottom:0;border-radius:9px;background:var(--uk-primary)}
+.pm-tick{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--uk-text)}
+.pm-tick.q{background:var(--uk-ok)}
+.pm-legend{font-size:12px;color:var(--uk-muted)}
+.pm-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.pm-card{display:flex;gap:10px;align-items:flex-start;background:var(--uk-surface);border:1px solid var(--uk-border);border-radius:var(--uk-radius-sm);padding:8px}
+.pm-card img,.pm-card .noimg{width:64px;height:64px;border-radius:6px;object-fit:cover;flex:0 0 64px}
+.pm-card .noimg{display:flex;align-items:center;justify-content:center;background:#eef1f5;font-size:11px;text-align:center;color:var(--uk-muted);padding:2px}
+.pm-bar{height:8px;border-radius:4px;background:var(--uk-primary);margin:2px 0 4px}
+.pm-bar.def{background:#3f8f6b}.pm-bar.dis{background:#a66b1f}
+.pm-unk{color:var(--uk-muted)}
+.pm-warn{color:var(--uk-bad);font-size:13px}
+.pm-days{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:var(--uk-gap)}
+svg text{font:12px "Malgun Gothic",sans-serif;fill:var(--uk-muted)}
+table.pm{border-collapse:collapse;width:100%;font-size:13px;background:var(--uk-surface)}
+table.pm th,table.pm td{border:1px solid var(--uk-border);padding:4px 8px;text-align:right}
+table.pm th:first-child,table.pm td:first-child{text-align:left}
+</style></head>
+<body class="uk">
+<div class="uk-top"><h1>내 보드 힘 재기</h1>
+<label>판 <select class="uk-select" id="run"></select></label>
+<label>날짜 <select class="uk-select" id="day"></select></label>
+<span class="uk-spacer"></span><span class="uk-muted uk-small" id="made"></span></div>
+<main class="uk-main">
+<div id="fact" class="pm-fact"></div>
+<div id="lack" class="pm-lack"></div>
+<p class="uk-note uk-small">게임 밖에서만 쓰는 계산입니다(끝난 판의 기록만 씀). 실제 상대와 싸운 결과가 아니라, 정해진 허수아비와 싸웠을 때의 값입니다.
+<b>공격력</b> = 20초 동안 준 피해가 그날 상대 체력의 몇 배인지. <b>방어력</b> = 그날 기록 상대가 보통 주는 만큼 맞을 때 30초(모래폭풍이 시작되는 때)에 남은 체력.
+<b>방해력</b> = 효과 없는 카드만 가진 허수아비의 카드 발동이 줄어든 비율. 세 값 모두 클수록 강합니다.</p>
+<section class="uk-section"><h2 class="uk-section-title">① 날짜별로 달성해야 하는 수치 <small id="dayNote"></small></h2>
+<div class="pm-days" id="days"></div>
+<div class="pm-legend">파란 선 = 이 판의 내 보드 · 회색 선 = 그날 기록 상대 중앙값(그날 5건 미만이면 점선, 앞뒤 날을 넓혀 셈) · 초록 선 = 기록 상대 위 25% · ● 이김 ✕ 짐 · 지금 고른 날은 세로 선</div></section>
+<section class="uk-section"><h2 class="uk-section-title">② 고른 날의 값과 그날 기준 <small id="basis"></small></h2>
+<div class="uk-grid" id="meters"></div><div id="approx"></div></section>
+<section class="uk-section"><h2 class="uk-section-title">③ 초별 누적 피해 <small>내 보드가 허수아비에게 준 피해(30초)와 그날 기록 상대의 보통 값</small></h2>
+<div class="uk-card"><div id="curve"></div><div class="pm-legend" id="curveLegend"></div></div></section>
+<section class="uk-section"><h2 class="uk-section-title">④ 스킬 하나하나의 기여 <small>그 스킬 하나를 뺐을 때 달라지는 양(같은 시드끼리 짝지어 잼)</small></h2><div id="skills"></div></section>
+<section class="uk-section"><h2 class="uk-section-title">⑤ 아이템 하나하나의 기여 <small>그 아이템 하나를 뺐을 때 달라지는 양</small></h2><div id="items"></div></section>
+<section class="uk-section"><h2 class="uk-section-title">표로 보기</h2><div id="table"></div></section>
+<details class="uk-collapse" id="tenwinSec"><summary>10승 덱의 카드만 잰 값(스킬 없음, 목표로 쓸 수 없음)</summary><div id="tenwin" class="uk-collapse-body"></div></details>
+</main>
+<script id="payload" type="application/json">''' + payload + r'''</script>
+<script>
+const P = JSON.parse(document.getElementById('payload').textContent);
+const D = P.data, ART = P.art, RUNS = P.runs || {};
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt = (x, d=1) => x == null || isNaN(x) ? '-' : (+x).toLocaleString('ko-KR', {minimumFractionDigits:d, maximumFractionDigits:d});
+const HERO = {Jules:'줄스', Karnok:'카르녹', TheDragons:'드래곤', Dooley:'둘리', Mak:'막', Pygmalien:'피그말리엔', Stelle:'스텔', Vanessa:'바네사'};
+$('made').textContent = '만든 때 ' + D.made;
+const runIds = [...new Set(D.battles.map(b => b.Run))].sort();
+function runName(r){ const m = RUNS[r] || {}; const bs = D.battles.filter(b => b.Run === r);
+  const hero = HERO[m.hero] || m.hero || bs[0].sides.me.hero;
+  const wins = m.status === 'completed' && m.wins != null ? `최종 ${m.wins}승` : `중단된 판 · 기록 ${bs.filter(b=>b.won).length}승 ${bs.filter(b=>!b.won).length}패`;
+  return [hero, m.date, wins].filter(Boolean).join(' · '); }
+function median(a){ const s=[...a].filter(x=>x!=null&&!isNaN(x)).sort((x,y)=>x-y); if(!s.length) return null; const m=s.length>>1; return s.length%2?s[m]:(s[m-1]+s[m])/2; }
+function quant(a,q){ const s=[...a].filter(x=>x!=null&&!isNaN(x)).sort((x,y)=>x-y); return s.length? s[Math.min(s.length-1, Math.floor(s.length*q))] : null; }
+const pr = day => D.pressures.find(p => p.Day === day);
+// 세 값(모두 클수록 강함)
+const METRICS = [
+  {key:'atk', name:'공격력', unit:'배', d:2, desc:'20초 피해 ÷ 그날 상대 체력', get:(r,b)=> r.damage[20] / Math.max(1, pr(b.Day).OpponentHealth)},
+  {key:'def', name:'방어력', unit:'%', d:0, desc:'30초에 남은 체력(그날 보통 세기로 맞을 때)', get:r=> (r.health30 ?? 0) * 100},
+  {key:'dis', name:'방해력', unit:'%', d:1, desc:'상대 카드 발동이 줄어든 비율', get:r=> r.fireReduction*100},
+];
+function foesNear(day){ // 그날 기록 상대. 5건 미만이면 앞뒤 날을 넓힘
+  const same = D.battles.filter(b => b.Day === day && !b.sides.foe.result.Error);
+  let w = 0, pool = same;
+  while (pool.length < 5 && w < 20){ w++; pool = D.battles.filter(b => Math.abs(b.Day-day) <= w && !b.sides.foe.result.Error); }
+  return {n: same.length, pool, w};
+}
+const metricOf = (m, b, side) => { const r = b.sides[side].result; return r.Error ? null : m.get(r, b); };
+function rank(v, arr){ if (!arr.length || v == null) return null; return (arr.filter(x => x < v).length + arr.filter(x => x === v).length/2) / arr.length; }
+function fillRuns(){ $('run').innerHTML = runIds.map(r => `<option value="${r}">${esc(runName(r))}</option>`).join(''); $('run').value = runIds.includes(D.target) ? D.target : runIds[0]; fillDays(); }
+function fillDays(){ const bs = D.battles.filter(b => b.Run === $('run').value).sort((a,b)=>a.Day-b.Day);
+  $('day').innerHTML = bs.map(b => `<option value="${b.Id}">${b.Day}일 (${b.won?'이김':'짐'})</option>`).join(''); draw(); }
+function scaled(p, k){ return p ? {...p, Mean:p.Mean*k, Low:p.Low*k, High:p.High*k} : p; }
+function contribText(p, unit, d){ // p: {Mean, Low, High, N} = 뺀 보드 − 원래 보드
+  if (!p || p.N < 2 || p.Mean == null) return '<span class="pm-unk">잴 수 없음</span>';
+  if (p.Low == null || (p.Low <= 0 && p.High >= 0)) return `<span class="pm-unk">차이를 알 수 없음</span>`;
+  return `빼면 ${p.Mean > 0 ? '+' : '−'}${fmt(Math.abs(p.Mean), d)}${unit}`;
+}
+function dayCharts(b){
+  const bs = D.battles.filter(x => x.Run === b.Run).sort((x,y)=>x.Day-y.Day);
+  const days = bs.map(x => x.Day);
+  $('days').innerHTML = METRICS.map(m => {
+    const W=360,H=200,L=44,B=26,T=10;
+    const mine = bs.map(x => metricOf(m, x, 'me'));
+    const med = days.map(d => { const f = foesNear(d); return {v: median(f.pool.map(x => metricOf(m, x, 'foe'))), thin: f.w > 0}; });
+    const top = days.map(d => quant(foesNear(d).pool.map(x => metricOf(m, x, 'foe')), 0.75));
+    const all = [...mine, ...med.map(x=>x.v), ...top].filter(v => v != null);
+    const ymax = Math.max(1e-9, ...all) * 1.1, d0 = days[0], d1 = Math.max(days[days.length-1], d0+1);
+    const X = d => L + (d-d0)*(W-L-10)/(d1-d0), Y = v => H-B - v*(H-B-T)/ymax;
+    let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${m.name} 날짜별">`;
+    for (let i=0;i<=3;i++){ const v=ymax*i/3; s += `<line x1="${L}" x2="${W-10}" y1="${Y(v)}" y2="${Y(v)}" stroke="#eef1f5"/><text x="${L-4}" y="${Y(v)+4}" text-anchor="end">${fmt(v, m.d)}</text>`; }
+    days.forEach(d => s += `<text x="${X(d)}" y="${H-8}" text-anchor="middle">${d}</text>`);
+    s += `<line x1="${X(b.Day)}" x2="${X(b.Day)}" y1="${T}" y2="${H-B}" stroke="#9aa7b5" stroke-width="1"/>`;
+    const seg = (pts, col, w, dash) => `<polyline fill="none" stroke="${col}" stroke-width="${w}" ${dash?'stroke-dasharray="5 4"':''} points="${pts.map(p=>X(p[0])+','+Y(p[1])).join(' ')}"/>`;
+    for (let i=0;i+1<days.length;i++){
+      if (med[i].v!=null && med[i+1].v!=null) s += seg([[days[i],med[i].v],[days[i+1],med[i+1].v]], '#8a94a0', 2, med[i].thin || med[i+1].thin);
+      if (top[i]!=null && top[i+1]!=null) s += seg([[days[i],top[i]],[days[i+1],top[i+1]]], '#3f8f6b', 1.5, med[i].thin || med[i+1].thin);
+    }
+    s += seg(days.map((d,i)=>[d,mine[i]]).filter(p=>p[1]!=null), '#244f7d', 3, false);
+    bs.forEach((x,i) => { if (mine[i]==null) return; const cx=X(x.Day), cy=Y(mine[i]);
+      s += x.won ? `<circle cx="${cx}" cy="${cy}" r="5" fill="#244f7d"><title>${x.Day}일 이김 ${fmt(mine[i],m.d)}${m.unit}</title></circle>`
+                 : `<g stroke="#a73636" stroke-width="2.5"><line x1="${cx-5}" y1="${cy-5}" x2="${cx+5}" y2="${cy+5}"/><line x1="${cx-5}" y1="${cy+5}" x2="${cx+5}" y2="${cy-5}"/><title>${x.Day}일 짐 ${fmt(mine[i],m.d)}${m.unit}</title></g>`; });
+    return `<div class="uk-card"><div class="uk-card-title">${m.name} <span class="uk-muted uk-small">(${m.desc}, ${m.unit})</span></div>${s}</svg></div>`;
+  }).join('');
+  $('dayNote').textContent = '가로 = 날짜, 세로 = 클수록 강함';
+}
+function draw(){
+  const b = D.battles.find(x => x.Id === $('day').value); const me = b.sides.me, r = me.result, p = pr(b.Day);
+  dayCharts(b);
+  const base = foesNear(b.Day);
+  $('basis').textContent = `${b.Day}일 기록 상대 ${base.n}건` + (base.w ? ` (5건 미만이라 ${b.Day-base.w}~${b.Day+base.w}일 ${base.pool.length}건으로 넓힘, 표본 부족)` : '');
+  if (r.Error){ $('fact').textContent = '이 날 보드는 계산할 수 없는 효과가 있어 재지 못했습니다: ' + r.Error; $('lack').textContent=''; ['meters','curve','skills','items'].forEach(k=>$(k).innerHTML=''); return; }
+  // 맨 위: 자료가 충분한 사실(가장 큰 카드 한 장이 막히면 남는 피해)
+  const cs = me.contributions || [];
+  const full20 = r.damage[20];
+  const big = cs.filter(c => c.Damage20 && c.Damage20.N > 1 && c.Damage20.High < 0).sort((x,y) => x.Damage20.Mean - y.Damage20.Mean)[0];
+  if (big && full20 > 0){ const left = Math.max(0, (full20 + big.Damage20.Mean) / full20);
+    $('fact').textContent = `이 덱은 ${big.Name} 한 장이 막히면 20초 피해가 ${Math.round(left*100)}%만 남습니다 (${fmt(full20,0)} → ${fmt(full20 + big.Damage20.Mean,0)}).`; }
+  else $('fact').textContent = cs.length ? '빼면 피해가 확실히 줄어드는 카드가 없습니다(모든 카드가 「차이를 알 수 없음」).' : '이 판은 카드별 기여를 재지 않았습니다.';
+  // ② 세 값과 기준
+  const lows = [];
+  $('meters').innerHTML = METRICS.map(m => {
+    const mine = m.get(r, b), arr = base.pool.map(x => metricOf(m, x, 'foe')).filter(v => v != null);
+    const med = median(arr), top = quant(arr, 0.75), rk = rank(mine, arr); lows.push({m, rk});
+    const max = Math.max(mine, ...arr, 1e-9) * 1.1, pos = v => Math.min(100, v / max * 100);
+    let extra = '';
+    if (m.key==='atk') extra = `직접 ${fmt(r.direct[20],0)} · 화상 ${fmt(r.burn[20],0)} · 독 ${fmt(r.poison[20],0)} (20초 누적) · 그날 상대 체력 ${fmt(p.OpponentHealth,0)}을 다 깎는 데 ${fmt(r.kill)}초 · 앞 5초보다 15~20초에 초당 ${fmt(r.growth,0)}배 강함`;
+    if (m.key==='def') extra = `참고: 모래폭풍까지 넣고 쓰러질 때까지 ${r.survive>=120?'120초 이상(실제 전투에서는 거의 없는 길이)':fmt(r.survive)+'초'} · 방어가 전혀 없는 같은 체력이면 ${fmt(r.surviveNoDefense)}초 · 방어막이 막은 양 ${fmt(r.shielded,0)} · 회복 ${fmt(r.healed,0)} · 재생 ${fmt(r.regen,0)}`;
+    if (m.key==='dis') extra = `감속 ${fmt(r.bySlow*100)}% · 빙결 ${fmt(r.byFreeze*100)}% · 파괴 ${fmt(r.byDestroy*100)}% · 그 밖 ${fmt(r.byOther*100)}% (허수아비 카드 ${p.DummyCards}장, 쿨다운 ${p.DummyCooldownMs/1000}초: 그날 기록 상대 손 아이템 수·쿨다운 중앙값)`;
+    return `<div class="uk-card"><div class="uk-card-title">${m.name}: ${fmt(mine, m.d)}${m.unit}</div><div class="uk-muted uk-small">${m.desc}</div>
+      <div class="pm-track"><div class="pm-fill" style="width:${pos(mine)}%"></div>${med!=null?`<div class="pm-tick" style="left:${pos(med)}%"></div>`:''}${top!=null?`<div class="pm-tick q" style="left:${pos(top)}%"></div>`:''}</div>
+      <div class="pm-legend">검은 선 = 기록 상대 중앙 ${fmt(med,m.d)}${m.unit} · 초록 선 = 위 25% ${fmt(top,m.d)}${m.unit} · 기록 상대 중 나보다 약한 비율 ${rk==null?'-':Math.round(rk*100)+'%'}</div>
+      <div class="uk-small">${extra}</div></div>`; }).join('');
+  $('approx').innerHTML = r.Approximate && r.Approximate.length ? `<div class="pm-warn">계산이 정확하지 않은 카드: ${r.Approximate.map(esc).join(', ')} (「N초 동안」 효과를 전투 끝까지 가는 것으로 계산해 값이 부풀려짐)</div>` : '';
+  const worst = lows.filter(x => x.rk != null).sort((a,c) => a.rk - c.rk)[0];
+  $('lack').className = 'pm-lack' + (base.w ? '' : ' ok');
+  $('lack').textContent = base.w ? `가장 부족한 것: 판단 불가 — 그날 기록 상대가 ${base.n}건뿐입니다(5건 필요).` + (worst ? ` 참고로 앞뒤 날을 넓혀 보면 ${worst.m.name}이 가장 낮습니다.` : '')
+    : `가장 부족한 것: ${worst.m.name} — 그날 기록 상대 중 ${Math.round(worst.rk*100)}%보다만 강합니다.`;
+  // ③ 곡선: 세로축은 그날 상대 체력의 2~6배, 넘는 곳에서 선을 끊음
+  const W=900,H=260,L=60,B=28,N=30;
+  const curves=[['내 피해 합계',r.damage,'#244f7d',3],['직접',r.direct,'#7aa6d6',1.5],['화상',r.burn,'#c0581f',1.5],['독',r.poison,'#3f8f6b',1.5],['그날 상대 보통',p.curve,'#888',2]];
+  const ymax = Math.max(p.OpponentHealth*2, Math.min(r.damage[N], p.OpponentHealth*6));
+  const X = s => L + s*(W-L-10)/N, Y = v => H-B - v*(H-B-10)/ymax;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="초별 누적 피해">`;
+  for (let s=0;s<=N;s+=5) svg += `<line x1="${X(s)}" x2="${X(s)}" y1="10" y2="${H-B}" stroke="#eef1f5"/><text x="${X(s)}" y="${H-8}" text-anchor="middle">${s}초</text>`;
+  for (let i=0;i<=4;i++){ const v=ymax*i/4; svg += `<text x="${L-6}" y="${Y(v)+4}" text-anchor="end">${fmt(v,0)}</text>`; }
+  svg += `<line x1="${L}" x2="${W-10}" y1="${Y(p.OpponentHealth)}" y2="${Y(p.OpponentHealth)}" stroke="#a73636" stroke-dasharray="4 4"/><text x="${W-12}" y="${Y(p.OpponentHealth)-4}" text-anchor="end">그날 상대 체력 ${fmt(p.OpponentHealth,0)}</text>`;
+  for (const [n,c,col,w] of curves){
+    let pts = [];
+    const flush = () => { if (pts.length > 1) svg += `<polyline fill="none" stroke="${col}" stroke-width="${w}" ${n.startsWith('그날')?'stroke-dasharray="6 4"':''} points="${pts.join(' ')}"><title>${n}</title></polyline>`; pts = []; };
+    for (let s=0;s<=N;s++){
+      if (c[s] <= ymax) pts.push(X(s)+','+Y(c[s]));
+      else { if (s>0 && c[s-1] <= ymax){ pts.push(X(s-1+(ymax-c[s-1])/(c[s]-c[s-1]))+','+Y(ymax)); svg += `<text x="${X(s)}" y="14" fill="${col}">↑ ${n} 위로 넘침</text>`; } flush(); }
+    }
+    flush();
+  }
+  $('curve').innerHTML = svg + '</svg>';
+  $('curveLegend').innerHTML = curves.map(([n,,col]) => `<span style="color:${col}">━</span> ${n}`).join(' &nbsp; ') + ' &nbsp; 세로축은 그날 상대 체력의 2~6배까지 보이고, 넘는 곳에서 선을 끊습니다.';
+  // ④⑤ 기여
+  const maxOf = k => Math.max(1e-9, ...cs.filter(c => c[k] && c[k].N > 1 && c[k].Mean != null).map(c => Math.abs(c[k].Mean)));
+  const maxA = maxOf('Damage20'), maxH = maxOf('Health30'), maxF = maxOf('FireReduction');
+  const w = (q, max) => q && q.N > 1 && q.Low != null && !(q.Low <= 0 && q.High >= 0) && q.Mean < 0 ? Math.min(100, Math.abs(q.Mean)/max*100) : 0;
+  const card = (c) => {
+    const img = ART[c.Name] ? `<img src="${ART[c.Name]}" alt="${esc(c.Name)}" onerror="this.outerHTML=\x27<div class=noimg>\x27+this.alt+\x27</div>\x27">` : `<div class="noimg">${esc(c.Name)}</div>`;
+    if (c.Error) return `<div class="pm-card">${img}<div><b>${esc(c.Name)}</b><div class="pm-warn">뺀 보드를 계산할 수 없음</div></div></div>`;
+    return `<div class="pm-card">${img}<div style="flex:1"><b>${esc(c.Name)}</b>
+      <div class="uk-small">공격(20초 피해) ${contribText(c.Damage20, '', 0)}</div><div class="pm-bar" style="width:${w(c.Damage20, maxA)}%"></div>
+      <div class="uk-small">방어(30초 남은 체력) ${contribText(scaled(c.Health30,100), '%p', 0)}</div><div class="pm-bar def" style="width:${w(c.Health30, maxH)}%"></div>
+      <div class="uk-small">방해 ${contribText(scaled(c.FireReduction,100), '%p', 1)}</div><div class="pm-bar dis" style="width:${w(c.FireReduction, maxF)}%"></div></div></div>`; };
+  const order = list => list.sort((x,y) => (x.Damage20?.Mean ?? 0) - (y.Damage20?.Mean ?? 0));
+  const note = '<p class="uk-small uk-muted">막대가 길수록 그 카드가 많이 보탭니다(빼면 줄어드는 양). 시드 10개를 같은 시드끼리 짝지어 잰 차이의 95% 구간이 0을 지나면 숫자 대신 「차이를 알 수 없음」으로 적습니다(카드를 빼면 난수 순서가 바뀌어 생기는 잡음).</p>';
+  if (!me.contributions){ $('skills').innerHTML = $('items').innerHTML = '<div class="uk-empty">이 판은 카드별 기여를 재지 않았습니다.</div>'; }
+  else {
+    $('skills').innerHTML = note + '<div class="pm-cards">' + order(cs.filter(c => c.Type === 'Skill')).map(card).join('') + '</div>';
+    $('items').innerHTML = '<div class="pm-cards">' + order(cs.filter(c => c.Type !== 'Skill')).map(card).join('') + '</div>';
+  }
+  // 표
+  const bs = D.battles.filter(x => x.Run === b.Run).sort((a,c)=>a.Day-c.Day);
+  $('table').innerHTML = `<table class="pm"><tr><th>날짜</th><th>결과</th><th>공격력(배)</th><th>방어력(%)</th><th>방해력(%)</th><th>20초 피해</th><th>다 깎는 시간(초)</th><th>참고: 쓰러질 때까지(초, 모래폭풍 포함)</th><th>정확하지 않은 카드</th></tr>` +
+    bs.map(x => { const q = x.sides.me.result; return q.Error ? `<tr><td>${x.Day}일</td><td>${x.won?'이김':'짐'}</td><td colspan="7">계산 불가: ${esc(q.Error)}</td></tr>` :
+    `<tr><td>${x.Day}일</td><td>${x.won?'이김':'짐'}</td>${METRICS.map(m=>`<td>${fmt(m.get(q,x),m.d)}</td>`).join('')}<td>${fmt(q.damage[20],0)}</td><td>${fmt(q.kill)}</td><td>${q.survive>=120?'120 이상':fmt(q.survive)}</td><td>${(q.Approximate||[]).map(esc).join(', ')}</td></tr>`; }).join('') + '</table>';
+  // 10승(접힘, 목표 아님)
+  if (!P.tenwin) $('tenwinSec').style.display='none';
+  else { const h = P.tenwin.heroes[me.hero];
+    $('tenwin').innerHTML = `<p class="uk-small">${esc(P.tenwin.note)} 계산 불가 ${P.tenwin.bad}개는 뺐습니다. 10승한 덱인데도 8일 이후 기록 상대보다 약하게 나오므로(스킬·영구 증가·퀘스트가 빠짐), 이 값은 「이만큼이면 10승」이라는 목표가 아닙니다.</p>` +
+      (h ? `<div class="uk-small">${esc(HERO[me.hero]||me.hero)} 10승 덱 ${h.length}개(카드만): 다 깎는 시간 중앙 ${fmt(median(h.map(x=>x.kill)))}초 · 방해력 중앙 ${fmt(median(h.map(x=>x.fireReduction*100)))}%</div>` : ''); }
+}
+$('run').onchange = fillDays; $('day').onchange = draw; fillRuns();
+</script></body></html>'''
+os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+open(a.out, 'w', encoding='utf-8').write(page)
+print(a.out, len(page), '그림', len(art), '/', len(names))
