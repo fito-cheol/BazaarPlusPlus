@@ -339,7 +339,9 @@ function draw(){
     const cw = CW[b.Id] && CW[b.Id].cards.find(z => z.Id === c.Id);
     const mg = cw && cw.margin, unknownM = !mg || mg.N < 2 || mg.Low == null || (mg.Low <= 0 && mg.High >= 0);
     const leftTxt = cw && cw.foeLeft != null && CW[b.Id].fullFoeLeft != null ? (unknownM ? ', 남은 체력 차이를 알 수 없음' : `, 상대 남은 체력 ${fmt(CW[b.Id].fullFoeLeft*100,0)}% → ${fmt(cw.foeLeft*100,0)}%`) : '';
-    const winLine = cw ? `<div class="uk-small"><b>실제 상대와의 전투에서 ${c.Type === 'Skill' ? '빈 스킬로 바꾸면' : '빼면'} 이긴 횟수 ${CW[b.Id].fullWins} → ${cw.wins} / ${CW[b.Id].seeds}${leftTxt}</b></div>` : '';
+    const dg = cw && cw.dealt, unknownD = !dg || dg.N < 2 || dg.Low == null || (dg.Low <= 0 && dg.High >= 0);
+    const dealtTxt = cw && CW[b.Id].fullDealt != null && !b.won ? (unknownD ? ', 준 피해 차이를 알 수 없음' : `, 준 피해 상대 체력의 ${fmt(CW[b.Id].fullDealt*100,0)}% → ${fmt(cw.dealtRatio*100,0)}%`) : '';
+    const winLine = cw ? `<div class="uk-small"><b>실제 상대와의 전투에서 ${c.Type === 'Skill' ? '빈 스킬로 바꾸면' : '빼면'} 이긴 횟수 ${CW[b.Id].fullWins} → ${cw.wins} / ${CW[b.Id].seeds}${leftTxt}${dealtTxt}</b></div>` : '';
     const reachNote = REACH[c.Name] === 'both' ? '<div class="uk-small pm-warn">상대에게도 걸리는 효과: 내 쪽에 주는 변화만 쟀고, 상대 것을 줄이거나 바꾸는 이득은 재지 않음</div>' : '';
     return `<div class="pm-card">${img}<div style="flex:1"><b>${esc(c.Name)}</b>${winLine}<details${cw ? '' : ' open'}><summary class="uk-small uk-muted">참고: 허수아비 기준</summary>
       <div class="uk-small">공격(20초 피해) ${contribText(c.Damage20, '', 0)}</div><div class="pm-bar" style="width:${w(c.Damage20, maxA)}%"></div>

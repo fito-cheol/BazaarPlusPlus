@@ -888,18 +888,23 @@ int CardWin(string listPath, string outPath, string run)
         var cards = new PowerMeter(CardsAt(battle.RecordedAtMs)).Cards;
         var based = BaseBoard.From(battle, cards);
         // 시드마다 (승 1 / 패 0 / 오류 -1, 끝날 때 내 남은 체력 비율 − 상대 남은 체력 비율, 상대 남은 체력 비율)
-        (int Win, double Margin, double FoeLeft)[] Play(BattleData b) => [.. Enumerable.Range(1, seeds).Select(k =>
+        (int Win, double Margin, double FoeLeft, double Dealt)[] Play(BattleData b) => [.. Enumerable.Range(1, seeds).Select(k =>
         {
             try
             {
-                var e = new Engine(b, cards, k);
+                double dealt = 0; int foeStart = 0;
+                var e = new Engine(b, cards, k)
+                {
+                    Measured = (pl, kind, amount) => { if (!pl.IsPlayer && kind is "direct" or "burn" or "poison") dealt += amount; },
+                    FrameEnded = ev => { if (ev.Frame == 0) foeStart = ev.Opponent.V[Attr.Health]; },
+                };
                 var won = e.Run().Outcome == Outcome.PlayerWins ? 1 : 0;
                 double Left(Player p) => Math.Max(0, p.V[Attr.Health]) / (double)Math.Max(1, p.V[Attr.HealthMax]);
-                return (won, Left(e.Player) - Left(e.Opponent), Left(e.Opponent));
+                return (won, Left(e.Player) - Left(e.Opponent), Left(e.Opponent), dealt / Math.Max(1, foeStart));
             }
-            catch { return (-1, double.NaN, double.NaN); }
+            catch { return (-1, double.NaN, double.NaN, double.NaN); }
         })];
-        int[] Wins((int Win, double Margin, double FoeLeft)[] r) => [.. r.Select(x => x.Win)];
+        int[] Wins((int Win, double Margin, double FoeLeft, double Dealt)[] r) => [.. r.Select(x => x.Win)];
         var fullPlay = Play(based);
         var full = Wins(fullPlay);
         var per = new List<object>();
@@ -916,11 +921,11 @@ int CardWin(string listPath, string outPath, string run)
             var ok = play.Zip(fullPlay).Where(z => z.First.Win >= 0 && z.Second.Win >= 0).ToList();
             var margin = Paired.Of([.. ok.Select(z => z.First.Margin - z.Second.Margin)]);
             per.Add(new { card.Id, card.Name, card.Type, wins = w.Count(x => x == 1), errors = w.Count(x => x < 0), same = w.Zip(full).Count(z => z.First == z.Second),
-                margin, foeLeft = ok.Count == 0 ? double.NaN : ok.Average(z => z.First.FoeLeft) });
+                margin, dealt = Paired.Of([.. ok.Select(z => z.First.Dealt - z.Second.Dealt)]), dealtRatio = ok.Count == 0 ? double.NaN : ok.Average(z => z.First.Dealt), foeLeft = ok.Count == 0 ? double.NaN : ok.Average(z => z.First.FoeLeft) });
         }
         lock (rows)
             rows.Add(new { line.Id, line.Run, line.Day, won = actual.PlayerWon, seeds, fullWins = full.Count(x => x == 1), fullErrors = full.Count(x => x < 0),
-                fullFoeLeft = fullPlay.Where(x => x.Win >= 0).Select(x => x.FoeLeft).DefaultIfEmpty(double.NaN).Average(), cards = per, seconds = watch.Elapsed.TotalSeconds });
+                fullDealt = fullPlay.Where(x => x.Win >= 0).Select(x => x.Dealt).DefaultIfEmpty(double.NaN).Average(), fullFoeLeft = fullPlay.Where(x => x.Win >= 0).Select(x => x.FoeLeft).DefaultIfEmpty(double.NaN).Average(), cards = per, seconds = watch.Elapsed.TotalSeconds });
         Console.WriteLine($"{line.Id[..4]} {watch.Elapsed.TotalSeconds:0}초");
     });
     File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals }));
