@@ -63,6 +63,12 @@ public sealed class RunState
     /// 만남을 고르는 응답(SelectEncounter → Encounter 122)에는 0번 온다(2026-12-23 개발용 6판).
     /// </summary>
     public int PendingXp { get; set; }
+
+    /// <summary>지금 열린 고르기 화면의 출처(보류 보상 이름: 전리품·레벨 N·단계·받침대 등). 만남 고르기 화면이면 null(2026-12-23 스킬 출처 집계용).</summary>
+    public string? PickSource { get; set; }
+
+    /// <summary>스킬을 얻은 기록 「D{날} {출처} {이름}」(결정에는 쓰지 않음, 출처별 집계용).</summary>
+    public List<string> SkillGains { get; set; } = [];
     public int Level { get; set; } = 1;
     public int Prestige { get; set; }
     public bool Fated { get; set; }
@@ -120,6 +126,7 @@ public sealed class RunState
         var c = (RunState)MemberwiseClone();
         c.Items = Items.Select(x => x.Clone()).ToList();
         c.Skills = Skills.Select(x => x.Clone()).ToList();
+        c.SkillGains = [.. SkillGains];
         c.SocketEffects = SocketEffects.Select(x => x.Clone()).ToList();
         c.EstimatedWhy = new(EstimatedWhy);
         c.Excluded = [.. Excluded];

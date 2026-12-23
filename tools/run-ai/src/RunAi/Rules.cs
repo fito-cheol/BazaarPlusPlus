@@ -103,7 +103,10 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
         if (!StartingKits.TryGetValue(OpponentPool.GameHero(s.Hero), out var kit))
             return;
         if (kit.Skill != null)
+        {
             s.Skills.Add(NewCard(s, kit.Skill, StartingTier(kit.Skill), "Skill", -1));
+            s.SkillGains.Add($"D{s.Day} 시작 {s.Skills[^1].Name}");
+        }
         if (kit.Effect != null && data.Card(kit.Effect).TryGetProperty("Abilities", out var abilities))
             foreach (var ab in abilities.EnumerateObject().Select(a => a.Value))
                 if (GameData.Str(ab.GetProperty("Trigger"), "$type") == "TTriggerOnRunStarted")
@@ -286,6 +289,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 break;
             case "Skill":
                 s.Skills.Add(NewCard(s, o.Template, o.Tier, "Skill", -1));
+                s.SkillGains.Add($"D{s.Day} {SkillSource(s)} {o.Name}");
                 break;
             case "Step":
                 RunStep(s, o.Template, rng);
@@ -375,6 +379,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     {
         s.Phase = Phase.Choice;
         s.Encounter = null;
+        s.PickSource = null;
         s.RerollQuery = null;
         if (s.Hour >= 5)
         {
@@ -550,6 +555,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             s.PendingXp += Int(def, "ExperienceAwardUponSelection");
             var rules = sc.TryGetProperty("Rules", out var r) && r.ValueKind == JsonValueKind.Object ? r : default;
             s.Encounter = o.Template;
+            s.PickSource = null;
             s.Free = Bool(rules, "SelectionIsFree");
             s.Multiple = Bool(rules, "CanSelectMultiple");
             s.CanExit = rules.ValueKind != JsonValueKind.Object || Bool(rules, "CanExit");
@@ -797,7 +803,10 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                     if (type == "Item")
                         Gain(s, p.Template, p.Tier);
                     else if (type == "Skill")
+                    {
                         s.Skills.Add(NewCard(s, p.Template, p.Tier, "Skill", -1));
+                        s.SkillGains.Add($"D{s.Day} 만남효과 {s.Skills[^1].Name}");
+                    }
                     else if (type == "SocketEffect")
                         AddSocketEffect(s, p.Template, rng);
                 }
@@ -861,6 +870,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             if (p.Offers.Count == 0)
                 continue;
             s.Phase = p.Free ? Phase.Pick : Phase.Shop;
+            s.PickSource = p.Label;
             s.Free = p.Free;
             s.Multiple = false;
             s.CanExit = p.CanExit;
@@ -888,6 +898,15 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                     s.Pending.Add(new PendingPick($"레벨 {s.Level}", picks.Select(p => ToOffer(s, p, true)).ToList(), true, true));
             }
         }
+    }
+
+    /// <summary>스킬 출처 이름: 보류 보상이면 그 이름(레벨 N은 「레벨업」), 아니면 만남 종류(상인·이벤트).</summary>
+    private string SkillSource(RunState s)
+    {
+        if (s.PickSource is { } label)
+            return label.StartsWith("레벨") ? "레벨업" : label;
+        var type = s.Encounter != null && data.HasCard(s.Encounter) ? GameData.Str(data.Card(s.Encounter), "Type") : "";
+        return "만남:" + type;
     }
 
     private static int Int(JsonElement e, string name) =>

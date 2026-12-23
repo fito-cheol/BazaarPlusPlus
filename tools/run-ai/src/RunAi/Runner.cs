@@ -94,6 +94,7 @@ public static class Runner
                 log.Add($"    보드 승률 {before} → {Rate(s)}");
             steps++;
         }
+        log.AddRange(s.SkillGains.Select(x => "스킬 얻음 " + x));
         return new RunResult(agent.Name, seed, hero, s.Victories, s.Defeats, s.Day, steps, s.Phase == Phase.Done, illegal,
             counting.Fights, counting.Uncomputed, log, s.Undecided, s.EffectsRun, s.EffectsEstimated, s.LostToFullStash,
             s.Gold, s.Items.Sum(rules.SellPrice), s.EventsChosen, s.EventsEstimated, s.EstimatedWhy);
