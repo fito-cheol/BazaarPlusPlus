@@ -54,7 +54,7 @@ public static class GuardRun
         {
             outcome = new Outcome("error", error.GetType().Name + ": " + error.Message);
         }
-        if (outcome.Action is "restored" or "intact" or "disabled" or "not_installed")
+        if (outcome.Action is "restored" or "intact" or "disabled" or "not_installed" or "removed")
             info($"PersonalGuard {outcome.Action}: {outcome.Reason}");
         else
             warn($"PersonalGuard {outcome.Action}: {outcome.Reason}");
@@ -89,10 +89,14 @@ public static class GuardRun
         {
             var copy = Path.Combine(current, name);
             if (!expected.TryGetValue(name, out var hash) || !File.Exists(copy) || Sha256(copy) != hash)
-                return new Outcome("copy_corrupt", name + " copy does not match record.json; nothing changed");
+                return new Outcome("copy_corrupt", name + " copy does not match record.txt; nothing changed");
         }
 
         var plugins = Path.Combine(gameRoot, "BepInEx", "plugins");
+        // All four gone: BPP was removed on purpose (an installer's uninstall), so it stays removed.
+        // One to three missing is a swap cut short, and is put back below.
+        if (DllNames.All(name => !File.Exists(Path.Combine(plugins, name))))
+            return new Outcome("removed", "no BazaarPlusPlus DLL in BepInEx/plugins; left removed");
         var changed = DllNames.Where(name => !File.Exists(Path.Combine(plugins, name)) || Sha256(Path.Combine(plugins, name)) != expected[name]).ToArray();
         if (changed.Length == 0)
             return new Outcome("intact", "personal " + personalVersion);

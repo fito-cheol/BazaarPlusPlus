@@ -179,6 +179,26 @@ public sealed class GuardRunTests : IDisposable
         GuardRun.DllNames.All(n => GuardRun.Sha256(Path.Combine(_plugins, n)) == GuardRun.Sha256(Path.Combine(copies, n)));
 
     [Fact]
+    public void AllFourRemovedStaysRemoved()
+    {
+        Install();
+        foreach (var n in GuardRun.DllNames)
+            File.Delete(Path.Combine(_plugins, n));
+        Assert.Equal("removed", Run().Action);
+        Assert.Empty(Directory.GetFiles(_plugins, "*.dll"));
+        Assert.Contains("last_action = removed", BazaarPlusPlus.TestSupport.TestInputs.Scratch(Path.Combine(_overlay, "guard-state.txt")));
+    }
+
+    [Fact]
+    public void OneMissingIsPutBack()
+    {
+        Install();
+        File.Delete(Path.Combine(_plugins, "BazaarPlusPlus.Storage.dll"));
+        Assert.Equal("restored", Run().Action);
+        Assert.True(PersonalInPlace());
+    }
+
+    [Fact]
     public void NoPersonalInstallDoesNothing() => Assert.Equal("not_installed", Run().Action);
 
     // Patcher order, as BepInEx 5.4.23's AssemblyPatcher runs it (read from BepInEx.Preloader.dll IL):
