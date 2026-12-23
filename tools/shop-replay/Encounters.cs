@@ -96,6 +96,11 @@ static class Encounters
         var shopFree = new List<(bool Order, string Now, string Full, string Line)>();
         var silent = new List<SilentScreen>();
         var eventFacts = new List<(string Key, string Name, string Why, bool OldBare)>();
+        // BPP_ENCOUNTER_OUTCOMES=<path>: one JSON line per encounter screen for the combat engine (run id: 8 chars).
+        var outcomesPath = Environment.GetEnvironmentVariable("BPP_ENCOUNTER_OUTCOMES");
+        var outcomes = new List<JObject>();
+        JObject? pendingOutcome = null;
+        string[]? pendingInstances = null;
         // Size and sell price by tier, from the card data (SellPrice) or StandardPrices.ItemSellPrices.
         var sizeSell = SizeSell(args[1]);
         foreach (
@@ -129,6 +134,16 @@ static class Encounters
                     var s0 = silent[^1];
                     var at0 = Array.IndexOf(s0.Instances, (string?)r["args"]?["id"]);
                     silent[^1] = s0 with { Taken = at0 >= 0 ? s0.Kinds[at0] : "other" };
+                }
+                if (
+                    (string?)r["command"] == "SelectEncounter"
+                    && pendingOutcome != null
+                    && pendingInstances != null
+                )
+                {
+                    var took = Array.IndexOf(pendingInstances, (string?)r["args"]?["id"]);
+                    pendingOutcome["taken"] = took >= 0 ? took : null;
+                    pendingOutcome = null;
                 }
                 if ((string?)r["command"] == "SelectEncounter" && last is { } prev)
                 {
@@ -261,6 +276,135 @@ static class Encounters
                 };
                 var clock = Stopwatch.StartNew();
                 var choice = EncounterChoiceAdvisor.Advise(pool, input);
+                if (outcomesPath != null)
+                {
+                    var dayTiers = tiers.GetValueOrDefault(day);
+                    JArray Offer(IReadOnlyList<MerchantGroup>? groups)
+                    {
+                        var list = new JArray();
+                        if (groups == null || dayTiers == null)
+                            return list;
+                        foreach (
+                            var c in groups
+                                .SelectMany(g => g.Cards)
+                                .GroupBy(c => c.TemplateId)
+                                .Select(g => g.First())
+                        )
+                        foreach (var t in c.Tiers.Where(t => t < 4 && dayTiers[t] > 0))
+                            if (
+                                MerchantOdds.PerSlot(
+                                    groups,
+                                    dayTiers,
+                                    (id, tier) => id == c.TemplateId && tier == t
+                                )
+                                    is { } ps
+                                && ps > 0
+                            )
+                                list.Add(
+                                    new JObject
+                                    {
+                                        ["card"] = c.TemplateId.ToString(),
+                                        ["tier"] = TierNames[t],
+                                        ["per_slot"] = Math.Round(ps, 6),
+                                        ["price"] = pool.BuyPrice(c.TemplateId, t),
+                                    }
+                                );
+                        return list;
+                    }
+                    var line = new JObject
+                    {
+                        ["run"] = Path.GetFileNameWithoutExtension(file)[..8],
+                        ["hero"] = hero,
+                        ["day"] = day,
+                        ["hour"] = (int?)a["hour"],
+                        ["gold"] = (int?)a["player"]?["Gold"],
+                        ["player"] = a["player"]?.DeepClone(),
+                        ["board"] = new JArray(
+                            items.Select(x => new JObject
+                            {
+                                ["card"] = x["template"],
+                                ["tier"] = x["tier"],
+                                ["section"] = x["section"],
+                                ["socket"] = x["socket"],
+                                ["enchant"] = x["enchant"],
+                                ["attrs"] = x["attrs"]?.DeepClone(),
+                            })
+                        ),
+                        ["skills"] = new JArray(
+                            (a["skills"] as JArray ?? new JArray())
+                                .OfType<JObject>()
+                                .Where(x => (string?)x["owner"] == "Player")
+                                .Select(x => new JObject
+                                {
+                                    ["card"] = x["template"],
+                                    ["tier"] = x["tier"],
+                                })
+                        ),
+                        ["day_tiers"] = dayTiers == null ? null : new JArray(dayTiers),
+                        ["candidates"] = new JArray(
+                            choice.Options.Select(o => new JObject
+                            {
+                                ["encounter"] = o.Template.ToString(),
+                                ["kind"] = o.Kind.ToString(),
+                                ["slots"] = o.Limit,
+                                ["offer"] =
+                                    o.Kind == EncounterOptionKind.Shop ? Offer(o.Groups) : null,
+                                ["free_cards"] =
+                                    o.GiftCards == null
+                                        ? null
+                                        : new JArray(
+                                            o.GiftCards.Select(c => new JObject
+                                            {
+                                                ["card"] = c.TemplateId.ToString(),
+                                                ["tiers"] = new JArray(
+                                                    c.Tiers.Select(t => TierNames[Math.Min(t, 3)])
+                                                ),
+                                            })
+                                        ),
+                                ["event_items"] =
+                                    o.EventItems.Count == 0
+                                        ? null
+                                        : new JArray(
+                                            o.EventItems.Select(c => new JObject
+                                            {
+                                                ["card"] = c.TemplateId.ToString(),
+                                                ["tier"] = TierNames[Math.Min(c.Tiers.First(), 3)],
+                                            })
+                                        ),
+                                ["picks"] =
+                                    o.Picks.Count == 0
+                                        ? null
+                                        : new JArray(
+                                            o.Picks.Select(p => new JObject
+                                            {
+                                                ["max_health"] = p.MaxHealth,
+                                                ["health_regen"] = p.HealthRegen,
+                                                ["experience"] = p.Experience,
+                                                ["today_only"] = p.Today,
+                                            })
+                                        ),
+                                ["skill_upgrade"] = o.Upgrades is { } up
+                                    ? new JObject
+                                    {
+                                        ["card_type"] = up.CardType,
+                                        ["max_shown"] = up.MaxShown,
+                                        ["from_tiers"] = new JArray(up.FromTiers),
+                                        ["eligible"] = o.UpgradeEligible,
+                                    }
+                                    : null,
+                                ["gold_reward"] = o.Gold,
+                                ["income"] = o.Income,
+                                ["experience"] = o.Experience,
+                            })
+                        ),
+                        ["taken"] = null,
+                    };
+                    outcomes.Add(line);
+                    pendingOutcome = line;
+                    pendingInstances = choice
+                        .Options.Select(o => o.Instance ?? string.Empty)
+                        .ToArray();
+                }
                 // Event candidates that show only "event": counted with why (stderr summary at the end).
                 foreach (
                     var o in choice.Options.Where(o =>
@@ -440,6 +584,11 @@ static class Encounters
                     $"  {g.Key}: {g.Count()} ({string.Join(", ", g.Select(x => x.Name).Distinct().Take(6))})"
                 );
         }
+        if (outcomesPath != null)
+            File.WriteAllLines(
+                outcomesPath,
+                outcomes.Select(o => o.ToString(Newtonsoft.Json.Formatting.None))
+            );
         Console.Error.WriteLine($"silent screens: {silent.Count}");
         foreach (var g in silent.GroupBy(x => x.Rule + " " + x.Why).OrderBy(g => g.Key))
             Console.Error.WriteLine(
