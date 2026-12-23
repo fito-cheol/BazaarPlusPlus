@@ -12,11 +12,30 @@ internal static class UnicodeFontCoverage
             if (
                 (character >= '\u3400' && character <= '\u9FFF')
                 || (character >= '\uF900' && character <= '\uFAFF')
+                || IsHangul(character)
             )
                 return true;
 
         return false;
     }
+
+    internal static bool ContainsHangul(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return false;
+
+        foreach (var character in text)
+            if (IsHangul(character))
+                return true;
+
+        return false;
+    }
+
+    // Jamo, compatibility jamo and precomposed syllables: the ranges Korean UI text uses.
+    private static bool IsHangul(char character) =>
+        (character >= '\u1100' && character <= '\u11FF')
+        || (character >= '\u3130' && character <= '\u318F')
+        || (character >= '\uAC00' && character <= '\uD7A3');
 
     internal static bool TryFindMissingCodePoint(
         string? text,
