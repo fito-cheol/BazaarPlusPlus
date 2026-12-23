@@ -104,4 +104,46 @@ public sealed class PowerEstimateTests
         Assert.Equal(10, one.TotalPercent, 6);
         Assert.Equal(0, PowerEstimate.Grandmaster(pool, input, gold: 3, price: 5).TotalPercent);
     }
+
+    [Fact]
+    public void FreeItemGainAndUnreadBoardSaysNotWorkedOut()
+    {
+        var pool = new MerchantPool(
+            new Dictionary<Guid, JObject>
+            {
+                [G(20)] = JObject.Parse(
+                    """{ "$type": "TCardItem", "Size": "Small", "Tiers": { "Bronze": { "Attributes": { "DamageAmount": 10, "CooldownMax": 5000 } } } }"""
+                ),
+                [G(21)] = JObject.Parse(
+                    """{ "$type": "TCardItem", "Size": "Small", "Tiers": { "Bronze": { "Attributes": { "DamageAmount": 20, "CooldownMax": 5000 } } } }"""
+                ),
+                [G(22)] = JObject.Parse(
+                    """{ "$type": "TCardItem", "Size": "Small", "Tiers": { "Bronze": { "Attributes": { "CooldownMax": 5000 } } } }"""
+                ),
+            }
+        );
+        var board = EncounterPower.Board(pool, new[] { (G(20), 0) });
+        var input = new PowerInput("Vanessa", 5, 6, 1000, board, Array.Empty<PowerSkill>());
+        // Board offense 2/s; a free 4/s item fits in the free space: +200%.
+        var v = EncounterPower.Free(pool, input, new[] { new MerchantCard(G(21), new[] { 0 }) }, 1);
+        Assert.Equal(200, v.Percent!.Value, 6);
+        Assert.Equal(0, EncounterPower.UnreadBoard(input));
+        Assert.Equal(
+            1,
+            EncounterPower.UnreadBoard(
+                input with
+                {
+                    Board = EncounterPower.Board(pool, new[] { (G(20), 0), (G(22), 0) }),
+                }
+            )
+        );
+        Assert.Equal(
+            "power: not worked out",
+            EncounterChoiceAdvisor.PowerText(new PowerValue(null, false, 1, 2, "board"))
+        );
+        Assert.Equal(
+            "power +2.0%+ (1 of 3 not worked out)",
+            EncounterChoiceAdvisor.PowerText(new PowerValue(2, false, 1, 3))
+        );
+    }
 }

@@ -84,7 +84,7 @@ public static class PowerEstimate
     public static double Offense(IEnumerable<PowerCard> board) =>
         board.Sum(c => OffenseOf(c.Attributes));
 
-    private static double OffenseOf(IReadOnlyDictionary<string, double> a)
+    public static double OffenseOf(IReadOnlyDictionary<string, double> a)
     {
         if (A(a, "CooldownMax") <= 0)
             return 0;
@@ -95,7 +95,7 @@ public static class PowerEstimate
             / Cooldown(a);
     }
 
-    private static double SustainOf(IReadOnlyDictionary<string, double> a)
+    public static double SustainOf(IReadOnlyDictionary<string, double> a)
     {
         if (A(a, "CooldownMax") <= 0)
             return 0;

@@ -75,6 +75,14 @@ public sealed record EncounterOption(
     /// </summary>
     public double? WeakChance { get; init; }
 
+    /// <summary>Expected power gain (EncounterPower), or null when the board is not known.</summary>
+    public PowerValue? Power { get; init; }
+
+    /// <summary>Shops: the groups the offer is drawn from; free items: the cards and fixed tiers (for EncounterPower).</summary>
+    public IReadOnlyList<MerchantGroup>? Groups { get; init; }
+
+    public IReadOnlyList<MerchantCard>? GiftCards { get; init; }
+
     /// <summary>Events: item kinds handed out for free from the event's list (Rest), else 0.</summary>
     public int GivenItemKinds { get; init; }
 
@@ -214,6 +222,12 @@ public static class EncounterChoiceAdvisor
 
         /// <summary>Tiers of the owned skills (0 Bronze .. 3 Diamond, 4 Legendary), for skill upgrade offers.</summary>
         public IReadOnlyList<int>? SkillTiers { get; init; }
+
+        /// <summary>Board items (template, tier) for the power estimate; null: no power numbers.</summary>
+        public IReadOnlyList<(Guid Template, int Tier)>? BoardItems { get; init; }
+
+        /// <summary>Owned skills (template, tier) for the power estimate of skill upgrades.</summary>
+        public IReadOnlyList<(Guid Template, int Tier)>? SkillCards { get; init; }
     }
 
     private static string TierName(int tier) =>
@@ -232,7 +246,8 @@ public static class EncounterChoiceAdvisor
     public static EncounterChoice Advise(MerchantPool pool, Input input, ShopRules? rules = null)
     {
         var choice = AdviseCore(pool, input, rules);
-        return FreeOverShopsRule(pool, input, choice) ?? choice;
+        choice = FreeOverShopsRule(pool, input, choice) ?? choice;
+        return WithPower(pool, input, choice);
     }
 
     /// <summary>
@@ -242,6 +257,69 @@ public static class EncounterChoiceAdvisor
     /// for gold. Then the free pick cannot be worse than any shop. With only shops and free picks it is
     /// suggested; with another candidate (event, skill, monster) only the fact is written.
     /// </summary>
+    // Power numbers on every candidate (display only; the rules above do not read them).
+    private static EncounterChoice WithPower(MerchantPool pool, Input input, EncounterChoice choice)
+    {
+        if (
+            input.BoardItems is not { } items
+            || input.PlayerAttributes is not { } attrs
+            || !attrs.TryGetValue("HealthMax", out var hp)
+        )
+            return choice;
+        var power = new PowerInput(
+            input.Hero,
+            input.Day,
+            attrs.GetValueOrDefault("Level"),
+            hp,
+            EncounterPower.Board(pool, items),
+            (input.SkillCards ?? Array.Empty<(Guid, int)>())
+                .Select(s => new PowerSkill(s.Item1, s.Item2))
+                .ToArray()
+        );
+        var unreadBoard = EncounterPower.UnreadBoard(power);
+        if (unreadBoard > 0)
+            return choice with
+            {
+                Options = choice
+                    .Options.Select(o =>
+                        o with
+                        {
+                            Power = new PowerValue(
+                                null,
+                                false,
+                                unreadBoard,
+                                power.Board.Count,
+                                "board"
+                            ),
+                        }
+                    )
+                    .ToArray(),
+            };
+        PowerValue? Of(EncounterOption o) =>
+            o.Kind switch
+            {
+                EncounterOptionKind.Shop
+                    when o.Groups != null && input.DayTiers is { } tiers && input.Gold is { } g =>
+                    EncounterPower.Shop(pool, power, o.Groups, tiers, g, o.Limit ?? 3),
+                EncounterOptionKind.FreeItems when o.GiftCards != null => EncounterPower.Free(
+                    pool,
+                    power,
+                    o.GiftCards,
+                    o.Limit ?? 1
+                ),
+                EncounterOptionKind.Other or EncounterOptionKind.Economy => EncounterPower.Event(
+                    pool,
+                    power,
+                    o
+                ),
+                _ => new PowerValue(null, false, 0, 0, o.Kind.ToString().ToLowerInvariant()),
+            };
+        return choice with
+        {
+            Options = choice.Options.Select(o => o with { Power = Of(o) }).ToArray(),
+        };
+    }
+
     private static EncounterChoice? FreeOverShopsRule(
         MerchantPool pool,
         Input input,
@@ -542,6 +620,7 @@ public static class EncounterChoiceAdvisor
                         RerollChance = rerollChance,
                         RerollsUsed = used,
                         WeakChance = weakChance,
+                        Groups = shop.Groups,
                         // Same tier as owned, by the day's tier table (checked on distinct showings: 0-30% bins inside 95%).
                         MergeChance =
                             input.OwnedCardTiers is { } ownedTiers
@@ -624,6 +703,7 @@ public static class EncounterChoiceAdvisor
                                     ? 1 - Math.Pow(1 - (double)weakHits / cards.Length, limit)
                                     : null,
                             MergeChance = mergeSlot is { } ms ? 1 - Math.Pow(1 - ms, limit) : null,
+                            GiftCards = giftCards,
                             // The data names the one card given (Moon Lily, Cinders): fitting or not, chance 1 or 0.
                             FixedCard = cards.Length == 1 ? cards[0] : null,
                         }
@@ -1170,9 +1250,11 @@ public static class EncounterChoiceAdvisor
     )
     {
         if (hideNumbers && option.Kind is EncounterOptionKind.Shop)
-            return T("shop", "상점");
+            return T("shop", "상점")
+                + (PowerText(option.Power) is { } ps ? ", " + ps : string.Empty);
         if (hideNumbers && option.Kind is EncounterOptionKind.FreeItems && option.FixedCard == null)
-            return T("free", "무료");
+            return T("free", "무료")
+                + (PowerText(option.Power) is { } pf ? ", " + pf : string.Empty);
         var facts = new List<string>();
         switch (option.Kind)
         {
@@ -1338,7 +1420,35 @@ public static class EncounterChoiceAdvisor
                     facts.Add(T("event", "이벤트"));
                 break;
         }
+        if (PowerText(option.Power) is { } pt)
+            facts.Add(pt);
         return string.Join(", ", facts);
+    }
+
+    /// <summary>"power +4.7%", "today only power +10%", "power +2%+ (2 of 5 not worked out)", "power: not worked out".</summary>
+    public static string? PowerText(PowerValue? v)
+    {
+        if (v == null)
+            return null;
+        if (v.Percent is not { } p)
+            return T("power: not worked out", "전투력 계산 못 함"); // why: PowerValue.Why (advice log)
+        var today = v.Today ? T("today only ", "오늘만 ") : string.Empty;
+        return v.Unsolved > 0
+            ? today
+                + F(
+                    T(
+                        "power +{0}%+ ({1} of {2} not worked out)",
+                        "전투력 +{0}% 이상({2}개 중 {1}개 계산 못 함)"
+                    ),
+                    p.ToString("0.0", CultureInfo.InvariantCulture),
+                    N(v.Unsolved),
+                    N(v.Considered)
+                )
+            : today
+                + F(
+                    T("power +{0}%", "전투력 +{0}%"),
+                    p.ToString("0.0", CultureInfo.InvariantCulture)
+                );
     }
 
     /// <summary>

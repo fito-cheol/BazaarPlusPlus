@@ -187,6 +187,27 @@ static class Encounters
                 )
                 {
                     Income = (int?)a["player"]?["Income"],
+                    // Every player item counts as on the board (the records do not say board or stash).
+                    BoardItems = items
+                        .Select(x =>
+                            (
+                                Guid.Parse((string)x["template"]!),
+                                Array.IndexOf(TierNames, (string?)x["tier"])
+                            )
+                        )
+                        .Where(x => x.Item2 >= 0)
+                        .ToArray(),
+                    SkillCards = (a["skills"] as JArray ?? new JArray())
+                        .OfType<JObject>()
+                        .Where(x => (string?)x["owner"] == "Player")
+                        .Select(x =>
+                            (
+                                Guid.Parse((string)x["template"]!),
+                                Array.IndexOf(TierNames, (string?)x["tier"])
+                            )
+                        )
+                        .Where(x => x.Item2 >= 0)
+                        .ToArray(),
                     PlayerAttributes = (a["player"] as JObject)
                         ?.Properties()
                         .Where(p => p.Value.Type == JTokenType.Integer)

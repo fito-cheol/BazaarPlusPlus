@@ -157,6 +157,7 @@ public sealed class MerchantPool
     private readonly Dictionary<Guid, UpgradeOffer> _upgradeOffers = new();
     private readonly Dictionary<Guid, JObject> _skillData = new();
     private readonly HashSet<Guid> _itemCards = new();
+    private readonly Dictionary<Guid, (string? Size, JObject? Tiers)> _itemData = new();
     private readonly Dictionary<Guid, Guid[]> _steps = new();
     private readonly Dictionary<(Guid Encounter, Guid Step), JObject[]> _stepPrerequisites = new();
     private readonly Dictionary<string, string> _strings = new(StringComparer.Ordinal);
@@ -290,7 +291,11 @@ public sealed class MerchantPool
         }
         var type = Str(Child(card, "$type"));
         if (type == "TCardItem")
+        {
             _itemCards.Add(id);
+            // Tier attributes and size, for the power estimate of an item (PowerEstimate.ItemCard).
+            _itemData[id] = (Str(Child(card, "Size")), card["Tiers"] as JObject);
+        }
         if (type == "TCardSkill")
         {
             _skills.Add(id);
@@ -663,6 +668,28 @@ public sealed class MerchantPool
         _steps.TryGetValue(encounter, out var ids)
             ? ids.Where(_itemCards.Contains).ToArray()
             : Array.Empty<Guid>();
+
+    /// <summary>An item's size slots (Small 1, Medium 2, Large 3) and its attributes at a tier (lower tiers carried up), or null.</summary>
+    public (int Slots, Dictionary<string, double> Attributes)? ItemAt(Guid card, int tier)
+    {
+        if (!_itemData.TryGetValue(card, out var d))
+            return null;
+        var slots = d.Size switch
+        {
+            "Small" => 1,
+            "Medium" => 2,
+            "Large" => 3,
+            _ => 0,
+        };
+        var names = new[] { "Bronze", "Silver", "Gold", "Diamond", "Legendary" };
+        var attrs = new Dictionary<string, double>();
+        for (var t = 0; t <= tier && t < names.Length; t++)
+            if (d.Tiers?[names[t]]?["Attributes"] is JObject a)
+                foreach (var p in a.Properties())
+                    if (p.Value.Type is JTokenType.Integer or JTokenType.Float)
+                        attrs[p.Name] = (double)p.Value;
+        return slots == 0 ? null : (slots, attrs);
+    }
 
     /// <summary>True when the card is an item card.</summary>
     public bool IsItem(Guid card) => _itemCards.Contains(card);

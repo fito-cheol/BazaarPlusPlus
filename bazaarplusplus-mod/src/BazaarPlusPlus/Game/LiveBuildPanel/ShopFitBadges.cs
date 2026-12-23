@@ -643,6 +643,20 @@ internal sealed class ShopFitBadges : MonoBehaviour
                     )
                     .Where(x => x.Value != null)
                     .ToDictionary(x => x.Name, x => (int)x.Value!.Value),
+                // Board items by data tier numbers (in-run buffs are not read yet) and skills, for the power estimate.
+                BoardItems = walk
+                    .Board.Select(card =>
+                        (card.TemplateId, Array.IndexOf(tierNames, card.Tier?.ToString()))
+                    )
+                    .Where(x => x.Item2 >= 0)
+                    .ToArray(),
+                SkillCards = TheBazaar
+                    .Data.Run?.Player?.Skills?.Cast<BazaarGameClient.Domain.Models.Cards.Card>()
+                    .Select(card =>
+                        (card.TemplateId, Array.IndexOf(tierNames, card.Tier.ToString()))
+                    )
+                    .Where(x => x.Item2 >= 0)
+                    .ToArray(),
                 SkillTiers = TheBazaar
                     .Data.Run?.Player?.Skills?.Cast<BazaarGameClient.Domain.Models.Cards.Card>()
                     .Select(card => Array.IndexOf(tierNames, card.Tier.ToString()))
@@ -753,6 +767,11 @@ internal sealed class ShopFitBadges : MonoBehaviour
                         ["rerolls"] = o.RerollsUsed,
                         ["income"] = o.Income,
                         ["weak_chance"] = o.WeakChance,
+                        ["power_percent"] = o.Power?.Percent,
+                        ["power_today"] = o.Power?.Today,
+                        ["power_unsolved"] = o.Power?.Unsolved,
+                        ["power_considered"] = o.Power?.Considered,
+                        ["power_why"] = o.Power?.Why,
                         ["merge_chance"] = o.MergeChance,
                         ["max_health"] = o.MaxHealth,
                         ["upgrade"] = o.Upgrade,
