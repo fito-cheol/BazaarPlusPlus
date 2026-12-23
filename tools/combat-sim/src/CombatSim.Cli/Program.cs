@@ -38,6 +38,8 @@ switch (args.FirstOrDefault())
         return Fresh();
     case "tenwin":
         return RunTenWin(args[1], args[2], args[3], int.Parse(args[4]));
+    case "eventval":
+        return EventVal(args[1], args[2], args[3]);
     case "shopcf2":
         return ShopCf2(args[1], args[2], args[3], args.Length > 4 && args[4] == "base");
     case "shopcf":
@@ -1287,6 +1289,139 @@ int ShopCf2(string specPath, string poolPath, string outPath, bool baseOnly)
         lock (rows) rows.Add(new { head = Head(null), foes = foeInfo, window, per, startRate = Rate(startRes), startAll = startRes.All(x => x == 1) || startRes.All(x => x == 0), selfCheck,
             bought = boughtT, candidates = cands, seconds = watch.Elapsed.TotalSeconds });
         Console.WriteLine($"{run} {day}일 {t.GetProperty("seq").GetInt32()} 후보 {cands.Count} {watch.Elapsed.TotalSeconds:0}초");
+    });
+    File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals, WriteIndented = true }));
+    return 0;
+}
+
+
+// 이벤트 값 정답지: 개발용 판의 날마다 보드에 ① 최대 체력 +레벨×20 ② 스킬 한 장 한 등급 ③ 아이템 한 장 한 등급을 하나씩 넣고,
+// (가) 하루(모자라면 이틀) 안쪽 기록 상대와의 승률·남은 체력 차이 변화 (나) PowerMeter 공격·버티기 변화를 짝으로 잰다. 게임 밖 전용.
+int EventVal(string poolPath, string runsCsv, string outPath)
+{
+    string[] sealedRuns = ["795557ca", "8d016806", "c678065a", "81be19e1"];
+    var runs = runsCsv.Split(',');
+    var pool = JsonDocument.Parse(File.ReadAllText(poolPath)).RootElement.EnumerateArray()
+        .Select(x => (id: x.GetProperty("id").GetString()!, run: x.GetProperty("run").GetString()!, day: x.GetProperty("day").GetInt32()))
+        .Where(x => !sealedRuns.Contains(x.run)).ToList();
+    var boards = pool.Where(x => runs.Contains(x.run)).ToList();
+    string[] tiers = ["Bronze", "Silver", "Gold", "Diamond", "Legendary"];
+    var cache = new Dictionary<string, (BattleData b, PowerMeter m, int level)>();
+    (BattleData b, PowerMeter m, int level) Based(string id)
+    {
+        lock (cache)
+        {
+            if (cache.TryGetValue(id, out var c)) return c;
+            var (battle, _) = Load(id);
+            var m = new PowerMeter(CardsAt(battle.RecordedAtMs));
+            return cache[id] = (BaseBoard.From(battle, m.Cards), m, battle.Player.GetValueOrDefault("Level", 0));
+        }
+    }
+    var threads = int.Parse(Environment.GetEnvironmentVariable("POWER_THREADS") ?? "4");
+    // 허수아비 세기: 상대 풀 전투의 상대 쪽 공격 곡선(Score와 같은 방법)
+    var foeCurves = new List<(int Day, int Health, double[] Curve, int Cards, int Cooldown)>();
+    Parallel.ForEach(pool, new ParallelOptions { MaxDegreeOfParallelism = threads }, f =>
+    {
+        var (battle, _) = Load(f.id);
+        var meter = Based(f.id).m;
+        var board = PowerMeter.FromBattle(battle, meter.Cards, false);
+        var probe = new PowerPressure(f.day, battle.Player.GetValueOrDefault("HealthMax", 1000), [.. Enumerable.Range(0, 31).Select(_ => 0.0)], 0, 0, "");
+        var r = meter.Measure(board, probe, runs: 20);
+        var items = battle.Cards.Where(c => !c.IsPlayer && c.Type == "Item" && c.Section != "Stash" && c.Attrs.GetValueOrDefault("CooldownMax") > 0).ToList();
+        var cooldown = items.Count == 0 ? 5000 : items.Select(c => c.Attrs["CooldownMax"]).Order().ElementAt(items.Count / 2);
+        if (r.Error == null) lock (foeCurves) foeCurves.Add((f.day, battle.Opponent.GetValueOrDefault("HealthMax", 1000), r.Damage, items.Count, cooldown));
+    });
+    var rows = new List<object>();
+    Parallel.ForEach(boards, new ParallelOptions { MaxDegreeOfParallelism = threads }, bd =>
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var (me, meter, level) = Based(bd.id); var cards = meter.Cards;
+        var foes = pool.Where(f => f.id != bd.id && Math.Abs(f.day - bd.day) <= 1).ToList(); var window = 1;
+        if (foes.Count < 5) { foes = pool.Where(f => f.id != bd.id && Math.Abs(f.day - bd.day) <= 2).ToList(); window = 2; }
+        object Head() => new { run = bd.run, day = bd.day, battle = bd.id, level, window, foes = foes.Count, sameRun = foes.Count(f => f.run == bd.run) };
+        if (foes.Count < 5) { lock (rows) rows.Add(new { head = Head(), skip = $"상대 {foes.Count}명(이틀 안쪽)" }); return; }
+        var foeBoards = foes.Select(f => Based(f.id).b).ToList();
+        var per = Math.Max(3, (int)Math.Ceiling(90.0 / foes.Count));
+        var plan = foeBoards.SelectMany((_, i) => Enumerable.Range(1, per).Select(k => (i, k))).ToList();
+        BattleData Copy(BattleData b) => JsonSerializer.Deserialize<BattleData>(JsonSerializer.Serialize(b))!;
+        BattleData Versus(BattleData mine, BattleData foe)
+        {
+            var b = Copy(mine);
+            b.Cards.RemoveAll(c => !c.IsPlayer);
+            foreach (var c in foe.Cards.Where(c => !c.IsPlayer))
+            { var x = JsonSerializer.Deserialize<CardData>(JsonSerializer.Serialize(c))!; x.Id = "foe_" + x.Id; b.Cards.Add(x); }
+            b.Opponent = new(foe.Opponent); b.OpponentHero = foe.OpponentHero; b.OpponentAttrsAreBase = foe.OpponentAttrsAreBase;
+            return b;
+        }
+        (int Win, double Margin)[] Play(BattleData mine)
+        {
+            var vs = new Dictionary<int, BattleData>();
+            return [.. plan.Select(p =>
+            {
+                if (!vs.TryGetValue(p.i, out var b)) vs[p.i] = b = Versus(mine, foeBoards[p.i]);
+                try
+                {
+                    var e = new Engine(b, cards, p.k);
+                    var won = e.Run().Outcome == Outcome.PlayerWins ? 1 : 0;
+                    double Left(Player pl) => Math.Max(0, pl.V[Attr.Health]) / (double)Math.Max(1, pl.V[Attr.HealthMax]);
+                    return (won, Left(e.Player) - Left(e.Opponent));
+                }
+                catch { return (-1, double.NaN); }
+            })];
+        }
+        var pressure = PowerCli.PressureFor(bd.day, foeCurves);
+        BattleData Solo(BattleData b)
+        {
+            var s = Copy(b); s.Cards.RemoveAll(c => !c.IsPlayer); s.Opponent = []; return s;
+        }
+        var baseRes = Play(me);
+        var baseErr = baseRes.Count(x => x.Win < 0);
+        var basePow = meter.Measure(Solo(me), pressure, runs: 20);
+        if (baseErr > 0 || basePow.Error != null)
+        { lock (rows) rows.Add(new { head = Head(), skip = basePow.Error ?? $"엔진 오류 {baseErr}전투" }); return; }
+        var changes = new List<(string kind, string card, string from, string to, BattleData b)>();
+        { var b = Copy(me); var add = level * 20; b.Player["HealthMax"] = b.Player.GetValueOrDefault("HealthMax") + add; b.Player["Health"] = b.Player.GetValueOrDefault("Health") + add; changes.Add(("health", $"+{add}", "", "", b)); }
+        Dictionary<string, double> TierAttrs(JsonElement def, string tier)
+        {
+            var a = new Dictionary<string, double>();
+            foreach (var name in tiers.TakeWhile(t => t != tier).Append(tier))
+                if (def.GetProperty("Tiers").TryGetProperty(name, out var step) && step.TryGetProperty("Attributes", out var at))
+                    foreach (var x in at.EnumerateObject()) a[x.Name] = x.Value.GetDouble();
+            return a;
+        }
+        var skipped = new List<object>();
+        foreach (var c in me.Cards.Where(c => c.IsPlayer && c.Section != "Stash" && c.Type is "Item" or "Skill"))
+        {
+            var i = Array.IndexOf(tiers, c.Tier);
+            if (i < 0 || i >= 3) continue; // Diamond 이상은 올리지 않음
+            var to = tiers[i + 1];
+            if (!cards.TryGetProperty(c.Template, out var def) || !def.GetProperty("Tiers").TryGetProperty(to, out _)) { skipped.Add(new { card = c.Name, c.Tier, why = $"GameData에 {to} 등급 없음" }); continue; }
+            var b = Copy(me); var x = b.Cards.First(y => y.Id == c.Id);
+            var cur = TierAttrs(def, c.Tier); var up = TierAttrs(def, to);
+            foreach (var k in up.Keys)
+                x.Attrs[k] = (int)Math.Round(x.Attrs.GetValueOrDefault(k, (int)cur.GetValueOrDefault(k)) + up[k] - cur.GetValueOrDefault(k));
+            x.Tier = to;
+            changes.Add((c.Type == "Skill" ? "skill" : "item", c.Name, c.Tier, to, b));
+        }
+        var outs = new List<object>();
+        double Rate((int Win, double Margin)[] r) => r.Average(x => (double)x.Win);
+        foreach (var ch in changes)
+        {
+            var r = Play(ch.b); var err = r.Count(x => x.Win < 0);
+            var pw = meter.Measure(Solo(ch.b), pressure, runs: 20);
+            if (err > 0 || pw.Error != null) { outs.Add(new { ch.kind, ch.card, ch.from, ch.to, skip = pw.Error ?? $"엔진 오류 {err}전투" }); continue; }
+            var z = r.Zip(baseRes).ToList();
+            outs.Add(new
+            {
+                ch.kind, ch.card, ch.from, ch.to,
+                rate = Rate(r), baseRate = Rate(baseRes), flips = z.Count(q => q.First.Win != q.Second.Win),
+                margin = Paired.Of([.. z.Select(q => q.First.Margin - q.Second.Margin)]),
+                kill = pw.KillSeconds, baseKill = basePow.KillSeconds, survive = pw.SurviveSeconds, baseSurvive = basePow.SurviveSeconds,
+                health30 = pw.Health30, baseHealth30 = basePow.Health30,
+            });
+        }
+        lock (rows) rows.Add(new { head = Head(), per, n = plan.Count, approx = basePow.Approximate, changes = outs, skipped, seconds = watch.Elapsed.TotalSeconds });
+        Console.WriteLine($"{bd.run} {bd.day}일 변경 {outs.Count} {watch.Elapsed.TotalSeconds:0}초");
     });
     File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals, WriteIndented = true }));
     return 0;
