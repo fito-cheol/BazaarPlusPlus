@@ -80,6 +80,9 @@ public sealed record EncounterEffect(
     /// <summary>Card ids an ability spawns or deals from a fixed id list (Gumball Machine: four gumballs).</summary>
     public IReadOnlyList<Guid> SpawnedCards { get; init; } = Array.Empty<Guid>();
 
+    /// <summary>The pick turns one of my cards into a random card (TActionCardTransform: Mandala).</summary>
+    public bool Transform { get; init; }
+
     /// <summary>Action types in the abilities that are not read (for counting why an event shows no facts).</summary>
     public IReadOnlyList<string> OtherActions { get; init; } = Array.Empty<string>();
 }
@@ -800,6 +803,7 @@ public sealed class MerchantPool
         var other = new List<string>();
         var today = false;
         var spawned = new List<Guid>();
+        var transform = false;
         var abilities = Child(card, "Abilities") as JObject;
         foreach (
             var ability in abilities?.Properties().Select(p => p.Value).OfType<JObject>()
@@ -827,7 +831,11 @@ public sealed class MerchantPool
                 var valueNode = Child(action, "Value");
                 if (
                     sign != 0
-                    && Str(Child(valueNode, "$type")) == "TReferenceValuePlayerAttributeUnscaled"
+                    // Unscaled (Snack Time) and plain (Regenerative Tincture: Level x 3 regen) read alike; whether the
+                    // plain one is scaled further in game is unconfirmed.
+                    && Str(Child(valueNode, "$type"))
+                        is "TReferenceValuePlayerAttributeUnscaled"
+                            or "TReferenceValuePlayerAttribute"
                     && Str(Child(Child(valueNode, "Target"), "TargetMode")) == "Player"
                     && Str(Child(valueNode, "AttributeType")) is { } source
                 )
@@ -927,6 +935,8 @@ public sealed class MerchantPool
                     if (Guid.TryParse(t, out var sid) && !spawned.Contains(sid))
                         spawned.Add(sid);
             }
+            else if (type == "TActionCardTransform")
+                transform = true;
             else if (type == "TActionGameDealCards")
             {
                 // Deals the step's own next cards (Gumball Machine's follow-up steps): not a reward by itself.
@@ -946,6 +956,7 @@ public sealed class MerchantPool
             OtherActions = other,
             Today = today,
             SpawnedCards = spawned,
+            Transform = transform,
         };
     }
 

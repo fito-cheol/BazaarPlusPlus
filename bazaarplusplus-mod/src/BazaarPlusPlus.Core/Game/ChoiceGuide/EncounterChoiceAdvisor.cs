@@ -83,6 +83,9 @@ public sealed record EncounterOption(
 
     public IReadOnlyList<MerchantCard>? GiftCards { get; init; }
 
+    /// <summary>Events: a pick turns one of my cards into a random card (Mandala).</summary>
+    public bool Transform { get; init; }
+
     /// <summary>Events: the item cards handed out or spawned, at their starting tier (for EncounterPower).</summary>
     public IReadOnlyList<MerchantCard> EventItems { get; init; } = Array.Empty<MerchantCard>();
 
@@ -872,6 +875,7 @@ public static class EncounterChoiceAdvisor
                         EventExperience = eventXp > 0 ? eventXp : null,
                         HealthRegen = regen > 0 ? regen : null,
                         GivenItemKinds = pool.GivenItems(candidate.Template).Count,
+                        Transform = picks.Any(p => p.Transform),
                         // Items the event hands out (Rest's list, Gumball Machine's spawns) at their starting tier.
                         EventItems = pool.GivenItems(candidate.Template)
                             .Concat(picks.SelectMany(p => p.SpawnedCards).Where(pool.IsItem))
@@ -1453,8 +1457,17 @@ public static class EncounterChoiceAdvisor
                 if (option.IncomeLoss)
                     facts.Add(T("lowers income", "수입 줄어듦"));
                 // The data descriptions are English: only the kind, in the screen language, until the game's own text is read.
+                if (option.Transform)
+                    facts.Add(
+                        T(
+                            "turns one of my cards into a random card, value unknown",
+                            "내 카드 하나를 무작위 카드로 바꾸기, 값 모름"
+                        )
+                    );
                 if (facts.Count == 0)
-                    facts.Add(T("event", "이벤트"));
+                    facts.Add(
+                        T("event (no effect found in the data)", "이벤트(자료에서 효과를 못 찾음)")
+                    );
                 break;
         }
         if (PowerText(option.Power) is { } pt)
