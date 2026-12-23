@@ -211,6 +211,101 @@ public sealed class UiFoundationTests
         );
     }
 
+    [Fact]
+    public void HangulCountsAsTextThatNeedsCjkFallbacks()
+    {
+        Xunit.Assert.True(UnicodeFontCoverage.ContainsHangul("상점 추천"));
+        Xunit.Assert.True(UnicodeFontCoverage.ContainsHangul("ㄱ"));
+        Xunit.Assert.True(UnicodeFontCoverage.ContainsHangul("\u1100"));
+        Xunit.Assert.True(UnicodeFontCoverage.ContainsHangul("힣"));
+        Xunit.Assert.False(UnicodeFontCoverage.ContainsHangul("由 Alice 支持"));
+        Xunit.Assert.False(UnicodeFontCoverage.ContainsHangul("Shop advice"));
+        Xunit.Assert.True(UnicodeFontCoverage.ContainsCjk("가 Alice"));
+        Xunit.Assert.False(UnicodeFontCoverage.ContainsCjk("Supported by Alice"));
+    }
+
+    [Fact]
+    public void KoreanFallbacksFollowTheChineseChainInOrder()
+    {
+        var chinese = new[] { "SC-Static", "SC-SecondSet", "SC-Dynamic" };
+        var korean = new[] { "KR-Static", "KR-Dynamic" };
+
+        Xunit.Assert.Equal(
+            new[] { "SC-Static", "SC-SecondSet", "SC-Dynamic", "KR-Static", "KR-Dynamic" },
+            NativeGameFontSelection.AppendOptionalChain(chinese, korean)
+        );
+        Xunit.Assert.Equal(
+            new[] { "SC-Static", "SC-Dynamic", "KR-Dynamic" },
+            NativeGameFontSelection.AppendOptionalChain(
+                new[] { "SC-Static", "SC-Dynamic" },
+                new[] { "SC-Dynamic", "KR-Dynamic" }
+            )
+        );
+    }
+
+    [Fact]
+    public void MissingKoreanChainLeavesTheChineseChainUnchanged()
+    {
+        var chinese = new[] { "SC-Static", "SC-Dynamic" };
+
+        Xunit.Assert.Same(chinese, NativeGameFontSelection.AppendOptionalChain(chinese, null));
+        Xunit.Assert.Same(
+            chinese,
+            NativeGameFontSelection.AppendOptionalChain(chinese, System.Array.Empty<string>())
+        );
+    }
+
+    [Fact]
+    public void PanelIsIsolatedOnlyWithTheFallbacksBppInstalled()
+    {
+        var korean = new FontRef("KR");
+        var owned = new[] { korean };
+
+        Xunit.Assert.True(Isolated(false, owned, owned, false, 0, 0));
+        Xunit.Assert.True(
+            Isolated(
+                false,
+                System.Array.Empty<FontRef>(),
+                System.Array.Empty<FontRef>(),
+                false,
+                0,
+                0
+            )
+        );
+        Xunit.Assert.True(Isolated(false, null, System.Array.Empty<FontRef>(), false, 0, 0));
+        // A fallback BPP did not create is a path out of the panel.
+        Xunit.Assert.False(Isolated(false, new[] { new FontRef("Other") }, owned, false, 0, 0));
+        Xunit.Assert.False(
+            Isolated(false, new[] { korean, new FontRef("Other") }, owned, false, 0, 0)
+        );
+        Xunit.Assert.False(Isolated(false, System.Array.Empty<FontRef>(), owned, false, 0, 0));
+        Xunit.Assert.False(Isolated(true, owned, owned, false, 0, 0));
+        Xunit.Assert.False(Isolated(false, owned, owned, true, 0, 0));
+        Xunit.Assert.False(Isolated(false, owned, owned, null, 0, 0));
+        Xunit.Assert.False(Isolated(false, owned, owned, false, 1, 0));
+        Xunit.Assert.False(Isolated(false, owned, owned, false, 0, 1));
+        Xunit.Assert.False(Isolated(false, owned, owned, false, 0, null));
+    }
+
+    private static bool Isolated(
+        bool hasDefault,
+        FontRef[]? installed,
+        FontRef[] owned,
+        bool? emoji,
+        int? emojiCount,
+        int? osCount
+    ) =>
+        NativeGameFontSelection.IsPanelIsolated(
+            hasDefault,
+            installed,
+            owned,
+            emoji,
+            emojiCount,
+            osCount
+        );
+
+    private sealed record FontRef(string Name);
+
     private static void Assert(bool condition, string message) =>
         Xunit.Assert.True(condition, message);
 }

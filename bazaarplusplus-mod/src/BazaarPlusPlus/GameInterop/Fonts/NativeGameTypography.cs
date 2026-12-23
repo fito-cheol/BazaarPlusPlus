@@ -17,6 +17,7 @@ namespace BazaarPlusPlus.GameInterop.Fonts;
 internal static class NativeGameTypography
 {
     private const string ChineseLocale = "zh-CN";
+    private const string KoreanLocale = "ko-KR";
     private const string PanelTextSettingsName = "BPP Native Game Font Text Settings";
     private const int HealthKey = 0;
 
@@ -40,6 +41,8 @@ internal static class NativeGameTypography
 
     private static TMP_FontAsset[]? _serifFallbacks;
     private static TMP_FontAsset[]? _sansFallbacks;
+    private static int _serifChineseCount;
+    private static int _sansChineseCount;
     private static float _serifFallbacksRetryAt;
     private static float _sansFallbacksRetryAt;
     private static TMP_FontAsset? _serifFontAsset;
@@ -296,12 +299,11 @@ internal static class NativeGameTypography
             fontAsset = null;
             return false;
         }
+        // The body font stays the Chinese one so Chinese glyphs keep their shape in panels.
+        var chineseCount = ChineseCount(preferSerif, attempt.Fonts.Length);
         var sourceIndex = NativeGameFontSelection.FindLastIndexWithSource(
-            attempt.Fonts,
-            candidate =>
-                candidate != null
-                && candidate.atlasPopulationMode == TMPro.AtlasPopulationMode.Dynamic
-                && candidate.sourceFontFile != null
+            new ArraySegment<TMP_FontAsset>(attempt.Fonts, 0, chineseCount),
+            HasDynamicSource
         );
         if (sourceIndex >= 0)
         {
@@ -332,7 +334,41 @@ internal static class NativeGameTypography
         return false;
     }
 
-    private static bool TryFindMissingCodePoint(Font? font, string? text, out int missingCodePoint)
+    private static bool HasDynamicSource(TMP_FontAsset candidate) =>
+        candidate != null
+        && candidate.atlasPopulationMode == TMPro.AtlasPopulationMode.Dynamic
+        && candidate.sourceFontFile != null;
+
+    private static int ChineseCount(bool preferSerif, int loadedCount)
+    {
+        var count = preferSerif ? _serifChineseCount : _sansChineseCount;
+        return count > 0 && count <= loadedCount ? count : loadedCount;
+    }
+
+    // The Korean source font backs Hangul in UI Toolkit panels, which cannot read TMP chains.
+    private static Font? TryGetKoreanSansSourceFont()
+    {
+        var attempt = ResolveFallbacks(preferSerif: false);
+        var fonts = attempt.Fonts;
+        var chineseCount = ChineseCount(preferSerif: false, fonts.Length);
+        if (chineseCount >= fonts.Length)
+            return null;
+        var index = NativeGameFontSelection.FindLastIndexWithSource(
+            new ArraySegment<TMP_FontAsset>(fonts, chineseCount, fonts.Length - chineseCount),
+            HasDynamicSource
+        );
+        if (index < 0)
+            return null;
+        var source = fonts[chineseCount + index].sourceFontFile;
+        return source != null && source.dynamic ? source : null;
+    }
+
+    private static bool TryFindMissingCodePoint(
+        Font? font,
+        IReadOnlyList<Font> fallbackFonts,
+        string? text,
+        out int missingCodePoint
+    )
     {
         if (font == null)
         {
@@ -342,14 +378,27 @@ internal static class NativeGameTypography
 
         return UnicodeFontCoverage.TryFindMissingCodePoint(
             text,
-            font.HasCharacter,
+            character =>
+            {
+                if (font.HasCharacter(character))
+                    return true;
+                foreach (var fallback in fallbackFonts)
+                    if (fallback != null && fallback.HasCharacter(character))
+                        return true;
+                return false;
+            },
             out missingCodePoint
         );
     }
 
-    private static ExternalTextSupport CheckExternalText(Font? font, string? text, string surface)
+    private static ExternalTextSupport CheckExternalText(
+        Font? font,
+        IReadOnlyList<Font> fallbackFonts,
+        string? text,
+        string surface
+    )
     {
-        if (!TryFindMissingCodePoint(font, text, out var missingCodePoint))
+        if (!TryFindMissingCodePoint(font, fallbackFonts, text, out var missingCodePoint))
             return ExternalTextSupport.Supported;
 
         BppLog.WarnEvent(
@@ -377,6 +426,7 @@ internal static class NativeGameTypography
 
         PanelTextSettings? textSettings = null;
         PanelScope? createdScope = null;
+        var koreanFallback = TryCreateKoreanPanelFallback(out var koreanFont);
         try
         {
             RequireField(OsFallbackFontAssetsField, "m_FallbackOSFontAssets");
@@ -386,18 +436,29 @@ internal static class NativeGameTypography
             textSettings = ScriptableObject.CreateInstance<PanelTextSettings>();
             textSettings.name = PanelTextSettingsName;
             textSettings.defaultFontAsset = null;
-            textSettings.fallbackFontAssets = new List<TextCoreFontAsset>();
+            var ownedFallbacks = new List<TextCoreFontAsset>();
+            if (koreanFallback != null)
+                ownedFallbacks.Add(koreanFallback);
+            textSettings.fallbackFontAssets = new List<TextCoreFontAsset>(ownedFallbacks);
             textSettings.missingCharacterUnicode = 0x25A1;
             EmojiSupportField!.SetValue(textSettings, false);
             SetEmptyCollection(textSettings, EmojiFallbackTextAssetsField!);
             SetEmptyCollection(textSettings, OsFallbackFontAssetsField!);
 
-            if (!IsIsolated(textSettings))
+            if (!IsIsolated(textSettings, ownedFallbacks))
                 throw new InvalidOperationException(
                     "Panel text settings retain a fallback font path."
                 );
 
-            createdScope = new PanelScope(panelSettings, textSettings, bodyFont, _generation);
+            createdScope = new PanelScope(
+                panelSettings,
+                textSettings,
+                bodyFont,
+                koreanFont == null || koreanFallback == null ? Array.Empty<Font>() : [koreanFont],
+                koreanFallback,
+                _generation
+            );
+            koreanFallback = null;
             PanelScopes.Add(createdScope);
             panelSettings.textSettings = textSettings;
             scope = createdScope;
@@ -409,6 +470,8 @@ internal static class NativeGameTypography
                 PanelScopes.Remove(createdScope);
             if (textSettings != null)
                 Object.DestroyImmediate(textSettings);
+            if (koreanFallback != null)
+                Object.DestroyImmediate(koreanFallback);
             scope = null;
             ReportFailure(
                 NativeGameFontStage.ConfigurePanelTextSettings,
@@ -419,7 +482,37 @@ internal static class NativeGameTypography
         }
     }
 
-    internal static bool IsIsolated(PanelTextSettings? textSettings)
+    private static TextCoreFontAsset? TryCreateKoreanPanelFallback(out Font? koreanFont)
+    {
+        koreanFont = TryGetKoreanSansSourceFont();
+        if (koreanFont == null)
+            return null;
+        try
+        {
+            var fallback = TextCoreFontAsset.CreateFontAsset(koreanFont);
+            if (fallback == null)
+            {
+                koreanFont = null;
+                return null;
+            }
+            fallback.name = $"{koreanFont.name} (BPP Panel Korean Fallback)";
+            return fallback;
+        }
+        catch (Exception ex)
+        {
+            koreanFont = null;
+            ReportKoreanUnavailable(ex);
+            return null;
+        }
+    }
+
+    internal static bool IsIsolated(PanelTextSettings? textSettings) =>
+        IsIsolated(textSettings, Array.Empty<TextCoreFontAsset>());
+
+    internal static bool IsIsolated(
+        PanelTextSettings? textSettings,
+        IReadOnlyCollection<TextCoreFontAsset> ownedFallbacks
+    )
     {
         if (
             textSettings == null
@@ -432,11 +525,14 @@ internal static class NativeGameTypography
         var osFallbacks = OsFallbackFontAssetsField.GetValue(textSettings) as ICollection;
         var emojiFallbacks = EmojiFallbackTextAssetsField.GetValue(textSettings) as ICollection;
         var emojiSupport = EmojiSupportField.GetValue(textSettings) as bool?;
-        return textSettings.defaultFontAsset == null
-            && (textSettings.fallbackFontAssets?.Count ?? 0) == 0
-            && emojiSupport == false
-            && emojiFallbacks?.Count == 0
-            && osFallbacks?.Count == 0;
+        return NativeGameFontSelection.IsPanelIsolated(
+            textSettings.defaultFontAsset != null,
+            textSettings.fallbackFontAssets,
+            ownedFallbacks,
+            emojiSupport,
+            emojiFallbacks?.Count,
+            osFallbacks?.Count
+        );
     }
 
     private static void RequireField(FieldInfo? field, string name)
@@ -482,6 +578,8 @@ internal static class NativeGameTypography
 
         _serifFallbacks = null;
         _sansFallbacks = null;
+        _serifChineseCount = 0;
+        _sansChineseCount = 0;
         _serifFallbacksRetryAt = NativeGameFontSelection.NoFallbackRetryWait;
         _sansFallbacksRetryAt = NativeGameFontSelection.NoFallbackRetryWait;
         _serifFontAsset = null;
@@ -591,7 +689,7 @@ internal static class NativeGameTypography
                 wasAttempted: false
             );
 
-        var attempt = LoadChineseFallbacks(preferSerif);
+        var attempt = LoadCjkFallbacks(preferSerif, out var chineseCount);
         var loaded = attempt.Fonts.Length > 0;
         retryAt = NativeGameFontSelection.NextFallbackRetryAt(
             now,
@@ -603,15 +701,65 @@ internal static class NativeGameTypography
         {
             _serifFallbacksRetryAt = retryAt;
             if (loaded)
+            {
                 _serifFallbacks = attempt.Fonts;
+                _serifChineseCount = chineseCount;
+            }
         }
         else
         {
             _sansFallbacksRetryAt = retryAt;
             if (loaded)
+            {
                 _sansFallbacks = attempt.Fonts;
+                _sansChineseCount = chineseCount;
+            }
         }
         return attempt;
+    }
+
+    private static FontLoadAttempt LoadCjkFallbacks(bool preferSerif, out int chineseCount)
+    {
+        var chinese = LoadChineseFallbacks(preferSerif);
+        chineseCount = chinese.Fonts.Length;
+        if (chineseCount == 0)
+            return chinese;
+
+        var configuration = NotoFontFallbackRuntime._configuration;
+        if (
+            configuration == null
+            || !configuration.TryGetRuleForLocale(KoreanLocale, out var rule)
+            || rule == null
+        )
+        {
+            ReportKoreanUnavailable(null);
+            return chinese;
+        }
+
+        var korean = LoadReferences(
+            preferSerif ? rule.NotoSerifFallbacksOrdered : rule.NotoSansFallbacksOrdered
+        );
+        if (korean.Fonts.Length == 0)
+        {
+            ReportKoreanUnavailable(korean.Exception);
+            return chinese;
+        }
+
+        return FontLoadAttempt.Succeeded(
+            NativeGameFontSelection.AppendOptionalChain(chinese.Fonts, korean.Fonts)
+        );
+    }
+
+    private static void ReportKoreanUnavailable(Exception? exception)
+    {
+        var logEvent = new BppLogEvent(
+            BppLogFeatureScope.Plugin,
+            "plugin.native_game_fonts.korean_unavailable"
+        );
+        if (exception == null)
+            BppLog.WarnEvent(logEvent);
+        else
+            BppLog.WarnEvent(logEvent, exception);
     }
 
     private static FontLoadAttempt LoadChineseFallbacks(bool preferSerif)
@@ -837,6 +985,8 @@ internal static class NativeGameTypography
         private readonly PanelSettings _panelSettings;
         private readonly PanelTextSettings _textSettings;
         private readonly Font _bodyFont;
+        private readonly Font[] _fallbackFonts;
+        private readonly TextCoreFontAsset? _ownedFallback;
         private readonly int _attachedGeneration;
         private bool _disposed;
 
@@ -844,12 +994,16 @@ internal static class NativeGameTypography
             PanelSettings panelSettings,
             PanelTextSettings textSettings,
             Font bodyFont,
+            Font[] fallbackFonts,
+            TextCoreFontAsset? ownedFallback,
             int attachedGeneration
         )
         {
             _panelSettings = panelSettings;
             _textSettings = textSettings;
             _bodyFont = bodyFont;
+            _fallbackFonts = fallbackFonts;
+            _ownedFallback = ownedFallback;
             _attachedGeneration = attachedGeneration;
         }
 
@@ -874,7 +1028,7 @@ internal static class NativeGameTypography
             if (_disposed || _attachedGeneration != _generation)
                 return ExternalTextSupport.Unavailable;
 
-            return NativeGameTypography.CheckExternalText(_bodyFont, text, surface);
+            return NativeGameTypography.CheckExternalText(_bodyFont, _fallbackFonts, text, surface);
         }
 
         public void Dispose()
@@ -897,12 +1051,18 @@ internal static class NativeGameTypography
 
             if (_panelSettings != null && _panelSettings.textSettings == _textSettings)
                 _panelSettings.textSettings = null;
-            if (_textSettings == null)
+            DestroyOwned(_textSettings, immediate);
+            DestroyOwned(_ownedFallback, immediate);
+        }
+
+        private static void DestroyOwned(Object? owned, bool immediate)
+        {
+            if (owned == null)
                 return;
             if (immediate)
-                Object.DestroyImmediate(_textSettings);
+                Object.DestroyImmediate(owned);
             else
-                Object.Destroy(_textSettings);
+                Object.Destroy(owned);
         }
     }
 
