@@ -100,7 +100,46 @@ public sealed partial class Rules
             return true;
         foreach (var p in list.EnumerateArray())
         {
-            if (GameData.Str(p, "$type") != "TPrerequisitePlayer")
+            var ptype = GameData.Str(p, "$type");
+            if (ptype == "TPrerequisiteRun")
+            {
+                // 지금 만남 조건(2026-12-23): 예) Tinker's Package는 특정 만남에서만 발동.
+                var rc = p.GetProperty("Conditions");
+                if (GameData.Str(rc, "$type") != "TRunConditionalCurrentEncounter"
+                    || !rc.TryGetProperty("Conditions", out var cc) || GameData.Str(cc, "$type") != "TCardConditionalId")
+                {
+                    Estimated(s, "조건 판 " + GameData.Str(rc, "$type"));
+                    continue;
+                }
+                var match = string.Equals(GameData.Str(cc, "Id"), s.Encounter, StringComparison.OrdinalIgnoreCase) != IsNot(cc);
+                if (match == IsNot(rc))
+                    return false;
+                continue;
+            }
+            if (ptype == "TPrerequisiteCardCount")
+            {
+                // 카드 수 조건(2026-12-23): 대상(자기 자신·구역) 중 조건에 맞는 카드 수를 Amount와 비교.
+                var countSubject = p.GetProperty("Subject");
+                int? count = null;
+                if (GameData.Str(countSubject, "$type") == "TTargetCardSelf")
+                {
+                    if (!countSubject.TryGetProperty("Conditions", out var sc) || sc.ValueKind != JsonValueKind.Object)
+                        count = 1;
+                    else if (Solvable(sc))
+                        count = TargetCondition(sc, card) ? 1 : 0;
+                }
+                else
+                    count = Targets(s, card, countSubject)?.Count;
+                if (count is not { } n)
+                {
+                    Estimated(s, "조건 카드 수 " + GameData.Str(countSubject, "$type"));
+                    continue;
+                }
+                if (!Spawner.Compare(n, GameData.Str(p, "Comparison"), p.GetProperty("Amount").GetInt32()))
+                    return false;
+                continue;
+            }
+            if (ptype != "TPrerequisitePlayer")
             {
                 Estimated(s, "조건 " + GameData.Str(p, "$type"));
                 continue;
@@ -359,7 +398,7 @@ public sealed partial class Rules
         "TCardConditionalAnd" or "TCardConditionalOr" => c.GetProperty("Conditions").EnumerateArray().All(Solvable),
         "TCardConditionalTag" or "TCardConditionalHiddenTag" => GameData.Str(c, "Operator") is "Any" or "",
         "TCardConditionalAttribute" => GameData.Str(c.GetProperty("ComparisonValue"), "$type") == "TFixedValue",
-        "TCardConditionalCanCrit" => true,
+        "TCardConditionalCanCrit" or "TCardConditionalHasEnchantment" => true,
         _ => false,
     };
 
@@ -384,12 +423,20 @@ public sealed partial class Rules
             }
             case "TCardConditionalCanCrit":
                 return CanCrit(card) != not;
+            case "TCardConditionalHasEnchantment":
+            {
+                var want = GameData.Str(c, "Enchantment");
+                var has = card.Enchant != null && (string.IsNullOrEmpty(want) || string.Equals(want, card.Enchant, StringComparison.OrdinalIgnoreCase));
+                return has != not;
+            }
             default:
                 return false;
         }
     }
 
     /// <summary>전투 엔진 Engine.cs:345와 같은 정의: 숨은 태그 CanCrit, 또는 그 등급의 「쓸 때」 능력이 피해·방어막·회복·화상·독·재생이면.</summary>
+    private static bool IsNot(JsonElement c) => c.TryGetProperty("IsNot", out var n) && n.ValueKind == JsonValueKind.True;
+
     private bool CanCrit(Card card)
     {
         if (card.HiddenTags.Contains("CanCrit"))
