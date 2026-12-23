@@ -559,7 +559,7 @@ public static class ShopActionAdvisor
                 first.Add(
                     T("Suggest", "추천") + ": "
                         + (action.Rule == "S26" && action.Card != null
-                            ? F(T("save gold · top pick {0} is used more by the whole hero; the next shops may show a fitting card", "돈 모으기 · 1순위 {0}는 영웅 전체에서 더 많이 쓰는 카드, 다음 상점에서 볼 수 있음"), name)
+                            ? F(T("save gold · top pick: {0} (used more by the whole hero); the next shops may show a fitting card", "돈 모으기 · 1순위: {0}(영웅 전체에서 더 많이 쓰는 카드), 다음 상점에서 볼 수 있음"), name)
                             : T("save gold · no fitting card here now; the next shops may show one", "돈 모으기 · 지금은 맞는 카드 없음, 다음 상점에서 볼 수 있음"))
                 );
                 break;

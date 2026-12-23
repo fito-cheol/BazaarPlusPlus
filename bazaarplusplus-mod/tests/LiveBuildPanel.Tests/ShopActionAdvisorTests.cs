@@ -416,7 +416,7 @@ public sealed class ShopActionAdvisorTests
         var save = R(builds5, owned5, shop, 0.2);
         Assert.Equal(ShopActionKind.SaveGold, save.Kind);
         Assert.Equal("S26", save.Rule);
-        Assert.Equal("Suggest: save gold · top pick Card is used more by the whole hero; the next shops may show a fitting card", Text(save).Split('\n')[0]);
+        Assert.Equal("Suggest: save gold · top pick: Card (used more by the whole hero); the next shops may show a fitting card", Text(save).Split('\n')[0]);
         Assert.StartsWith("Cannot judge · top pick Card is used more by the whole hero", Text(R(builds5, owned5, shop, 0.05)));
     }
 
