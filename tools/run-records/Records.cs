@@ -102,7 +102,7 @@ public static class Records
             while (r.Read()) runs.Add(r.GetString(0));
         }
         var ddl = Tables.ToDictionary(t => t, t => Scalar(db, "select sql from sqlite_master where type='table' and name=$n", ("$n", t)) as string ?? "");
-        int written = 0, leaks = 0;
+        int written = 0, leaks = 0, unread = 0;
         foreach (var run in runs)
         {
             var id8 = run[..8];
@@ -115,12 +115,22 @@ public static class Records
             var target = Path.Combine(outDir, fakeRun + ".json.gz");
             if (File.Exists(target)) continue;
             var tables = new JObject();
-            foreach (var t in Tables)
+            try
             {
-                var sql = t == "battle_snapshots"
-                    ? "select s.* from battle_snapshots s join battles b on b.battle_id = s.battle_id where b.run_id = $r order by s.battle_id"
-                    : $"select * from {t} where run_id = $r order by rowid";
-                tables[t] = ReadTable(db, sql, run, anon);
+                foreach (var t in Tables)
+                {
+                    var sql = t == "battle_snapshots"
+                        ? "select s.* from battle_snapshots s join battles b on b.battle_id = s.battle_id where b.run_id = $r order by s.battle_id"
+                        : $"select * from {t} where run_id = $r order by rowid";
+                    tables[t] = ReadTable(db, sql, run, anon);
+                }
+            }
+            catch (Exception e) when (e is MessagePackSerializationException or FormatException or InvalidOperationException or JsonException)
+            {
+                // A game message this build cannot read (game updated?): this run waits, nothing about it goes out.
+                log.WriteLine($"UNREAD {id8}: {e.GetType().Name}");
+                unread++;
+                continue;
             }
             var advicePath = Path.Combine(adviceDir, run + ".jsonl");
             var advice = File.Exists(advicePath) ? ReadShared(advicePath) : null;
@@ -149,8 +159,8 @@ public static class Records
             log.WriteLine($"EXPORTED {id8} as {fakeRun[..8]} {new FileInfo(target).Length} bytes");
             written++;
         }
-        log.WriteLine($"exported {written}, stopped by leak check {leaks}");
-        return leaks > 0 ? 3 : 0;
+        log.WriteLine($"exported {written}, stopped by leak check {leaks}, unreadable {unread}");
+        return leaks > 0 ? 3 : unread > 0 ? 4 : 0;
     }
 
     static string ReadShared(string path)
