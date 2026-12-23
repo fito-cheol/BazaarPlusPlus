@@ -38,6 +38,8 @@ switch (args.FirstOrDefault())
         return Fresh();
     case "tenwin":
         return RunTenWin(args[1], args[2], args[3], int.Parse(args[4]));
+    case "tenfx":
+        return TenFx(args[1], args[2], args[3], args[4], args[5], int.Parse(args[6]), args.Length > 7 ? int.Parse(args[7]) : int.MaxValue);
     case "cardfx":
         return CardFx(args[1], args[2], args[3], int.Parse(args[4]), args.Length > 5 ? args[5] : null);
     case "eventval":
@@ -1560,5 +1562,135 @@ int CardFx(string poolPath, string runsCsv, string outPath, int perCard, string?
         if (rows.Count % 20 == 0) Console.WriteLine($"{rows.Count}/{targets.Count} {watchAll.Elapsed.TotalSeconds:0}초");
     });
     File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals, WriteIndented = true }));
+    return 0;
+}
+
+
+// 10승 덱 보드로 카드 효과: 영웅의 10승 덱(카드·자리·등급·인챈트)을 보드로 쓰고, 자주 나온 (카드, 등급)부터 그 카드가 든 덱 K개에서
+//   add = (그 카드가 있는 덱) − (그 카드를 뺀 덱), up = 한 등급 올린 덱 − 원래 덱 을 같은 시드 짝으로 잰다.
+// 상대(mode): tenwin = 다른 영웅들의 10승 덱(고정 15개), records = 봉인 판을 뺀 기록 상대 중 날짜가 가장 가까운 15개.
+// 10승 자료에는 스킬·레벨·영구 증가가 없어 절대 세기는 실제와 다르다. 같은 덱 안의 차이만 쓴다. 게임 밖 전용.
+int TenFx(string buildsPath, string poolPath, string heroName, string mode, string outPath, int perCard, int limit)
+{
+    using var buildsDoc = JsonDocument.Parse(File.ReadAllBytes(buildsPath));
+    var bj = buildsDoc.RootElement;
+    var pool = FoePool.Read(poolPath);
+    var cards = CardsAt(long.MaxValue);
+    var ids = bj.GetProperty("cards").EnumerateArray().Select(x => x.GetString()!).ToList();
+    var enchants = bj.GetProperty("enchantments").EnumerateArray().Select(x => x.ValueKind == JsonValueKind.Null ? null : x.GetString()).ToList();
+    string[] tiers = ["Bronze", "Silver", "Gold", "Diamond", "Legendary"];
+    string[] sizes = ["", "Small", "Medium", "Large"];
+    // 날짜별 체력: 기록 전투의 최대 체력 가운데 값(가정)
+    var recs = pool.Select(f => (f, b: Load(f.Id).Item1)).ToList();
+    int HealthAt(int day) { var v = recs.Select(r => (d: Math.Abs(r.f.Day - day), h: r.b.Player.GetValueOrDefault("HealthMax", 1000))).OrderBy(x => x.d).Take(9).Select(x => x.h).Order().ToList(); return v[v.Count / 2]; }
+    Dictionary<string, int> TierAttrs(JsonElement def, int tier)
+    {
+        var a = new Dictionary<string, int>();
+        for (var t = 0; t <= tier; t++)
+            if (def.GetProperty("Tiers").TryGetProperty(tiers[t], out var level) && level.TryGetProperty("Attributes", out var at) && at.ValueKind == JsonValueKind.Object)
+                foreach (var x in at.EnumerateObject().Where(x => x.Value.ValueKind == JsonValueKind.Number)) a[x.Name] = (int)x.Value.GetDouble();
+        return a;
+    }
+    List<CardData> Cards(JsonElement build, bool player)
+    {
+        var list = new List<CardData>(); var n = 0;
+        foreach (var slot in build[1].EnumerateArray())
+        {
+            var template = ids[slot[0].GetInt32()];
+            if (!cards.TryGetProperty(template, out var def)) continue;
+            var tier = Math.Clamp(slot[2].GetInt32() - 1, 0, 4);
+            var attrs = TierAttrs(def, tier);
+            var enchant = enchants[slot[3].GetInt32()];
+            if (enchant != null && def.TryGetProperty("Enchantments", out var all) && all.ValueKind == JsonValueKind.Object
+                && all.TryGetProperty(enchant, out var e) && e.TryGetProperty("Attributes", out var ea) && ea.ValueKind == JsonValueKind.Object)
+                foreach (var x in ea.EnumerateObject().Where(x => x.Value.ValueKind == JsonValueKind.Number)) attrs[x.Name] = attrs.GetValueOrDefault(x.Name) + (int)x.Value.GetDouble();
+            list.Add(new CardData
+            {
+                Id = (player ? "c" : "foe_c") + n++, Template = template, Name = def.TryGetProperty("InternalName", out var nm) ? nm.GetString()! : template,
+                Type = def.GetProperty("Type").GetString()!, IsPlayer = player, Section = "Hand", Socket = slot[1].GetInt32(),
+                Size = sizes[Math.Clamp(slot[4].GetInt32(), 1, 3)], Tier = tiers[tier], Enchant = enchant,
+                Tags = [.. Compiler.Strings(def, "Tags")], HiddenTags = [.. Compiler.Strings(def, "HiddenTags")], Heroes = [.. Compiler.Strings(def, "Heroes")],
+                Attrs = attrs, AttrsAreBase = true,
+            });
+        }
+        return list;
+    }
+    Dictionary<string, int> Stats(int h) => new() { ["Health"] = h, ["HealthMax"] = h, ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 };
+    var heroes = bj.GetProperty("heroes");
+    var mine = heroes.GetProperty(heroName).GetProperty("builds").EnumerateArray().ToList();
+    // 상대 15개: tenwin은 다른 영웅 덱을 고르게, records는 날짜를 맞춰 덱마다 고른다
+    var rng = new Random(20261223);
+    var otherBuilds = heroes.EnumerateObject().Where(h => h.Name != heroName).SelectMany(h => h.Value.GetProperty("builds").EnumerateArray().Select(b => (hero: h.Name, b))).ToList();
+    var tenFoes = Enumerable.Range(0, 15).Select(_ => otherBuilds[rng.Next(otherBuilds.Count)]).ToList();
+    List<(Dictionary<string, int> stats, string hero, List<CardData> cards, bool baseAttrs)> FoesFor(int day)
+    {
+        if (mode == "tenwin")
+            return [.. tenFoes.Select(f => (Stats(HealthAt(f.b[2][3].GetInt32())), f.hero, Cards(f.b, false), true))];
+        return [.. recs.OrderBy(r => Math.Abs(r.f.Day - day)).ThenBy(r => r.f.Id).Take(15).Select(r =>
+        {
+            var bb = BaseBoard.From(r.b, new PowerMeter(CardsAt(r.b.RecordedAtMs)).Cards);
+            return (new Dictionary<string, int>(bb.Opponent), bb.OpponentHero ?? "", bb.Cards.Where(c => !c.IsPlayer).Select(c => { var x = JsonSerializer.Deserialize<CardData>(JsonSerializer.Serialize(c))!; x.Id = "foe_" + x.Id; return x; }).ToList(), bb.OpponentAttrsAreBase);
+        })];
+    }
+    var foeCache = new Dictionary<int, List<(Dictionary<string, int> stats, string hero, List<CardData> cards, bool baseAttrs)>>();
+    List<(Dictionary<string, int> stats, string hero, List<CardData> cards, bool baseAttrs)> Foes(int day) { lock (foeCache) return foeCache.TryGetValue(day, out var f) ? f : foeCache[day] = FoesFor(day); }
+    var seeds = int.Parse(Environment.GetEnvironmentVariable("TENFX_SEEDS") ?? "4");
+    (int Win, double Margin)[] Play(List<CardData> my, int day)
+    {
+        var foes = Foes(day); var h = HealthAt(day);
+        return [.. foes.SelectMany(f => Enumerable.Range(1, seeds).Select(k =>
+        {
+            var b = new BattleData { Id = "tenfx", Day = day, PlayerHero = heroName, Player = Stats(h), PlayerAttrsAreBase = true, Opponent = new(f.stats), OpponentHero = f.hero, OpponentAttrsAreBase = f.baseAttrs,
+                Cards = [.. my.Select(c => JsonSerializer.Deserialize<CardData>(JsonSerializer.Serialize(c))!), .. f.cards.Select(c => JsonSerializer.Deserialize<CardData>(JsonSerializer.Serialize(c))!)] };
+            try
+            {
+                var e = new Engine(b, cards, k);
+                var won = e.Run().Outcome == Outcome.PlayerWins ? 1 : 0;
+                double Left(Player pl) => Math.Max(0, pl.V[Attr.Health]) / (double)Math.Max(1, pl.V[Attr.HealthMax]);
+                return (won, Left(e.Player) - Left(e.Opponent));
+            }
+            catch { return (-1, double.NaN); }
+        }))];
+    }
+    var onlyPath = Environment.GetEnvironmentVariable("TENFX_ONLY"); // 「template|tier」 줄 목록이면 그 카드만
+    var only = onlyPath == null ? null : File.ReadAllLines(onlyPath).ToHashSet();
+    var decks = mine.Select((b, i) => (i, day: b[2][3].GetInt32(), cards: Cards(b, true))).ToList();
+    var freq = decks.SelectMany(d => d.cards.Where(c => c.Type == "Item").Select(c => (c.Template, c.Tier)).Distinct().Select(k => (k, d.i)))
+        .GroupBy(x => x.k).OrderByDescending(g => g.Count())
+        .Where(g => only == null || only.Contains(g.Key.Template + "|" + g.Key.Tier)).Take(limit).ToList();
+    Console.WriteLine($"{heroName} 덱 {decks.Count}개, 카드 {freq.Count}개, 상대 {mode}");
+    var rows = new List<object>(); var watch = System.Diagnostics.Stopwatch.StartNew();
+    Parallel.ForEach(freq, new ParallelOptions { MaxDegreeOfParallelism = int.Parse(Environment.GetEnvironmentVariable("POWER_THREADS") ?? "4") }, g =>
+    {
+        var (tpl, tier) = g.Key; var ti = Array.IndexOf(tiers, tier);
+        var have = g.Select(x => x.i).ToList(); var step = Math.Max(1.0, have.Count / (double)perCard);
+        var pick = Enumerable.Range(0, Math.Min(perCard, have.Count)).Select(k => have[(int)(k * step)]).Distinct().ToList();
+        var def = cards.GetProperty(tpl);
+        var canUp = ti < 3 && def.GetProperty("Tiers").TryGetProperty(tiers[ti + 1], out _);
+        var samples = new List<object>(); var errors = 0;
+        foreach (var di in pick)
+        {
+            var d = decks[di];
+            var card = d.cards.First(c => c.Template == tpl && c.Tier == tier);
+            var without = d.cards.Where(c => c != card).ToList();
+            List<CardData>? up = null;
+            if (canUp)
+            {
+                up = d.cards.Select(c => JsonSerializer.Deserialize<CardData>(JsonSerializer.Serialize(c))!).ToList();
+                var y = up.First(c => c.Id == card.Id);
+                var cur = TierAttrs(def, ti); var nx = TierAttrs(def, ti + 1);
+                foreach (var k in nx.Keys) y.Attrs[k] = y.Attrs.GetValueOrDefault(k, cur.GetValueOrDefault(k)) + nx[k] - cur.GetValueOrDefault(k);
+                y.Tier = tiers[ti + 1];
+            }
+            var w = Play(d.cards, d.day); var o = Play(without, d.day); var u = up == null ? null : Play(up, d.day);
+            if (w.Any(q => q.Win < 0) || o.Any(q => q.Win < 0) || (u?.Any(q => q.Win < 0) ?? false)) { errors++; continue; }
+            double M((int Win, double Margin)[] a, (int Win, double Margin)[] b) => a.Zip(b).Average(z => z.First.Margin - z.Second.Margin) * 100;
+            double R((int Win, double Margin)[] a, (int Win, double Margin)[] b) => (a.Average(q => (double)q.Win) - b.Average(q => (double)q.Win)) * 100;
+            samples.Add(new { baseWin = w.Average(q => (double)q.Win) * 100, add = M(w, o), addWin = R(w, o), up = u == null ? (double?)null : M(u, w), upWin = u == null ? (double?)null : R(u, w) });
+        }
+        lock (rows) rows.Add(new { template = tpl, tier, to = canUp ? tiers[ti + 1] : null, decks = have.Count, samples, errors });
+        if (rows.Count % 25 == 0) Console.WriteLine($"{rows.Count}/{freq.Count} {watch.Elapsed.TotalSeconds:0}초");
+    });
+    File.WriteAllText(outPath, JsonSerializer.Serialize(new { hero = heroName, mode, perCard, seeds, rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals, WriteIndented = true }));
     return 0;
 }
