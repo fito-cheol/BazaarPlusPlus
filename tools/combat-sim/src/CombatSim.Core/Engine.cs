@@ -98,7 +98,13 @@ public sealed class Engine
     public int Frame { get; private set; } = -1;
     private readonly List<(int Frame, Action Undo)> _expiries = [];
     /// <summary>ms 뒤 프레임 끝에 되돌림을 실행한다(「N초 동안」 효과).</summary>
-    public void Expire(int ms, Action undo) => _expiries.Add((Frame + Math.Max(1, ms / FrameMs), undo));
+    public void Expire(int ms, Action undo)
+    {
+        Interlocked.Increment(ref ExpireScheduled);
+        _expiries.Add((Frame + Math.Max(1, ms / FrameMs), undo));
+    }
+    /// <summary>확인용 셈: 「N초 동안」 효과가 걸린 수와 전투 중 되돌린 수(모든 엔진 합계).</summary>
+    public static int ExpireScheduled, ExpireRun;
     public bool SandstormActive => _sandstormTicks > 0;
 
     /// <summary>지금까지 모래폭풍이 한쪽 플레이어에게 준 피해 합계(양쪽 같음).</summary>
@@ -1148,6 +1154,7 @@ public sealed class Engine
                 foreach (var undo in _expiries.Where(x => x.Frame <= Frame).ToList())
                 {
                     _expiries.Remove(undo);
+                    Interlocked.Increment(ref ExpireRun);
                     undo.Undo();
                 }
                 // 사용 효과가 없는 아이템의 「사용됨」 이벤트.
