@@ -278,6 +278,7 @@ public sealed partial class Rules
     private static void Estimated(RunState s, string why)
     {
         s.EffectsEstimated++;
+        s.EstimatedWhy[why] = s.EstimatedWhy.GetValueOrDefault(why) + 1;
         Spawner.Count("카드 효과 " + why);
     }
 
@@ -299,7 +300,7 @@ public sealed partial class Rules
     }
 
     /// <summary>자기 자신·왼쪽·오른쪽 카드 대상. 그 밖의 대상은 null(못 푼 효과).</summary>
-    private static List<Card>? Targets(RunState s, Card card, JsonElement target)
+    private List<Card>? Targets(RunState s, Card card, JsonElement target)
     {
         switch (GameData.Str(target, "$type"))
         {
@@ -333,11 +334,9 @@ public sealed partial class Rules
                 var pool = s.Items.Where(i => (inHand && i.Section == "Hand" || inStash && i.Section == "Stash") && !(exclude && i == card)).ToList();
                 if (target.TryGetProperty("Conditions", out var cond) && cond.ValueKind == JsonValueKind.Object)
                 {
-                    var ctype = GameData.Str(cond, "$type");
-                    if (ctype is not ("TCardConditionalTag" or "TCardConditionalHiddenTag") || GameData.Str(cond, "Operator") is not ("Any" or ""))
+                    if (!Solvable(cond))
                         return null;
-                    var want = GameData.Strs(cond, "Tags");
-                    pool = pool.Where(i => (ctype == "TCardConditionalTag" ? i.Tags : i.HiddenTags).Any(want.Contains)).ToList();
+                    pool = pool.Where(i => TargetCondition(cond, i)).ToList();
                 }
                 if (GameData.Str(target, "$type") == "TTargetCardSection")
                     return pool;
@@ -352,6 +351,61 @@ public sealed partial class Rules
             default:
                 return null;
         }
+    }
+
+    /// <summary>대상 조건 중 푸는 것: 그리고·또는, 태그·숨은 태그(Any), 능력치 비교(고정값), 치명타 가능(전투 엔진과 같은 정의).</summary>
+    private static bool Solvable(JsonElement c) => GameData.Str(c, "$type") switch
+    {
+        "TCardConditionalAnd" or "TCardConditionalOr" => c.GetProperty("Conditions").EnumerateArray().All(Solvable),
+        "TCardConditionalTag" or "TCardConditionalHiddenTag" => GameData.Str(c, "Operator") is "Any" or "",
+        "TCardConditionalAttribute" => GameData.Str(c.GetProperty("ComparisonValue"), "$type") == "TFixedValue",
+        "TCardConditionalCanCrit" => true,
+        _ => false,
+    };
+
+    private bool TargetCondition(JsonElement c, Card card)
+    {
+        var not = c.TryGetProperty("IsNot", out var n) && n.ValueKind == JsonValueKind.True;
+        switch (GameData.Str(c, "$type"))
+        {
+            case "TCardConditionalAnd":
+                return c.GetProperty("Conditions").EnumerateArray().All(x => TargetCondition(x, card));
+            case "TCardConditionalOr":
+                return c.GetProperty("Conditions").EnumerateArray().Any(x => TargetCondition(x, card));
+            case "TCardConditionalTag":
+                return GameData.Strs(c, "Tags").Any(card.Tags.Contains) != not;
+            case "TCardConditionalHiddenTag":
+                return GameData.Strs(c, "Tags").Any(card.HiddenTags.Contains) != not;
+            case "TCardConditionalAttribute":
+            {
+                var attr = GameData.Str(c, "Attribute");
+                var value = data.TierAttributes(card.Template, card.Tier).GetValueOrDefault(attr) + card.AttrBonus.GetValueOrDefault(attr) + card.DayBonus.GetValueOrDefault(attr);
+                return Spawner.Compare(value, GameData.Str(c, "ComparisonOperator"), (int)c.GetProperty("ComparisonValue").GetProperty("Value").GetDouble()) != not;
+            }
+            case "TCardConditionalCanCrit":
+                return CanCrit(card) != not;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>전투 엔진 Engine.cs:345와 같은 정의: 숨은 태그 CanCrit, 또는 그 등급의 「쓸 때」 능력이 피해·방어막·회복·화상·독·재생이면.</summary>
+    private bool CanCrit(Card card)
+    {
+        if (card.HiddenTags.Contains("CanCrit"))
+            return true;
+        if (card.Type != "Item" || !data.HasCard(card.Template))
+            return false;
+        var def = data.Card(card.Template);
+        if (!def.GetProperty("Tiers").TryGetProperty(GameData.Tiers[card.Tier], out var tier) || !tier.TryGetProperty("AbilityIds", out var ids)
+            || !def.TryGetProperty("Abilities", out var abilities))
+            return false;
+        foreach (var id in ids.EnumerateArray())
+            if (abilities.TryGetProperty(id.GetString()!, out var ab)
+                && GameData.Str(ab.GetProperty("Trigger"), "$type") == "TTriggerOnCardFired"
+                && CombatSim.Core.ActionBuilder.CritActions.Contains(GameData.Str(ab.GetProperty("Action"), "$type")))
+                return true;
+        return false;
     }
 
     /// <summary>카드 문맥이 있는 값: 고정·범위·카드 속성 참조(곱하기·더하기 보정). 못 풀면 null.</summary>

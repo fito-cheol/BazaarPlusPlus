@@ -86,6 +86,9 @@ public sealed class RunState
     /// <summary>판 밖 카드 효과 실행 수, 그중 못 푼 부분이 있던 수(추정 비율), 빈칸이 없어 못 받은 카드 수.</summary>
     public int EffectsRun { get; set; }
     public int EffectsEstimated { get; set; }
+
+    /// <summary>이 판에서 못 푼 카드 효과의 이유별 횟수(앞보기 복사본은 따로 센다, 2026-12-23).</summary>
+    public Dictionary<string, int> EstimatedWhy { get; set; } = [];
     public int LostToFullStash { get; set; }
 
     /// <summary>고른 이벤트 만남 수와, 그중 보상·효과에 못 푼 부분이 있던 수.</summary>
@@ -118,6 +121,7 @@ public sealed class RunState
         c.Items = Items.Select(x => x.Clone()).ToList();
         c.Skills = Skills.Select(x => x.Clone()).ToList();
         c.SocketEffects = SocketEffects.Select(x => x.Clone()).ToList();
+        c.EstimatedWhy = new(EstimatedWhy);
         c.Excluded = [.. Excluded];
         c.Offers = [.. Offers];
         c.Pending = [.. Pending];

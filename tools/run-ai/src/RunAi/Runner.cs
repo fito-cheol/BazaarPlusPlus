@@ -4,7 +4,7 @@ public sealed record RunResult(
     string Agent, int Seed, string Hero, int Victories, int Defeats, int Day, int Steps, bool Finished,
     int Illegal, long Fights, long Uncomputed, List<string> Log, string? Undecided = null,
     int EffectsRun = 0, int EffectsEstimated = 0, int LostToFullStash = 0, int GoldEnd = 0, int TiedValueEnd = 0,
-    int EventsChosen = 0, int EventsEstimated = 0)
+    int EventsChosen = 0, int EventsEstimated = 0, Dictionary<string, int>? EstimatedWhy = null)
 {
     /// <summary>승패까지 판정된 판(판단 불가 없이 끝남).</summary>
     public bool Decided => Finished && Undecided == null;
@@ -96,7 +96,7 @@ public static class Runner
         }
         return new RunResult(agent.Name, seed, hero, s.Victories, s.Defeats, s.Day, steps, s.Phase == Phase.Done, illegal,
             counting.Fights, counting.Uncomputed, log, s.Undecided, s.EffectsRun, s.EffectsEstimated, s.LostToFullStash,
-            s.Gold, s.Items.Sum(rules.SellPrice), s.EventsChosen, s.EventsEstimated);
+            s.Gold, s.Items.Sum(rules.SellPrice), s.EventsChosen, s.EventsEstimated, s.EstimatedWhy);
     }
 
     public static string Describe(RunState s, GameAction a) => a.Kind switch
