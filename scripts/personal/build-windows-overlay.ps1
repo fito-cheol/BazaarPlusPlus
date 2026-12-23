@@ -133,29 +133,22 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet build of the PersonalGuard patcher fail
 $guardDll = Join-Path $repoRoot "bazaarplusplus-mod\src\BazaarPlusPlus.PersonalGuard\bin\$Configuration\netstandard2.1\zz.BazaarPlusPlus.PersonalGuard.dll"
 if (-not (Test-Path -LiteralPath $guardDll)) { throw "PersonalGuard build output not found at '$guardDll'." }
 
-# The desktop project copies its references next to BazaarPlusPlus.dll, so all
-# four DLLs normally sit in one bin folder. Search robustly anyway and prefer
-# the newest copy of each.
-$searchRoots = @(
-    (Join-Path $repoRoot 'bazaarplusplus-mod\src\BazaarPlusPlus\bin'),
-    (Join-Path $repoRoot 'bazaarplusplus-mod\src\BazaarPlusPlus.Core\bin'),
-    (Join-Path $repoRoot 'bazaarplusplus-mod\src\BazaarPlusPlus.ModApi\bin'),
-    (Join-Path $repoRoot 'bazaarplusplus-mod\src\BazaarPlusPlus.Storage\bin')
-)
+# The desktop project copies its references next to BazaarPlusPlus.dll, so all four DLLs sit in this one
+# folder. Never search the other bin folders: tools and tests build the same names for .NET 10 there, and
+# the game (Mono) cannot load those.
+$buildOutput = Join-Path $repoRoot "bazaarplusplus-mod\src\BazaarPlusPlus\bin\$Configuration\netstandard2.1"
 $found = @{}
 foreach ($name in $script:DllNames) {
-    $matches = @()
-    foreach ($root in $searchRoots) {
-        if (Test-Path -LiteralPath $root) {
-            $matches += @(Get-ChildItem -LiteralPath $root -Recurse -Filter $name -File |
-                Where-Object { $_.FullName -match "\\$Configuration\\" })
-        }
+    $path = Join-Path $buildOutput $name
+    if (-not (Test-Path -LiteralPath $path)) {
+        throw "Build output '$name' was not found in '$buildOutput'. Check the dotnet output above."
     }
-    if ($matches.Count -eq 0) {
-        throw "Build output '$name' was not found under the mod bin folders for configuration '$Configuration'. The build may have targeted a different configuration; re-run with -Configuration matching the build, or check the dotnet output above."
+    $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($path))
+    if (-not $text.Contains('.NETStandard,Version=v2.1')) {
+        throw "'$path' is not a .NET Standard 2.1 build; the game cannot load it."
     }
-    $found[$name] = ($matches | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
-    Write-Host "Found $name -> $($found[$name])"
+    $found[$name] = $path
+    Write-Host "Found $name -> $path"
 }
 
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
