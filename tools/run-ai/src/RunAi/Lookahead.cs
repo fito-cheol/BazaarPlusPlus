@@ -701,23 +701,47 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         var bestValue = double.NegativeInfinity;
         var blocked = new List<string>();
         var takes = legal.Where(a => a.Kind is "Buy" or "Pick").ToList();
+        var scored = new List<(GameAction Action, double Value, RunState After)>();
+        var nestedBase = rng.Next();
+        var nestedCount = 0;
+        var flat = new List<double>();
+        var deep = new List<double>();
         foreach (var a in takes)
         {
             var clone = s.Clone();
             var offer = s.Offers[a.Index];
             var game = new Random(rng.Next());
             rules.Apply(clone, a, NoFight.Instance, game);
-            if (NestedPicks && _nested == 0 && offer.Kind is "Step" or "Encounter")
-                RollNested(clone, game);
+            double? nestedValue = null;
+            if (NestedPicks && _nested == 0 && offer.Kind is "Step" or "Encounter" && OpensPick(offer.Template))
+            {
+                nestedCount++;
+                nestedValue = NestedMean(s, a, nestedBase, opponents, seeds);
+            }
             var (v, why) = Evaluate(clone, opponents, seeds);
+            if (_nested == 0 && offer.Kind is "Step" or "Encounter" && v is { } fv)
+            {
+                flat.Add(fv);
+                deep.Add(nestedValue ?? fv);
+            }
+            if (nestedValue is { } nv)
+                v = nv;
             if (v is not { } value)
             {
                 blocked.Add($"{offer.Name} 판단 불가({why})");
                 continue;
             }
             value += FitWeight * stats.Fit(s.Hero, owned, offer.Template);
+            scored.Add((a, value, clone));
             if (value > bestValue)
                 (best, bestValue, bestAfter) = (a, value, clone);
+        }
+        if (flat.Count >= 2 && opponents == Opponents)
+        {
+            Interlocked.Increment(ref StepScreens);
+            if (TopTie(flat)) Interlocked.Increment(ref StepTiesFlat);
+            if (TopTie(deep)) Interlocked.Increment(ref StepTiesDeep);
+            if (nestedCount > 0) Interlocked.Increment(ref StepScreensNested);
         }
         var roomPick = baseValue is { } ? RoomCandidate(s, legal, rng, opponents, seeds) : null;
         if (Environment.GetEnvironmentVariable("RUNAI_ROOM_DEBUG") == "1" && roomPick != null)
@@ -750,6 +774,12 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
         if ((Spend & 4) != 0 && best != null && exit != null && s.Phase == Phase.Shop && !s.Free && bestValue > bv
             && NextShopGain(s, bv, rng) is { } next && bestValue - bv < next)
             return (exit, $"[저축] 이 상점 최선 이득 {bestValue - bv:F3} < 새 상점 기대 이득 {next:F3}, 돈을 모음{note}");
+        if (FreeSkill && exit != null && (s.Phase == Phase.Pick || s.Free) && scored.Count > 0
+            && s.Offers.All(o => o.Kind == "Skill") && FreeSkillPick(s, scored, rng) is { } skillPick)
+        {
+            var offer = s.Offers[skillPick.Action.Index];
+            return (skillPick.Action, $"[무료 스킬] {offer.Name}: 판 가치 {bv:F3}→{skillPick.Value:F3}, 나가기보다 고름{note}");
+        }
         // 무료 보상은 판 가치가 크게 떨어지지 않으면 받는다(골드·나중 가치). 떨어지면 건너뛴다.
         if (best != null && (bestValue > bv + 0.0005 || exit == null || (s.Phase == Phase.Pick && bestValue > bv - 0.01)
             || (FreeTake && (s.Phase == Phase.Pick || s.Free) && bestValue > bv - Flip)))
@@ -776,6 +806,104 @@ public sealed class LookaheadAgent(Rules rules, EngineFighter fighter, TenWinSta
     public bool NestedPicks { get; init; } = Knob("RUNAI_NESTED_PICKS", 1) == 1;
 
     [ThreadStatic] private static int _nested;
+
+    /// <summary>뒤 화면을 몇 번 뽑아 평균할지(RUNAI_NESTED_DRAWS, 기본 8). 후보마다 같은 난수 묶음(nestedBase + k)을 쓴다.</summary>
+    public int NestedDraws { get; init; } = Knob("RUNAI_NESTED_DRAWS", 8);
+
+    /// <summary>단계·만남 후보 화면 수, 그중 뒤 화면을 잰 화면 수, 1등 값이 같은(차이 0.0005 이하) 화면 수(고른 직후 값 / 뒤 화면까지 본 값).</summary>
+    public static int StepScreens, StepScreensNested, StepTiesFlat, StepTiesDeep;
+
+    private static bool TopTie(List<double> v)
+    {
+        var o = v.OrderByDescending(x => x).ToList();
+        return o.Count >= 2 && o[0] - o[1] <= 0.0005;
+    }
+
+    /// <summary>
+    /// 앞보기는 고르기 전에 보이는 것만 쓴다(BPP 2026-12-23): 단계 설명 문구에 「Choose」(고르기 화면이 열림)가 있을 때만 뒤 화면을 잰다.
+    /// 예) Feed It 「(if you have a Food) Choose a Skill」은 잼, Pet It 「Gain … Max Health」는 고른 직후 값만 씀.
+    /// </summary>
+    private bool OpensPick(string template)
+    {
+        if (!rules.Data.HasCard(template))
+            return false;
+        var def = rules.Data.Card(template);
+        return def.TryGetProperty("Localization", out var loc) && loc.ValueKind == JsonValueKind.Object
+            && loc.TryGetProperty("Description", out var d) && d.ValueKind == JsonValueKind.Object
+            && GameData.Str(d, "Text").Contains("Choose", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>후보를 고른 뒤 열리는 화면을 NestedDraws번 뽑아, 그때마다 가장 좋은 후보를 고른 상태의 판 가치 평균.</summary>
+    private double? NestedMean(RunState s, GameAction a, int nestedBase, int opponents, int seeds)
+    {
+        double total = 0;
+        var n = 0;
+        for (var k = 0; k < NestedDraws; k++)
+        {
+            var clone = s.Clone();
+            var game = new Random(nestedBase + k);
+            rules.Apply(clone, a, NoFight.Instance, game);
+            RollNested(clone, game);
+            if (Evaluate(clone, opponents, seeds).Value is { } v)
+            {
+                total += v;
+                n++;
+            }
+        }
+        return n > 0 ? total / n : null;
+    }
+
+    /// <summary>
+    /// 무료 스킬 규칙(RUNAI_FREE_SKILL, 기본 켬, 2026-12-23 BPP 결정). 스킬만 있는 무료 화면에서는 나가지 않고 고른다.
+    /// 무료이고 칸을 차지하지 않아, 판 가치가 조금 낮게 나온 것은 전투 표본 잡음으로 본다. 여럿이면 값이 높은 것,
+    /// 같으면 내 카드로 조건이 채워지는 것 → 높은 등급 → 무작위. 내게 불리한 효과가 있는 스킬은 이 규칙에서 빼고 값으로 정한다.
+    /// 아이템·골드가 섞인 화면, 아이템에는 쓰지 않는다(RUNAI_FREE_TAKE와 별개).
+    /// </summary>
+    public bool FreeSkill { get; init; } = Knob("RUNAI_FREE_SKILL", 1) == 1;
+
+    private (GameAction Action, double Value)? FreeSkillPick(RunState s, List<(GameAction Action, double Value, RunState After)> scored, Random rng)
+    {
+        var ok = scored.Where(x => !SelfHarm(s.Offers[x.Action.Index].Template)).ToList();
+        if (ok.Count == 0)
+            return null;
+        var top = ok.Max(x => x.Value);
+        var ties = ok.Where(x => x.Value >= top - 1e-9).ToList();
+        var pick = ties
+            .OrderByDescending(x => SkillFits(s, s.Offers[x.Action.Index].Template))
+            .ThenByDescending(x => s.Offers[x.Action.Index].Tier)
+            .ThenBy(_ => rng.Next())
+            .First();
+        return (pick.Action, pick.Value);
+    }
+
+    private static IEnumerable<JsonElement> Walk(JsonElement e)
+    {
+        yield return e;
+        if (e.ValueKind == JsonValueKind.Object)
+            foreach (var p in e.EnumerateObject())
+                foreach (var x in Walk(p.Value))
+                    yield return x;
+        else if (e.ValueKind == JsonValueKind.Array)
+            foreach (var v in e.EnumerateArray())
+                foreach (var x in Walk(v))
+                    yield return x;
+    }
+
+    /// <summary>스킬 능력·오라의 조건에 적힌 태그를 가진 내 카드 수(조건이 채워지는 정도).</summary>
+    private int SkillFits(RunState s, string template)
+    {
+        if (!rules.Data.HasCard(template))
+            return 0;
+        var tags = Walk(rules.Data.Card(template)).Where(e => e.ValueKind == JsonValueKind.Object && e.TryGetProperty("Tags", out var t) && t.ValueKind == JsonValueKind.Array)
+            .SelectMany(e => e.GetProperty("Tags").EnumerateArray().Select(t => t.GetString() ?? "")).ToHashSet();
+        return tags.Count == 0 ? 0 : s.Items.Count(i => i.Tags.Any(tags.Contains));
+    }
+
+    /// <summary>내게 불리한 효과: 대상이 나(Self)인 피해·화상·독 행동이 있으면 불리하다고 본다(설명 문구 대신 자료로 판정, 추정).</summary>
+    private bool SelfHarm(string template) =>
+        rules.Data.HasCard(template) && Walk(rules.Data.Card(template)).Any(e => e.ValueKind == JsonValueKind.Object
+            && GameData.Str(e, "$type") is "TActionPlayerDamage" or "TActionPlayerBurnApply" or "TActionPlayerPoisonApply"
+            && Walk(e).Any(t => t.ValueKind == JsonValueKind.Object && GameData.Str(t, "TargetMode") == "Self"));
 
     private void RollNested(RunState clone, Random game)
     {
