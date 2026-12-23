@@ -69,6 +69,35 @@ public class AttrBonusTests
         Assert.Equal(data.TierAttributes(SecurityBlanket, 0).GetValueOrDefault("FreezeAmount") + 500, card.Attrs["FreezeAmount"]);
     }
 
+    [Fact]
+    public void Selling_insect_wing_cuts_the_leftmost_item_cooldown_for_good_and_the_engine_uses_it()
+    {
+        // Insect Wing: 팔면 손 맨 왼쪽의 쿨다운 있는 아이템 PercentCooldownReduction + Custom_0(기간 없음 = 영구).
+        // 전투 엔진 69d13cb9 뒤로는 기본값 보드에서 카드 자체의 쿨다운 감소가 시작 CooldownMax에 든다.
+        const string InsectWing = "4826832f-f3a5-4c40-b8fa-737f002074fa";
+        var rules = GameDataTests.MakeRules();
+        var data = GameDataTests.Shared;
+        var s = rules.NewRun("Vanessa", new Random(1));
+        s.Items.Clear();
+        var target = data.Cards.EnumerateObject().Select(p => p.Name)
+            .First(id => GameData.Str(data.Card(id), "Type") == "Item" && GameData.Str(data.Card(id), "Size") == "Small"
+                && data.TierRange(id).Low == 0 && data.TierAttributes(id, 0).GetValueOrDefault("CooldownMax") >= 3000);
+        var item = new Card { Id = "t", Template = target, Type = "Item", Tier = 0, Size = 1, Section = "Hand", Socket = 0 };
+        var wing = new Card { Id = "w", Template = InsectWing, Type = "Item", Tier = 0, Size = 1, Section = "Hand", Socket = 3 };
+        s.Items.Add(item);
+        s.Items.Add(wing);
+        s.Items.Remove(wing);
+        rules.FireOwned(s, Rules.CardSold, new Random(1), wing);
+        var cut = item.AttrBonus.GetValueOrDefault("PercentCooldownReduction");
+        Assert.True(cut > 0, $"영구 쿨다운 감소 없음, 못 푼 효과 {s.EffectsEstimated}");
+        Assert.Empty(item.DayBonus);
+        var battle = new EngineFighter(data).Build(s, new Opponent { Label = "빈", Day = 1, Attributes = new() { ["Health"] = 1, ["HealthMax"] = 1 } });
+        Assert.Equal(cut, battle.Cards.Single(c => c.Id == "t").Attrs["PercentCooldownReduction"]);
+        var engine = new CombatSim.Core.Engine(battle, data.Cards, 1);
+        var cooldown = data.TierAttributes(target, 0)["CooldownMax"];
+        Assert.InRange(engine.Find("t")!.V[CombatSim.Core.Attr.CooldownMax], cooldown * (1 - cut / 100.0) - 1, cooldown * (1 - cut / 100.0) + 1);
+    }
+
     private sealed class NoFight : IFighter
     {
         public FightOutcome Fight(RunState run, Opponent opponent, Random rng) => FightOutcome.Loss;
