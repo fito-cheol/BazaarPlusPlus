@@ -128,12 +128,24 @@ internal sealed class ShopNextOdds
                         pool.Add(id, JObject.Parse(Text(reader.GetValue(1))));
             }
             // Monster boards (items and skills a win can hand out), for the power estimate.
-            using (var command = connection.CreateCommand())
+            // A failure here only loses monster values; the next-shop odds go on.
+            try
             {
+                using var command = connection.CreateCommand();
                 command.CommandText = "SELECT Data FROM monsters";
                 using var reader = command.ExecuteReader();
                 while (reader.Read())
                     pool.AddMonster(JObject.Parse(Text(reader.GetValue(0))));
+            }
+            catch (Exception error)
+            {
+                BppLog.WarnEvent(
+                    new BppLogEvent(
+                        BppLogFeatureScope.LiveBuildPanel,
+                        "live_build_panel.monsters.load_failed"
+                    ),
+                    ("error", error.GetType().Name + ": " + error.Message)
+                );
             }
             var rows = new List<DayHourRow>();
             using (var command = connection.CreateCommand())

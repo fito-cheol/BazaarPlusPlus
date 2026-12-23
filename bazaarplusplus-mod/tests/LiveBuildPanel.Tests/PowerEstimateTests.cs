@@ -147,3 +147,50 @@ public sealed class PowerEstimateTests
         );
     }
 }
+
+public sealed class CardEffectTableTests
+{
+    private const string Card = "00000000-0000-0000-0000-000000000001";
+
+    private static string Row(string hero, string source, double v) =>
+        $$"""{ "template": "{{Card}}", "type": "Item", "kind": "insert", "from": null, "to": "Bronze", "n": 5, "margin_pp": {{v}}, "hero": "{{hero}}", "source": "{{source}}" }""";
+
+    private static double? Pick(params string[] rows) =>
+        CardEffectTable
+            .Parse("{ \"rows\": [" + string.Join(",", rows) + "] }")
+            .Add(Guid.Parse(Card), 0, "Vanessa");
+
+    [Fact]
+    public void Source_order_is_hero_runs_then_hero_tenwin_then_other_runs_then_other_tenwin()
+    {
+        var all = new[]
+        {
+            Row("Dooley", "tenwin", 4),
+            Row("Dooley", "runs", 3),
+            Row("Vanessa", "tenwin", 2),
+            Row("Vanessa", "runs", 1),
+        };
+        Assert.Equal(1, Pick(all));
+        Assert.Equal(2, Pick(all[0], all[1], all[2]));
+        Assert.Equal(3, Pick(all[0], all[1]));
+        Assert.Equal(4, Pick(all[0]));
+    }
+
+    [Fact]
+    public void Load_reports_why_when_the_file_is_bad()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json");
+        File.WriteAllText(path, "{ not json");
+        try
+        {
+            var load = CardEffectTable.Load(path);
+            Assert.Null(load.Table);
+            Assert.Equal("data folder", load.Source);
+            Assert.NotNull(load.Error);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+}

@@ -71,8 +71,28 @@ internal sealed class ShopFitBadges : MonoBehaviour
     {
         _recommendations = recommendations;
         _runId = runId;
-        if (!string.IsNullOrWhiteSpace(dataRoot))
-            _effects = CardEffectTable.Load(System.IO.Path.Combine(dataRoot!, "card-effects.json"));
+        var load = CardEffectTable.Load(
+            string.IsNullOrWhiteSpace(dataRoot)
+                ? null
+                : System.IO.Path.Combine(dataRoot!, "card-effects.json")
+        );
+        _effects = load.Table;
+        var loadEvent = new BppLogEvent(
+            BppLogFeatureScope.LiveBuildPanel,
+            "live_build_panel.card_effects.load"
+        );
+        if (load.Table != null)
+            BppLog.InfoEvent(
+                loadEvent,
+                ("source", load.Source),
+                ("rows", load.Table.Rows),
+                (
+                    "date",
+                    load.Date?.ToString("u", System.Globalization.CultureInfo.InvariantCulture)
+                )
+            );
+        else
+            BppLog.WarnEvent(loadEvent, ("source", load.Source), ("error", load.Error));
         if (!string.IsNullOrWhiteSpace(dataRoot))
             _advice = new AdviceLog(
                 System.IO.Path.Combine(dataRoot!, AdviceLog.FolderName),

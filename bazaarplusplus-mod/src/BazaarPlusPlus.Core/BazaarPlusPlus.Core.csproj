@@ -59,6 +59,8 @@
   <ItemGroup>
     <EmbeddedResource Include="Game/ChineseTranslations/zh-CN.overrides.json" />
     <EmbeddedResource Include="Game/ChoiceGuide/shop-rules.txt" LogicalName="BazaarPlusPlus.ShopRules.txt" />
+    <!-- Card effect table from the combat engine; added after its check. Data-folder card-effects.json wins (tests). -->
+    <EmbeddedResource Include="Game/ChoiceGuide/card-effects.json" LogicalName="BazaarPlusPlus.CardEffects.json" Condition="Exists('Game/ChoiceGuide/card-effects.json')" />
   </ItemGroup>
 
   <ItemGroup>

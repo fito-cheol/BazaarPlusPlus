@@ -206,7 +206,7 @@ static class Encounters
                     // Board: items in the hand (section Hand) with their recorded numbers; older records without them use data tiers.
                     Effects = Environment.GetEnvironmentVariable("BPP_CARD_EFFECTS")
                         is { Length: > 0 } fxPath
-                        ? CardEffectTable.Load(fxPath)
+                        ? CardEffectTable.Load(fxPath).Table
                         : null,
                     BoardCards = items.Any(x => x["attrs"] is JObject)
                         ? items
