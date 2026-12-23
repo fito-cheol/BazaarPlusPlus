@@ -120,8 +120,10 @@ table.pm th:first-child,table.pm td:first-child{text-align:left}
 <main class="uk-main">
 <div id="why" class="pm-fact"></div>
 <div id="fightTable" style="margin-bottom:8px"></div>
-<div id="fact" class="pm-lack ok"></div>
-<div id="lack" class="pm-lack"></div>
+<section class="uk-section"><h2 class="uk-section-title">⑤ 아이템 하나하나의 기여 <small>실제 상대와의 전투에서 그 아이템을 뺐을 때(보탬이 큰 순서)</small></h2><div id="items"></div></section>
+<section class="uk-section"><h2 class="uk-section-title">④ 스킬 하나하나의 기여 <small>실제 상대와의 전투에서 그 스킬을 빈 스킬로 바꿨을 때</small></h2><div id="skills"></div></section>
+<details class="uk-collapse"><summary>참고: 허수아비 기준 요약</summary><div class="uk-collapse-body"><div id="fact" class="pm-lack ok"></div>
+<div id="lack" class="pm-lack"></div><p class="uk-small" id="dummyNote"></p></div></details>
 <p class="uk-note uk-small">게임 밖에서만 쓰는 계산입니다(끝난 판의 기록만 씀). 실제 상대와 싸운 결과가 아니라, 정해진 허수아비와 싸웠을 때의 값입니다.
 <b>공격력</b> = 20초 동안 준 피해가 그날 상대 체력의 몇 배인지. <b>방어력</b> = 그날 기록 상대가 보통 주는 만큼 맞을 때 30초(모래폭풍이 시작되는 때)에 남은 체력.
 <b>방해력</b> = 효과 없는 카드만 가진 허수아비의 카드 발동이 줄어든 비율. 세 값 모두 클수록 강합니다.</p>
@@ -133,8 +135,6 @@ table.pm th:first-child,table.pm td:first-child{text-align:left}
 <div class="uk-grid" id="meters"></div><div id="approx"></div></section>
 <section class="uk-section"><h2 class="uk-section-title">③ 초별 누적 피해 <small>내 보드가 허수아비에게 준 피해(30초)와 그날 기록 상대의 보통 값</small></h2>
 <div class="uk-card"><div id="curve"></div><div class="pm-legend" id="curveLegend"></div></div></section>
-<section class="uk-section"><h2 class="uk-section-title">④ 스킬 하나하나의 기여 <small>그 스킬 하나를 뺐을 때 달라지는 양(같은 시드끼리 짝지어 잼)</small></h2><div id="skills"></div></section>
-<section class="uk-section"><h2 class="uk-section-title">⑤ 아이템 하나하나의 기여 <small>그 아이템 하나를 뺐을 때 달라지는 양</small></h2><div id="items"></div></section>
 <section class="uk-section"><h2 class="uk-section-title">표로 보기</h2><div id="table"></div></section>
 <details class="uk-collapse" id="tenwinSec"><summary>10승 덱의 카드만 잰 값(스킬 없음, 목표로 쓸 수 없음)</summary><div id="tenwin" class="uk-collapse-body"></div></details>
 </main>
@@ -167,6 +167,9 @@ function dummyMisses(b){ const me = b.sides.me.result, foe = b.sides.foe.result;
   const tm = killAt(me.damage, b.sides.foe.health), tf = killAt(foe.damage, b.sides.me.health);
   const meFaster = tm != null && (tf == null || tm < tf / 1.2), foeFaster = tf != null && (tm == null || tf < tm / 1.2);
   return b.won ? foeFaster : meFaster; }
+// 카드 보탬 점수(클수록 보탬): 이긴 횟수 감소, 그다음 남은 체력 차·준 피해·버틴 시간 감소
+function cardScore(b, cw){ const f = CW[b.Id]; const sig = p => p && p.N > 1 && p.Low != null && !(p.Low <= 0 && p.High >= 0) ? p.Mean : 0;
+  return (f.fullWins - cw.wins) * 1000 - sig(cw.margin) * 100 - sig(cw.dealt) * 10 - sig(cw.secs) * 0.1; }
 function divNote(b){ const d = DIV[b.Id.slice(0,4)]; if (!d) return '기록 대조 자료 없음';
   return d.diverge == null ? '끝까지 기록과 같음' : d.diverge === 0 ? '처음부터 기록과 다름(추정)' : `${fmt(d.diverge/20,0)}초까지는 기록과 같음, 그 뒤는 추정`; }
 function fightTable(b){ const x = fightOf(b); if (!x) return '';
@@ -203,7 +206,8 @@ const metricOf = (m, b, side, real) => { const r = b.sides[side].result; if (r.E
 function rank(v, arr){ if (!arr.length || v == null) return null; return (arr.filter(x => x < v).length + arr.filter(x => x === v).length/2) / arr.length; }
 function fillRuns(){ $('run').innerHTML = runIds.map(r => `<option value="${r}">${esc(runName(r))}</option>`).join(''); $('run').value = runIds.includes(D.target) ? D.target : (runIds.find(r => (RUNS[r]||{}).status === 'completed') ?? runIds[0]); fillDays(); }
 function fillDays(){ const bs = D.battles.filter(b => b.Run === $('run').value).sort((a,b)=>a.Day-b.Day);
-  $('day').innerHTML = bs.map(b => `<option value="${b.Id}">${b.Day}일 (${b.won?'이김':'짐'})</option>`).join(''); draw(); }
+  $('day').innerHTML = bs.map(b => `<option value="${b.Id}">${b.Day}일 (${b.won?'이김':'짐'})</option>`).join('');
+  const lastLoss = bs.filter(b => !b.won).pop(); if (lastLoss) $('day').value = lastLoss.Id; draw(); }
 function scaled(p, k){ return p ? {...p, Mean:p.Mean*k, Low:p.Low*k, High:p.High*k} : p; }
 function contribText(p, unit, d){ // p: {Mean, Low, High, N} = 뺀 보드 − 원래 보드
   if (!p || p.N < 2 || p.Mean == null) return '<span class="pm-unk">잴 수 없음</span>';
@@ -245,8 +249,9 @@ function dayCharts(b){
   const ok = D.battles.filter(x => !x.sides.me.result.Error && !x.sides.foe.result.Error);
   const faster = x => { const tm = killAt(x.sides.me.result.damage, x.sides.foe.health), tf = killAt(x.sides.foe.result.damage, x.sides.me.health); return tf != null && (tm == null || tf < tm / 1.2); };
   const lostN = ok.filter(x => !x.won), wonN = ok.filter(x => x.won);
-  $('lossNote').innerHTML = bs.filter(x => !x.won).map(x => esc(fightLine(x) ?? reason(x))).join('<br>') + '<br>' + bs.filter(x => !x.won).map(x => esc(reason(x))).join('<br>') +
-    `<br><span class="uk-muted">위 줄은 실제 전투를 엔진으로 재현한 결과이고, 아래 줄은 허수아비 기준 「다 깎는 시간」 비교입니다. 허수아비 비교는 까닭이 아니라 관련 있는 값이며, 상대의 회복·피해처럼 내 행동에 반응하는 카드는 허수아비로 덜 재집니다. 끝난 판 전체에서 「상대가 더 빨리 깎는 보드」였던 날은 진 ${lostN.length}번 중 ${lostN.filter(faster).length}번, 이긴 ${wonN.length}번 중 ${wonN.filter(faster).length}번입니다.</span>`;
+  $('dummyNote').innerHTML = bs.filter(x => !x.won).map(x => esc(reason(x))).join('<br>');
+  $('lossNote').innerHTML = bs.filter(x => !x.won).map(x => esc(fightLine(x) ?? reason(x))).join('<br>') +
+    `<br><span class="uk-muted">위 줄은 실제 전투를 엔진으로 재현한 결과입니다. 허수아비 기준 「다 깎는 시간」 비교는 맨 위 「참고: 허수아비 기준 요약」에 접어 두었습니다. 허수아비 비교는 까닭이 아니라 관련 있는 값이며, 상대의 회복·피해처럼 내 행동에 반응하는 카드는 허수아비로 덜 재집니다. 끝난 판 전체에서 「상대가 더 빨리 깎는 보드」였던 날은 진 ${lostN.length}번 중 ${lostN.filter(faster).length}번, 이긴 ${wonN.length}번 중 ${wonN.filter(faster).length}번입니다.</span>`;
 }
 function killAt(c, hp){ // 누적 곡선이 hp에 닿는 초(30초 안), 못 닿으면 null
   for (let t=1;t<c.length;t++) if (c[t] >= hp) return t-1 + (hp-c[t-1])/Math.max(1e-9, c[t]-c[t-1]);
@@ -341,12 +346,19 @@ function draw(){
     const leftTxt = cw && cw.foeLeft != null && CW[b.Id].fullFoeLeft != null ? (unknownM ? ', 남은 체력 차이를 알 수 없음' : `, 상대 남은 체력 ${fmt(CW[b.Id].fullFoeLeft*100,0)}% → ${fmt(cw.foeLeft*100,0)}%`) : '';
     const dg = cw && cw.dealt, unknownD = !dg || dg.N < 2 || dg.Low == null || (dg.Low <= 0 && dg.High >= 0);
     const dealtTxt = cw && CW[b.Id].fullDealt != null && !b.won ? (unknownD ? ', 준 피해 차이를 알 수 없음' : `, 준 피해 상대 체력의 ${fmt(CW[b.Id].fullDealt*100,0)}% → ${fmt(cw.dealtRatio*100,0)}%`) : '';
-    const winLine = cw ? `<div class="uk-small"><b>실제 상대와의 전투에서 ${c.Type === 'Skill' ? '빈 스킬로 바꾸면' : '빼면'} 이긴 횟수 ${CW[b.Id].fullWins} → ${cw.wins} / ${CW[b.Id].seeds}${leftTxt}${dealtTxt}</b></div>` : '';
+    const sg = cw && cw.secs, unknownS = !sg || sg.N < 2 || sg.Low == null || (sg.Low <= 0 && sg.High >= 0);
+    const secsTxt = cw && CW[b.Id].fullSecs != null && !b.won ? (unknownS ? ', 버틴 시간 차이를 알 수 없음' : `, 버틴 시간 ${fmt(CW[b.Id].fullSecs,1)} → ${fmt(cw.secsMean,1)}초`) : '';
+    const noChange = cw && !b.won && cw.wins === CW[b.Id].fullWins && unknownM && unknownD && unknownS ? ' — 한 장으로는 바뀌지 않음' : '';
+    const helps = cw && cardScore(b, cw) < 0 ? '<div class="uk-small pm-warn">빼면 나아지는 카드</div>' : '';
+    const winLine = cw ? `<div class="uk-small"><b>실제 상대와의 전투에서 ${c.Type === 'Skill' ? '빈 스킬로 바꾸면' : '빼면'} 이긴 횟수 ${CW[b.Id].fullWins} → ${cw.wins} / ${CW[b.Id].seeds}${leftTxt}${dealtTxt}${secsTxt}${noChange}</b></div>${helps}` : '';
     const reachNote = REACH[c.Name] === 'both' ? '<div class="uk-small pm-warn">상대에게도 걸리는 효과: 내 쪽에 주는 변화만 쟀고, 상대 것을 줄이거나 바꾸는 이득은 재지 않음</div>' : '';
     return `<div class="pm-card">${img}<div style="flex:1"><b>${esc(c.Name)}</b>${winLine}<details${cw ? '' : ' open'}><summary class="uk-small uk-muted">참고: 허수아비 기준</summary>
       <div class="uk-small">공격(20초 피해) ${contribText(c.Damage20, '', 0)}</div><div class="pm-bar" style="width:${w(c.Damage20, maxA)}%"></div>
       ${defLine}${disLine}</details>${virt}${reachNote}</div></div>`; };
-  const order = list => list.sort((x,y) => (x.Damage20?.Mean ?? 0) - (y.Damage20?.Mean ?? 0));
+  const cwOf = c => CW[b.Id] && CW[b.Id].cards.find(z => z.Id === c.Id);
+  const order = list => list.sort((x,y) => { const a = cwOf(x), c = cwOf(y);
+    if (a && c) return cardScore(b, c) - cardScore(b, a);
+    return (x.Damage20?.Mean ?? 0) - (y.Damage20?.Mean ?? 0); });
   const note = '<p class="uk-small uk-muted">막대가 길수록 그 카드가 많이 보탭니다(빼면 줄어드는 양). 시드 30개를 같은 시드끼리 짝지어 잰 차이의 99.9% 구간이 0을 지나면 숫자 대신 「차이를 알 수 없음」으로 적습니다. 스킬은 빼지 않고 아무 일도 안 하는 빈 스킬로 바꿔 재므로, 시드 30개가 모두 똑같으면 「이 덱에서는 효과 없음」입니다.</p>';
   if (!me.contributions){ $('skills').innerHTML = $('items').innerHTML = '<div class="uk-empty">이 판은 카드별 기여를 재지 않았습니다.</div>'; }
   else {
