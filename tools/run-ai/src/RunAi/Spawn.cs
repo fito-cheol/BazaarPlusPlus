@@ -47,6 +47,18 @@ public sealed class Spawner(GameData data)
                 candidates = candidates.Where(c => GameData.Str(data.Card(c), "Type") != "EncounterStep" || HeroCard(c, run)).ToList();
             if (sequentialTotal && candidates.Count == 0)
                 continue;
+            // Id 목록 하나뿐인 Sequential 질의가 중복을 허용하면 질의 Limit만큼 되풀이해 뽑는다(2026-12-23):
+            // Look for Spare Change는 Id 1개·Limit 4·중복 허용이고 기록은 Spare Change 4장, 고치기 전 가상 판은 1장.
+            if (singleGroup && IsIdList(g) && Fixed(g, "Limit") == null && candidates.Count > 0
+                && (HasBehavior(g, "TSpawnBehaviorAllowDuplicates") || queryBehaviors.Contains("TSpawnBehaviorAllowDuplicates")))
+            {
+                for (var k = 0; k < limit!.Value; k++)
+                {
+                    var c = candidates[k % candidates.Count];
+                    picks.Add(Owned(new Pick(c, RollTier(c, g, run, rng, queryBehaviors)), g, run));
+                }
+                continue;
+            }
             var groupLimit = Fixed(g, "Limit") ?? (IsIdList(g) ? candidates.Count : singleGroup ? limit!.Value : 1);
             foreach (var c in Shuffle(candidates, rng, IsSequential(g)).Take(groupLimit))
                 picks.Add(Owned(new Pick(c, RollTier(c, g, run, rng, queryBehaviors)), g, run));

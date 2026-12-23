@@ -269,11 +269,16 @@ public static class StateCheck
                     if (miss && key == "Experience" && Math.Abs((ra - rb) - (vp[key].A - vp[key].B)) == 1)
                         xpTiming = true;
                     var timing = miss && (key == "Experience" ? xpTiming : key is "Level" or "HealthMax" && xpTiming);
+                    // 날 바뀜 수입(2026-12-23): 가상 판은 만남을 고를 때 시간을 넘기고 기록은 만남이 끝날 때 넘긴다. 만남 중간 화면에서 되살린 가상 상태는
+                    // 이미 넘긴 것으로 치지 못해 날이 바뀌지 않는다. 기록에 날 바뀜·수입 이벤트가 있고 골드 차이가 정확히 수입일 때만 이 원인으로 센다.
+                    var dayIncome = miss && key == "Gold" && events.Contains("RunDayChanged") && events.Contains("PlayerIncomeGained")
+                        && v.Day == s.Day && (ra - rb) - (vp[key].A - vp[key].B) == P(b, "Income");
                     if (miss)
                     {
-                        Cause(timing ? $"[원인 앎] 경험치 1을 주는 시점 차이(만남 고를 때/나갈 때){(key == "Experience" ? "" : "에 따른 " + key)}" : $"{key}{flag} / {where}",
+                        Cause(dayIncome ? "[원인 앎] 날을 넘기는 시점 차이(만남 고를 때/끝날 때)에 따른 수입"
+                            : timing ? $"[원인 앎] 경험치 1을 주는 시점 차이(만남 고를 때/나갈 때){(key == "Experience" ? "" : "에 따른 " + key)}" : $"{key}{flag} / {where}",
                             $"{tag} 기록 {rb}→{ra} 가상 {vp[key].B}→{vp[key].A} {where}");
-                        heldKnown += timing ? 1 : 0;
+                        heldKnown += timing || dayIncome ? 1 : 0;
                         held++;
                     }
                 }
