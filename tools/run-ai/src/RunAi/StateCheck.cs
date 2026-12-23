@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CombatSim.Core;
 
 namespace RunAi;
 
@@ -25,6 +26,17 @@ public static class StateCheck
         var visits = new HashSet<string>();
         int held = 0, heldKnown = 0; // 가상 상태에 있는 칸의 어긋남 수, 그중 원인을 아는 것
         var drift = new Dictionary<string, int>(); // 칸별 (기록 변화 − 가상 변화)의 합: 시점만 다르면 0에 가깝다
+        // 아이템 능력치가 바뀐 순간(같은 id·같은 등급, 엔진이 구한 기본값으로 오라를 뺌)을 원인별로 모은다(2026-12-23 BPP 요청).
+        var grow = new Dictionary<string, (HashSet<string> Moments, int Changes, Dictionary<string, int> Sum, Dictionary<string, int> Sources)>();
+        void Grow(string cause, string moment, string source, string key, int delta)
+        {
+            if (!grow.TryGetValue(cause, out var g))
+                grow[cause] = g = ([], 0, [], []);
+            g.Moments.Add(moment);
+            g.Sum[key] = g.Sum.GetValueOrDefault(key) + delta;
+            g.Sources[source] = g.Sources.GetValueOrDefault(source) + 1;
+            grow[cause] = g with { Changes = g.Changes + 1 };
+        }
         void Field(string f, bool miss)
         {
             if (!fields.TryGetValue(f, out var v))
@@ -66,6 +78,9 @@ public static class StateCheck
                 // 1) 가상 상태에 칸이 없는 변화: 기록의 직전·직후 카드를 id로 맞춰 본다.
                 var bi = Owned(b);
                 var ai = Owned(a);
+                (Dictionary<string, double[]>? Before, Dictionary<string, double[]>? After)? bases = null;
+                var events = d.GetProperty("events").EnumerateArray().Select(x => x.GetString()).ToHashSet();
+                var growCause = GrowCause(data, cmd, b, chosenView, events);
                 foreach (var (id, after) in ai)
                 {
                     var template = Str(after, "template") ?? "";
@@ -97,6 +112,18 @@ public static class StateCheck
                             {
                                 if (PriceKeys.Contains(key) || key is "Cooldown" or "Ammo" or "Charge" or "Freeze" or "Slow" or "Haste")
                                     continue;
+                                var rd0 = Attrs(after).GetValueOrDefault(key) - Attrs(before).GetValueOrDefault(key);
+                                if (rd0 != 0)
+                                {
+                                    bases ??= (BaseBoard(data, b), BaseBoard(data, a));
+                                    var g0 = bases.Value.Before?.GetValueOrDefault(id)?[Attr.Id(key)];
+                                    var g1 = bases.Value.After?.GetValueOrDefault(id)?[Attr.Id(key)];
+                                    var src = chosenView is { } cv2 ? Name(Str(cv2, "template")) : Name(Str(b, "encounter"));
+                                    if (g0 == null || g1 == null)
+                                        Grow("가르지 못함(엔진이 보드를 못 세움)", tag, src, key, rd0);
+                                    else if (Math.Abs(g0.Value - g1.Value) >= 0.5)
+                                        Grow(growCause, tag, src, key, (int)Math.Round(g1.Value - g0.Value));
+                                }
                                 Field("카드 능력치", false);
                                 if (Attrs(before).GetValueOrDefault(key) != Attrs(after).GetValueOrDefault(key))
                                 {
@@ -120,6 +147,11 @@ public static class StateCheck
                         }
                     }
                 }
+
+                // 등급이 바뀐 아이템(합치기·등급 올림)은 능력치 변화를 따로 센다.
+                foreach (var (id, after) in ai)
+                    if (bi.TryGetValue(id, out var before) && Str(before, "tier") != Str(after, "tier") && Str(before, "template") == Str(after, "template"))
+                        Grow("합치기·등급 올림(등급 바뀜, 능력치는 등급표)", tag, Name(Str(after, "template")), "등급", 1);
 
                 // 2) 가상 상태에 있는 칸: 기록 명령을 가상 규칙에 넣어 변화를 비교한다.
                 var restored = rules.FromSnapshot(b, hero);
@@ -218,6 +250,18 @@ public static class StateCheck
                         if (rd == 0 && vd == 0)
                             continue;
                         var bucket = vd == 0 ? "기록만 바뀜(오라 또는 못 푼 효과)" : rd == 0 ? "가상만 바뀜" : rd == vd ? "같음" : "값 다름";
+                        if (bucket == "기록만 바뀜(오라 또는 못 푼 효과)")
+                        {
+                            // 전투 엔진이 기록 값에서 오라를 빼 구하는 기본값을 직전·직후 보드에 모두 써 본다(엔진은 읽고 부르기만 함).
+                            // 기본값이 같으면 오라 변화, 다르면 카드 자체가 바뀐 것(못 푼 효과), 엔진이 보드를 못 세우면 가르지 못함.
+                            bases ??= (BaseBoard(data, b), BaseBoard(data, a));
+                            var b0 = bases.Value.Before?.GetValueOrDefault(vc.Id)?[Attr.Id(key)];
+                            var b1 = bases.Value.After?.GetValueOrDefault(vc.Id)?[Attr.Id(key)];
+                            bucket = b0 == null || b1 == null ? "기록만 바뀜: 가르지 못함(엔진이 보드를 못 세움)"
+                                : Math.Abs(b0.Value - b1.Value) < 0.5 ? "기록만 바뀜: 오라(기본값 같음)" : "기록만 바뀜: 기본값 바뀜(못 푼 효과)";
+                            if (bucket.EndsWith("(못 푼 효과)"))
+                                Cause($"가상 비교: 기본값 바뀜(못 푼 효과){flag} / {where}", $"{tag} {vc.Name} {key} 기록 {rd:+0;-0} 기본값 {b0}→{b1}");
+                        }
                         Field("가상 비교: 능력치 변화 " + bucket, bucket != "같음");
                         if (bucket is "가상만 바뀜" or "값 다름")
                             Cause($"가상 비교: 능력치 {bucket}{flag} / {where}", $"{tag} {vc.Name} {key} 기록 {rd:+0;-0} 가상 {vd:+0;-0}");
@@ -250,6 +294,13 @@ public static class StateCheck
         Out("");
         Out($"가상 상태에 있는 칸(플레이어 6칸) 어긋남 {held}, 그중 원인 앎(경험치 시점) {heldKnown}, 모름 {held - heldKnown}");
         Out("");
+        Out("## 아이템 능력치가 바뀐 순간(오라를 뺀 기본값 변화) 원인별");
+        Out("같은 id·같은 등급 아이템. 기본값 = 전투 엔진이 기록 값에서 오라를 빼 구한 값(직전·직후 보드). 순간 = 결정 수, 변화 = 아이템×능력치 수.");
+        Out("| 원인 | 순간 | 변화 | 능력치 합(큰 것 6개) | 대표 출처(고른 카드·만남) |");
+        Out("|---|---|---|---|---|");
+        foreach (var (cause, g) in grow.OrderByDescending(x => x.Value.Moments.Count))
+            Out($"| {cause} | {g.Moments.Count} | {g.Changes} | {string.Join(", ", g.Sum.OrderByDescending(x => Math.Abs(x.Value)).Take(6).Select(x => $"{x.Key} {x.Value:+0;-0}"))} | {string.Join(", ", g.Sources.OrderByDescending(x => x.Value).Take(5).Select(x => $"{x.Key} {x.Value}"))} |");
+        Out("");
         Out("## 칸별 누적 차이(기록 변화 − 가상 변화의 합, 비교한 결정만)");
         foreach (var (k, v) in drift)
             Out($"- {k}: {v:+#;-#;0}");
@@ -280,6 +331,83 @@ public static class StateCheck
     private static string Tags(JsonElement c) =>
         string.Join(",", new[] { "tags", "hidden_tags" }.SelectMany(k => c.TryGetProperty(k, out var t) && t.ValueKind == JsonValueKind.Array
             ? t.EnumerateArray().Select(x => x.ToString()) : []).Order());
+
+    /// <summary>
+    /// 기록 보드(내 손·보관함·스킬, 기록 값 = 오라 포함)를 전투 엔진에 넣어 엔진이 거꾸로 구한 기본값을 카드 id별로 돌려준다.
+    /// 상대는 빈 보드. 엔진이 못 세우면(지원 안 하는 효과 등) null.
+    /// </summary>
+    private static Dictionary<string, double[]>? BaseBoard(GameData data, JsonElement snap)
+    {
+        try
+        {
+            var battle = new BattleData
+            {
+                Id = "statecheck", Day = Num(snap, "day"),
+                Player = new() { ["Health"] = P(snap, "HealthMax"), ["HealthMax"] = P(snap, "HealthMax"), ["RageMax"] = 100, ["EnragedDurationMax"] = 5000 },
+                Opponent = new() { ["Health"] = 1, ["HealthMax"] = 1 },
+            };
+            foreach (var list in new[] { "items", "skills" })
+                foreach (var it in snap.GetProperty(list).EnumerateArray())
+                {
+                    if (Str(it, "owner") is { } owner && owner != "Player")
+                        continue;
+                    var template = (Str(it, "template") ?? "").ToLowerInvariant();
+                    if (!data.HasCard(template))
+                        return null;
+                    var def = data.Card(template);
+                    var section = list == "skills" ? "Skills" : Str(it, "section") ?? "Hand";
+                    if (section is not ("Hand" or "Stash" or "Skills"))
+                        continue;
+                    battle.Cards.Add(new CardData
+                    {
+                        Id = Str(it, "id")!, Template = template, Name = GameData.Str(def, "InternalName"), Type = GameData.Str(def, "Type"),
+                        IsPlayer = true, Section = section, Socket = Str(it, "socket") is { Length: > 7 } sk && sk.StartsWith("Socket_") ? int.Parse(sk[7..]) : -1,
+                        Size = GameData.Str(def, "Size"), Tier = Str(it, "tier") ?? "Bronze", Enchant = Str(it, "enchant"),
+                        Tags = it.TryGetProperty("tags", out var t) && t.ValueKind == JsonValueKind.Array ? [.. t.EnumerateArray().Select(x => x.GetString()!)] : GameData.Strs(def, "Tags"),
+                        HiddenTags = it.TryGetProperty("hidden_tags", out var h) && h.ValueKind == JsonValueKind.Array ? [.. h.EnumerateArray().Select(x => x.GetString()!)] : GameData.Strs(def, "HiddenTags"),
+                        Heroes = GameData.Strs(def, "Heroes"), Attrs = Attrs(it), AttrsAreBase = false,
+                    });
+                }
+            var engine = new Engine(battle, data.Cards, 1);
+            return engine.AllCards.Where(c => c.Data.IsPlayer).ToDictionary(c => c.Data.Id, c => (double[])c.Base.Clone());
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>능력치가 바뀐 결정의 원인 갈래: 명령, 고른 카드 종류, 응답 이벤트(날·시간 바뀜)로 나눈다.</summary>
+    private static string GrowCause(GameData data, string cmd, JsonElement b, JsonElement? chosen, HashSet<string?> events)
+    {
+        var chosenType = chosen is { } c ? Str(c, "type") : null;
+        var chosenTemplate = (chosen is { } c2 ? Str(c2, "template") : null) ?? "";
+        var enc = (Str(b, "encounter") ?? "").ToLowerInvariant();
+        var encType = data.HasCard(enc) ? GameData.Str(data.Card(enc), "Type") : "";
+        var paid = chosen is { } p && p.TryGetProperty("buy", out var buy) && buy.ValueKind == JsonValueKind.Number && buy.GetInt32() > 0;
+        var cause = cmd switch
+        {
+            "SellCard" => "카드를 팔 때",
+            "MoveItem" => "옮기기",
+            "ReRollSelection" => "새로고침",
+            "CommitToPedestal" => "받침대",
+            "InitializeRun" => "판 시작",
+            "ExitCurrentState" => "만남에서 나가기",
+            "SelectSkill" => "스킬 고르기",
+            "SelectEncounter" when chosenTemplate == "00000000-0000-0000-0000-000000000000"
+                || data.HasCard(chosenTemplate.ToLowerInvariant()) && GameData.Str(data.Card(chosenTemplate.ToLowerInvariant()), "Type") == "CombatEncounter" => "전투(뒤 결과 포함)",
+            "SelectEncounter" => "만남 고르기",
+            "SelectItem" when chosenType == "Item" && paid && encType != "EventEncounter" => "카드를 살 때(상점)",
+            "SelectItem" when chosenType == "Item" => "이벤트에서 아이템 받기",
+            "SelectItem" => "이벤트 단계 고르기(" + (chosenType ?? "?") + ")",
+            _ => cmd,
+        };
+        if (events.Contains("RunDayChanged"))
+            cause += " + 날 바뀜";
+        else if (events.Contains("RunHourChanged"))
+            cause += " + 시간 바뀜";
+        return cause;
+    }
 
     private static Dictionary<string, int> EnchantAttrs(GameData data, string template, string enchant)
     {

@@ -781,6 +781,11 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                         AddSocketEffect(s, p.Template, rng);
                 }
                 break;
+            case "TActionCardModifyAttribute":
+                // 만남 단계를 고를 때 내 아이템 능력치를 바꾸는 효과(Guardian's Gravy Plate, Fortifying Salve+++ 등, 2026-12-23).
+                // 카드 효과와 같은 대상·값 풀이를 쓴다. 단계 카드는 내 보드에 없으므로 자기 자신 대상은 빈 카드로 둔다.
+                RunCardAction(s, new Card { Id = "", Template = "", Type = "EncounterStep", Section = "" }, action, rng);
+                break;
             case "TActionCardUpgrade":
                 // 추정: 대상 조건은 무시하고 올릴 수 있는 가장 왼쪽 아이템 하나를 올린다.
                 var target = s.Hand.OrderBy(i => i.Socket).FirstOrDefault(i => i.Tier < data.TierRange(i.Template).High);
