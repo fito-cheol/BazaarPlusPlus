@@ -169,12 +169,16 @@ function dummyMisses(b){ const me = b.sides.me.result, foe = b.sides.foe.result;
   return b.won ? foeFaster : meFaster; }
 // 카드 보탬 점수(클수록 보탬): 이긴 횟수 감소, 그다음 남은 체력 차·준 피해·버틴 시간 감소
 function cardScore(b, cw){ const f = CW[b.Id]; const sig = p => p && p.N > 1 && p.Low != null && !(p.Low <= 0 && p.High >= 0) ? p.Mean : 0;
-  return (f.fullWins - cw.wins) * 1000 - sig(cw.margin) * 100 - sig(cw.dealt) * 10 - sig(cw.secs) * 0.1; }
+  return (winsOk(f, cw) ? f.fullWins - cw.wins : 0) * 1000 - sig(cw.margin) * 100 - sig(cw.dealt) * 10 - sig(cw.secs) * 0.1; }
 // 실제 전투에서 차이가 확인된 값만(99.9% 구간이 0을 지나지 않고, 1%p·0.1초 이상)
 function sigP(p){ return p && p.N > 1 && p.Low != null && !(p.Low <= 0 && p.High >= 0); }
 function pct(a, c){ const r = Math.abs(a - c) < 0.05 ? 1 : 0; return [fmt(a*100, r), fmt(c*100, r)]; }
+// 같은 시드끼리 뒤집힌 수로 정확 부호 검정(양쪽, p < 0.001)
+function winsOk(f, cw){ const n = f.seeds - cw.same, d = cw.wins - f.fullWins; if (n <= 0 || d === 0) return false;
+  const k = Math.min((n + d) / 2, (n - d) / 2); let c = 1, sum = 0; for (let i = 0; i <= n; i++){ if (i <= k) sum += c; c = c * (n - i) / (i + 1); }
+  return 2 * sum / Math.pow(2, n) < 0.001; }
 function confirmed(b, cw){ const f = CW[b.Id], out = [];
-  if (cw.wins !== f.fullWins) out.push(`이긴 횟수: ${f.fullWins} → ${cw.wins} / ${f.seeds}`);
+  if (winsOk(f, cw)) out.push(`이긴 횟수: ${f.fullWins} → ${cw.wins} / ${f.seeds}`);
   if (sigP(cw.margin) && f.fullFoeLeft != null && Math.abs(cw.foeLeft - f.fullFoeLeft) >= 0.01) { const [x, y] = pct(f.fullFoeLeft, cw.foeLeft); out.push(`상대 남은 체력: ${x}% → ${y}%`); }
   if (!b.won && sigP(cw.dealt) && f.fullDealt != null && Math.abs(cw.dealtRatio - f.fullDealt) >= 0.01) { const [x, y] = pct(f.fullDealt, cw.dealtRatio); out.push(`준 피해: 상대 체력의 ${x}% → ${y}%`); }
   if (!b.won && sigP(cw.secs) && f.fullSecs != null && Math.abs(cw.secsMean - f.fullSecs) >= 0.1) out.push(`버틴 시간: ${fmt(f.fullSecs,1)} → ${fmt(cw.secsMean,1)}초`);
@@ -183,7 +187,7 @@ function divNote(b){ const d = DIV[b.Id.slice(0,4)]; if (!d) return '기록 대�
   return d.diverge == null ? '끝까지 기록과 같음' : d.diverge === 0 ? '처음부터 기록과 다름(추정)' : `${fmt(d.diverge/20,0)}초까지는 기록과 같음, 그 뒤는 추정`; }
 function fightTable(b){ const x = fightOf(b); if (!x) return '';
   const row = (n, k) => `<tr><td>${n}</td><td>${fmt(x.me[k],0)}</td><td>${fmt(x.foe[k],0)}</td></tr>`;
-  return `<table class="pm" style="max-width:520px"><tr><th>실제 전투 재현(${divNote(b)})</th><th>나</th><th>상대</th></tr>${row('시작 체력','start')}${row('받은 직접 피해','direct')}${row('받은 화상','burn')}${row('받은 독','poison')}${row('막은 양(방어막)','blocked')}${row('되돌린 체력(회복·재생·최대 체력 증가)','returned')}${row('끝 체력','end')}</table>` + [['나', x.me], ['상대', x.foe]].filter(([, v]) => v.end < 0).map(([n, v]) => `<div class="uk-small uk-muted">${n}: 쓰러진 뒤에도 피해가 더해져 끝 체력이 시작 체력의 ${fmt(-v.end / Math.max(1, v.start), 1)}배만큼 0 아래로 내려갔습니다.</div>`).join(''); }
+  return `<table class="pm" style="max-width:520px"><tr><th>실제 전투 재현(${divNote(b)})</th><th>나</th><th>상대</th></tr>${row('시작 체력','start')}${row('받은 직접 피해','direct')}${row('받은 화상','burn')}${row('받은 독','poison')}${row('막은 양(방어막)','blocked')}${row('되돌린 체력(회복·재생·최대 체력 증가)','returned')}${row('끝 체력','end')}</table>` + [['나', x.me], ['상대', x.foe]].filter(([, v]) => v.end < 0 && -v.end / Math.max(1, v.start) >= 1).map(([n, v]) => `<div class="uk-small uk-muted">${n}: 쓰러진 뒤에도 피해가 더해져 끝 체력이 시작 체력의 ${fmt(-v.end / Math.max(1, v.start), 1)}배만큼 0 아래로 내려갔습니다.</div>`).join(''); }
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt = (x, d=1) => x == null || isNaN(x) ? '-' : (Math.abs(+x) < 0.5*Math.pow(10,-d) ? 0 : +x).toLocaleString('ko-KR', {minimumFractionDigits:d, maximumFractionDigits:d});
@@ -258,7 +262,7 @@ function dayCharts(b){
   const ok = D.battles.filter(x => !x.sides.me.result.Error && !x.sides.foe.result.Error);
   const faster = x => { const tm = killAt(x.sides.me.result.damage, x.sides.foe.health), tf = killAt(x.sides.foe.result.damage, x.sides.me.health); return tf != null && (tm == null || tf < tm / 1.2); };
   const lostN = ok.filter(x => !x.won), wonN = ok.filter(x => x.won);
-  $('dummyNote').innerHTML = bs.filter(x => !x.won).map(x => esc(reason(x))).join('<br>');
+  $('dummyNote').innerHTML = (dummyMisses(b) ? `<b>${b.Day}일은 허수아비로는 덜 재지는 날입니다(허수아비 비교는 반대 쪽이 빠름).</b><br>` : '') + bs.filter(x => !x.won).map(x => esc(reason(x))).join('<br>');
   $('lossNote').innerHTML = bs.filter(x => !x.won).map(x => esc(fightLine(x) ?? reason(x))).join('<br>') +
     `<br><span class="uk-muted">위 줄은 실제 전투를 엔진으로 재현한 결과입니다. 허수아비 기준 「다 깎는 시간」 비교는 맨 위 「참고: 허수아비 기준 요약」에 접어 두었습니다. 허수아비 비교는 까닭이 아니라 관련 있는 값이며, 상대의 회복·피해처럼 내 행동에 반응하는 카드는 허수아비로 덜 재집니다. 끝난 판 전체에서 「상대가 더 빨리 깎는 보드」였던 날은 진 ${lostN.length}번 중 ${lostN.filter(faster).length}번, 이긴 ${wonN.length}번 중 ${wonN.filter(faster).length}번입니다.</span>`;
 }
@@ -281,7 +285,7 @@ function draw(){
   const b = D.battles.find(x => x.Id === $('day').value); const me = b.sides.me, r = me.result, p = pr(b.Day);
   dayCharts(b);
   const base = foesNear(b.Day);
-  $('why').textContent = (fightLine(b) ?? reason(b)) + (dummyMisses(b) ? ' · 허수아비로는 덜 재지는 날(허수아비 비교는 반대 쪽이 빠름)' : '');
+  $('why').textContent = fightLine(b) ?? reason(b);
   $('fightTable').innerHTML = fightTable(b);
   $('basis').textContent = `${b.Day}일 기록 상대 ${base.n}건` + (base.w ? ` (5건 미만이라 ${b.Day-base.w}~${b.Day+base.w}일 ${base.pool.length}건으로 넓힘, 표본 부족)` : '');
   if (r.Error){ $('fact').textContent = '이 날 보드는 계산할 수 없는 효과가 있어 재지 못했습니다: ' + r.Error; $('lack').textContent=''; ['meters','curve','skills','items'].forEach(k=>$(k).innerHTML=''); return; }
@@ -363,16 +367,20 @@ function draw(){
     const secsTxt = cw && CW[b.Id].fullSecs != null && !b.won ? (unknownS ? ', 버틴 시간 차이를 알 수 없음' : `, 버틴 시간 ${fmt(CW[b.Id].fullSecs,1)} → ${fmt(cw.secsMean,1)}초`) : '';
     const noChange = cw && !b.won && cw.wins === CW[b.Id].fullWins && unknownM && unknownD && unknownS ? ' — 한 장으로는 바뀌지 않음' : '';
     const helps = cw && cardScore(b, cw) < 0 ? '<div class="uk-small pm-warn">빼면 나아지는 카드</div>' : '';
-    const winLine = cw ? conf.map(t => `<div class="uk-small"><b>${t}</b></div>`).join('') + helps : '';
+    const wref = cw && cw.wins !== CW[b.Id].fullWins && !winsOk(CW[b.Id], cw) ? `<div class="uk-small uk-muted">참고: 이긴 횟수 ${CW[b.Id].fullWins} → ${cw.wins} / ${CW[b.Id].seeds}(우연과 구별되지 않음)</div>` : '';
+    const winLine = cw ? conf.map(t => `<div class="uk-small"><b>${t}</b></div>`).join('') + wref + helps : '';
     const reachNote = REACH[c.Name] === 'both' ? '<div class="uk-small pm-warn">상대에게도 걸리는 효과: 내 쪽에 주는 변화만 쟀고, 상대 것을 줄이거나 바꾸는 이득은 재지 않음</div>' : '';
     return `<div class="pm-card">${img}<div style="flex:1"><b>${esc(c.Name)}</b>${winLine}<details${cw ? '' : ' open'}><summary class="uk-small uk-muted">참고: 허수아비 기준</summary>
       <div class="uk-small">공격(20초 피해) ${contribText(c.Damage20, '', 0)}</div><div class="pm-bar" style="width:${w(c.Damage20, maxA)}%"></div>
-      ${defLine}${disLine}</details>${virt}${reachNote}</div></div>`; };
+      ${defLine}${disLine}${virt}</details>${reachNote}</div></div>`; };
   const dayAnswer = (b, cs) => { const f = CW[b.Id]; if (!f) return ''; const zs = cs.map(c => [c, cwOf(c)]).filter(([, z]) => z);
-    if (b.won) { const m = zs.sort((x, y) => x[1].wins - y[1].wins)[0]; return m && m[1].wins < f.fullWins ? `<p class="pm-fact">${b.Day}일에 빼면 이긴 횟수가 가장 많이 줄어드는 카드는 ${esc(m[0].Name)}입니다(${f.fullWins} → ${m[1].wins} / ${f.seeds}).</p>` : `<p class="pm-fact">${b.Day}일은 어떤 카드를 하나 빼도 이긴 횟수가 줄지 않았습니다.</p>`; }
-    const up = zs.filter(([, z]) => z.wins > f.fullWins).map(([c]) => esc(c.Name));
+    if (b.won) { const ok = zs.filter(([, z]) => winsOk(f, z) && z.wins < f.fullWins); if (!ok.length) return `<p class="pm-fact">${b.Day}일은 어떤 카드를 하나 빼도 이긴 횟수가 확인될 만큼 줄지 않았습니다.</p>`;
+      const lo = Math.min(...ok.map(([, z]) => z.wins)), top = ok.filter(([, z]) => z.wins === lo).map(([c]) => esc(c.Name));
+      return `<p class="pm-fact">${b.Day}일에 빼면 이긴 횟수가 가장 많이 줄어드는 카드: ${top.join(', ')} (${f.fullWins} → ${lo} / ${f.seeds}).</p>`; }
+    const up = zs.filter(([, z]) => winsOk(f, z) && z.wins > f.fullWins).map(([c]) => esc(c.Name));
+    const better = zs.filter(([, z]) => sigP(z.margin) && z.margin.Mean > 0 && f.fullFoeLeft - z.foeLeft >= 0.01).map(([c, z]) => `${esc(c.Name)}: 빼면 상대 체력을 더 깎았습니다(남은 체력 ${pct(f.fullFoeLeft, z.foeLeft).join('% → ')}%).`);
     const dmg = zs.filter(([, z]) => sigP(z.dealt) && z.dealt.Mean < 0).sort((x, y) => x[1].dealt.Mean - y[1].dealt.Mean)[0];
-    return `<p class="pm-fact">${b.Day}일은 ` + (up.length ? `${up.join(', ')}을(를) 빼면 이긴 횟수가 늘었고, 다른 카드는 하나 빼도 졌습니다.` : `어떤 카드를 하나 빼도 ${f.seeds}번 모두 졌습니다.`) + (dmg ? ` 피해를 가장 많이 책임진 카드는 ${esc(dmg[0].Name)}입니다.` : '') + '</p>'; };
+    return `<p class="pm-fact">` + (up.length ? `${b.Day}일에 빼면 이긴 횟수가 늘어난 카드: ${up.join(', ')}.` : `${b.Day}일은 어떤 카드를 하나 빼도 이긴 횟수가 확인될 만큼 늘지 않았습니다.`) + (better.length ? ' ' + better.join(' ') : '') + (dmg ? ` 피해를 가장 많이 책임진 카드는 ${esc(dmg[0].Name)}입니다.` : '') + '</p>'; };
   const cwOf = c => CW[b.Id] && CW[b.Id].cards.find(z => z.Id === c.Id);
   const order = list => list.sort((x,y) => { const a = cwOf(x), c = cwOf(y);
     if (a && c) return cardScore(b, c) - cardScore(b, a);
