@@ -305,6 +305,28 @@ public static class StateCheck
                     }
                 }
 
+                // 4) 새로 생긴 아이템의 인챈트(2026-12-23): 기록과 가상에서 같은 종류로 새로 생긴 아이템끼리 짝지어 인챈트를 비교한다.
+                //    가상에 그 종류가 새로 생기지 않았으면 아이템 칸에서 이미 세므로 여기서는 빼고, 둘 다 인챈트가 있는데 이름만 다르면 무작위로 본다.
+                {
+                    var vNew = v.Items.Where(x => !s.Items.Any(y => y.Id == x.Id)).ToList();
+                    foreach (var (id, after) in ai)
+                    {
+                        if (bi.ContainsKey(id) || Str(after, "section") is not ("Hand" or "Stash"))
+                            continue;
+                        var tpl = (Str(after, "template") ?? "").ToLowerInvariant();
+                        var vm = vNew.FirstOrDefault(x => x.Template == tpl);
+                        if (vm == null)
+                            continue;
+                        vNew.Remove(vm);
+                        var ren = Str(after, "enchant");
+                        var miss = ren != vm.Enchant;
+                        var random = miss && ren != null && vm.Enchant != null;
+                        Field("가상 비교: 새 카드 인챈트", miss && !random);
+                        if (miss)
+                            Cause(random ? "[원인 앎] 무작위로 붙은 인챈트가 다름" : $"가상 비교: 새 카드 인챈트{flag} / {where}", $"{tag} {vm.Name} 기록 {ren ?? "없음"} 가상 {vm.Enchant ?? "없음"}");
+                    }
+                }
+
                 foreach (var (label, isSkill) in new[] { ("아이템(종류·등급)", false), ("스킬", true) })
                 {
                     var rDelta = Delta(Multiset(b, isSkill), Multiset(a, isSkill));

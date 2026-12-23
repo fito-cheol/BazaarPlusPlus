@@ -96,6 +96,9 @@ public sealed partial class Rules
             };
             if (offer == null)
                 continue;
+            // 선택지에 붙어 나온 인챈트도 기록 값을 쓴다(2026-12-23, 예: 81c7a046#42 Bedazzler Shielded).
+            if (offer.Kind == "Item" && GameData.Str(o, "enchant") is { Length: > 0 } offerEnchant)
+                offer = offer with { Enchant = offerEnchant };
             s.Offers.Add(offer);
             ids.Add(GameData.Str(o, "id"));
         }
