@@ -456,7 +456,13 @@ internal sealed class ShopFitBadges : MonoBehaviour
             var input = new EncounterChoiceAdvisor.Input(library.Select(build => build.TemplateIdSet).ToArray(), owned, hero.ToString(), day, skills, gold, Tiers(day), candidates)
             {
                 Income = TheBazaar.Data.Run?.Player?.GetAttributeValue(EPlayerAttributeType.Income),
-                OwnedTiers = walk.Board.Concat(walk.Stash).Select(card => Array.IndexOf(tierNames, card.Tier?.ToString())).Where(t => t >= 0).ToArray(),
+                // Data names of the player attributes an event can scale with (Snack Time: Level × 20 max health).
+                PlayerAttributes = new[] { EPlayerAttributeType.Level, EPlayerAttributeType.HealthMax, EPlayerAttributeType.Income, EPlayerAttributeType.Gold, EPlayerAttributeType.Experience, EPlayerAttributeType.Prestige }
+                    .Select(a => (Name: a.ToString(), Value: TheBazaar.Data.Run?.Player?.GetAttributeValue(a)))
+                    .Where(x => x.Value != null)
+                    .ToDictionary(x => x.Name, x => (int)x.Value!.Value),
+                SkillTiers = TheBazaar.Data.Run?.Player?.Skills?.Cast<BazaarGameClient.Domain.Models.Cards.Card>().Select(card => Array.IndexOf(tierNames, card.Tier.ToString())).Where(t => t >= 0).ToArray(),
+                OwnedTiers = walk.Board.Concat(walk.Stash).Select(card => Array.IndexOf(tierNames, card.Tier.ToString())).Where(t => t >= 0).ToArray(),
                 OwnedCardTiers = walk.Board.Concat(walk.Stash)
                     .Select(card => (card.TemplateId, Tier: Array.IndexOf(tierNames, card.Tier?.ToString())))
                     .Where(x => x.Tier >= 0)

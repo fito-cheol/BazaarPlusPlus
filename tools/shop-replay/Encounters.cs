@@ -49,6 +49,7 @@ static class Encounters
         var picks = new List<string>();
         var shopFree = new List<(bool Order, string Now, string Full, string Line)>();
         var silent = new List<SilentScreen>();
+        var eventFacts = new List<(string Key, string Name, string Why, bool OldBare)>();
         // Size and sell price by tier, from the card data (SellPrice) or StandardPrices.ItemSellPrices.
         var sizeSell = SizeSell(args[1]);
         foreach (var file in Directory.GetFiles(args[2], "*.jsonl").OrderBy(f => f, StringComparer.Ordinal))
@@ -99,6 +100,8 @@ static class Encounters
                 )
                 {
                     Income = (int?)a["player"]?["Income"],
+                    PlayerAttributes = (a["player"] as JObject)?.Properties().Where(p => p.Value.Type == JTokenType.Integer).ToDictionary(p => p.Name, p => (int)p.Value),
+                    SkillTiers = (a["skills"] as JArray ?? new JArray()).OfType<JObject>().Where(x => (string?)x["owner"] == "Player").Select(x => Array.IndexOf(TierNames, (string?)x["tier"])).Where(t => t >= 0).ToArray(),
                     OwnedTiers = items.Select(x => Array.IndexOf(TierNames, (string?)x["tier"])).Where(t => t >= 0).ToArray(),
                     OwnedCardTiers = items.Select(x => (Id: Guid.Parse((string)x["template"]!), Tier: Array.IndexOf(TierNames, (string?)x["tier"]))).Where(x => x.Tier >= 0)
                         .GroupBy(x => x.Id).ToDictionary(g => g.Key, g => (IReadOnlyCollection<int>)g.Select(x => x.Tier).ToArray()),
@@ -108,6 +111,18 @@ static class Encounters
                 };
                 var clock = Stopwatch.StartNew();
                 var choice = EncounterChoiceAdvisor.Advise(pool, input);
+                // Event candidates that show only "event": counted with why (stderr summary at the end).
+                foreach (var o in choice.Options.Where(o => o.Kind is EncounterOptionKind.Other or EncounterOptionKind.Economy))
+                {
+                    var bare = o.Gold == null && o.Income == null && o.MaxHealth == null && !o.Upgrade && !o.Enchant && !o.IncomeLoss && o.EventExperience == null && o.HealthRegen == null
+                        && o.ScaledGold == null && o.ScaledIncome == null && o.UnknownAmounts.Count == 0 && o.Upgrades == null;
+                    var effs = pool.Choices(o.Template);
+                    var why = !bare ? "facts" : effs.Count == 0 ? "no effect read (not an event card in the data?)" : effs.Any(p => p.Unread) ? "amount not readable"
+                        : effs.SelectMany(p => p.OtherActions).Distinct().OrderBy(x => x).ToArray() is { Length: > 0 } acts ? "other actions: " + string.Join("+", acts) : "no ability";
+                    // Before this change only fixed gold, income, max health, upgrade, enchant and income loss were shown.
+                    var oldBare = o.Gold == null && o.Income == null && effs.All(p => p.MaxHealth <= 0) && !o.Upgrade && !o.Enchant && !o.IncomeLoss;
+                    eventFacts.Add((Path.GetFileNameWithoutExtension(file) + "|" + day + "|" + (int?)a["hour"] + "|" + o.Template, name(o.Template), why, oldBare));
+                }
                 times.Add(clock.Elapsed.TotalMilliseconds);
                 screens++;
                 byRule[choice.Rule + " " + choice.Kind] = byRule.GetValueOrDefault(choice.Rule + " " + choice.Kind) + 1;
@@ -152,6 +167,12 @@ static class Encounters
             Console.Error.WriteLine($"  {g.Key}: {g.Count()}");
         foreach (var x in shopFree)
             Console.Error.WriteLine("  " + x.Line);
+        {
+            var distinct = eventFacts.GroupBy(x => x.Key).Select(g => g.First()).ToList();
+            Console.Error.WriteLine($"event candidates (screen x candidate): {distinct.Count}, only \"event\" before {distinct.Count(x => x.OldBare)}, now {distinct.Count(x => x.Why != "facts")}; newly shown: {string.Join(", ", distinct.Where(x => x.OldBare && x.Why == "facts").GroupBy(x => x.Name).Select(g => $"{g.Key} {g.Count()}"))}");
+            foreach (var g in distinct.Where(x => x.Why != "facts").GroupBy(x => x.Why).OrderByDescending(g => g.Count()))
+                Console.Error.WriteLine($"  {g.Key}: {g.Count()} ({string.Join(", ", g.Select(x => x.Name).Distinct().Take(6))})");
+        }
         Console.Error.WriteLine($"silent screens: {silent.Count}");
         foreach (var g in silent.GroupBy(x => x.Rule + " " + x.Why).OrderBy(g => g.Key))
             Console.Error.WriteLine($"  {g.Key}: {g.Count()} (gold {string.Join(",", g.Select(x => x.Gold))}; income {string.Join(",", g.Select(x => x.Income))})");

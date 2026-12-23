@@ -65,6 +65,29 @@ public sealed record EncounterOption(
 
     /// <summary>The one item card the data gives here (free gift of a named card), else null.</summary>
     public Guid? FixedCard { get; init; }
+
+    /// <summary>Events: max health as a share of the current max health (Snack Time +260 of 5580 = 4.7%).</summary>
+    public double? MaxHealthShare { get; init; }
+
+    /// <summary>Events: health regeneration from the pick's abilities.</summary>
+    public int? HealthRegen { get; init; }
+
+    /// <summary>Events: fixed experience from the pick's abilities.</summary>
+    public int? EventExperience { get; init; }
+
+    /// <summary>Events: attributes the pick changes by an amount that could not be worked out (HealthMax, Gold ...).</summary>
+    public IReadOnlyList<string> UnknownAmounts { get; init; } = Array.Empty<string>();
+
+    /// <summary>Upgraded copies of owned cards on offer (Grandmaster), else null.</summary>
+    public UpgradeOffer? Upgrades { get; init; }
+
+    /// <summary>Owned cards the upgrade offer can take (skills Bronze-Gold for Grandmaster); null when unknown.</summary>
+    public int? UpgradeEligible { get; init; }
+
+    /// <summary>Events: gold and income that scale with a player attribute (facts only, not used by the rules).</summary>
+    public int? ScaledGold { get; init; }
+
+    public int? ScaledIncome { get; init; }
 }
 
 /// <summary>A row of the encounter rules ([만남 규칙] in shop-rules.txt).</summary>
@@ -149,7 +172,15 @@ public static class EncounterChoiceAdvisor
 
         /// <summary>Day tiers of tomorrow, for the next-shop average.</summary>
         public IReadOnlyList<double>? TomorrowTiers { get; init; }
+
+        /// <summary>Player attributes by data name (Level, HealthMax, Income, Gold ...), for amounts that scale with them.</summary>
+        public IReadOnlyDictionary<string, int>? PlayerAttributes { get; init; }
+
+        /// <summary>Tiers of the owned skills (0 Bronze .. 3 Diamond, 4 Legendary), for skill upgrade offers.</summary>
+        public IReadOnlyList<int>? SkillTiers { get; init; }
     }
+
+    private static string TierName(int tier) => tier switch { 0 => "Bronze", 1 => "Silver", 2 => "Gold", 3 => "Diamond", _ => "Legendary" };
 
     private static double Threshold(ShopRules? table, string name, double fallback) =>
         table != null && table.Thresholds.TryGetValue(name, out var v) ? v : fallback;
@@ -316,8 +347,20 @@ public static class EncounterChoiceAdvisor
                 var safe = picks.Where(p => p.IncomeLoss == 0).ToArray();
                 var bestGold = safe.Select(p => p.Gold).DefaultIfEmpty(0).Max();
                 var bestIncome = safe.Select(p => p.Income).DefaultIfEmpty(0).Max();
-                var health = picks.Select(p => p.MaxHealth).DefaultIfEmpty(0).Max();
+                var attrs = input.PlayerAttributes;
+                int Scaled(EncounterEffect p, string target) => p.Scaled.Where(x => x.Target == target).Sum(x => x.Resolve(attrs) ?? 0);
+                var unknownAmounts = picks.SelectMany(p => p.Scaled.Where(x => x.Resolve(attrs) == null).Select(x => x.Target)).Distinct().ToArray();
+                // Scaled gold and income are shown as facts only; the economy rules keep using the fixed amounts.
+                var scaledGold = safe.Select(p => Scaled(p, "Gold")).DefaultIfEmpty(0).Max();
+                var scaledIncome = safe.Select(p => Scaled(p, "Income")).DefaultIfEmpty(0).Max();
+                var health = picks.Select(p => p.MaxHealth + Scaled(p, "HealthMax")).DefaultIfEmpty(0).Max();
+                var regen = picks.Select(p => p.HealthRegen + Scaled(p, "HealthRegen")).DefaultIfEmpty(0).Max();
+                var eventXp = picks.Select(p => p.Experience + Scaled(p, "Experience")).DefaultIfEmpty(0).Max();
                 var upgrade = picks.Any(p => p.Upgrade);
+                var offer = pool.Upgrades(candidate.Template);
+                int? eligible = offer == null ? null
+                    : offer.CardType == "Skill" ? input.SkillTiers?.Count(t => offer.FromTiers.Count == 0 || offer.FromTiers.Contains(TierName(t)))
+                    : input.OwnedTiers?.Count(t => offer.FromTiers.Count == 0 || offer.FromTiers.Contains(TierName(t)));
                 var economy = bestGold > 0 || bestIncome > 0;
                 options.Add(
                     new EncounterOption(candidate.Template, candidate.Instance, economy ? EncounterOptionKind.Economy : EncounterOptionKind.Other, null, 0, 0, null, facts?.Experience, bestGold > 0 ? bestGold : null, economy ? null : shop.Reason ?? gift.Reason ?? (facts == null ? "not_in_data" : "no_basis"))
@@ -328,6 +371,14 @@ public static class EncounterChoiceAdvisor
                         UpgradeCards = upgrade && picks.Where(p => p.Upgrade).All(p => p.UpgradeAny) && input.OwnedTiers is { } owned ? owned.Count(t => t < 3) : null,
                         Enchant = picks.Any(p => p.Enchant),
                         IncomeLoss = loss,
+                        MaxHealthShare = health > 0 && attrs != null && attrs.TryGetValue("HealthMax", out var hpMax) && hpMax > 0 ? (double)health / hpMax : null,
+                        EventExperience = eventXp > 0 ? eventXp : null,
+                        HealthRegen = regen > 0 ? regen : null,
+                        UnknownAmounts = unknownAmounts,
+                        Upgrades = offer,
+                        UpgradeEligible = eligible,
+                        ScaledGold = scaledGold > 0 ? scaledGold : null,
+                        ScaledIncome = scaledIncome > 0 ? scaledIncome : null,
                     }
                 );
             }
@@ -528,7 +579,34 @@ public static class EncounterChoiceAdvisor
                 if (option.Income is { } ei)
                     facts.Add(F(T("income +{0}", "수입 +{0}"), N(ei)));
                 if (option.MaxHealth is { } hp)
-                    facts.Add(F(T("max health +{0}", "최대 체력 +{0}"), N(hp)));
+                    facts.Add(F(T("max health +{0}", "최대 체력 +{0}"), N(hp)) + (option.MaxHealthShare is { } share ? $" (+{share * 100:0.0}%)" : string.Empty));
+                if (option.ScaledGold is { } sg)
+                    facts.Add(F(T("gold +{0}", "골드 +{0}"), N(sg)));
+                if (option.ScaledIncome is { } si)
+                    facts.Add(F(T("income +{0}", "수입 +{0}"), N(si)));
+                if (option.HealthRegen is { } rg)
+                    facts.Add(F(T("health regen +{0}", "체력 재생 +{0}"), N(rg)));
+                if (option.EventExperience is { } ex)
+                    facts.Add(F(T("{0} xp", "경험치 {0}"), N(ex)));
+                foreach (var what in option.UnknownAmounts)
+                    facts.Add(what switch
+                    {
+                        "HealthMax" => T("max health: value unknown", "최대 체력: 값 모름"),
+                        "Gold" => T("gold: value unknown", "골드: 값 모름"),
+                        "Income" => T("income: value unknown", "수입: 값 모름"),
+                        "HealthRegen" => T("health regen: value unknown", "체력 재생: 값 모름"),
+                        _ => T("xp: value unknown", "경험치: 값 모름"),
+                    });
+                // Upgraded copies of my own cards; the price is not in the data read here.
+                if (option.Upgrades is { } up)
+                {
+                    var shown = option.UpgradeEligible is { } el ? Math.Min(el, up.MaxShown) : up.MaxShown;
+                    facts.Add(up.CardType == "Skill"
+                        ? option.UpgradeEligible == 0
+                            ? T("no skill to upgrade", "올릴 스킬 없음")
+                            : F(T("upgrade one of {0} of my skills, cost unknown", "내 스킬 {0}개 중 하나 등급 올리기, 비용 값 모름"), N(shown))
+                        : F(T("upgrade one of {0} of my items, cost unknown", "내 아이템 {0}개 중 하나 등급 올리기, 비용 값 모름"), N(shown)));
+                }
                 if (option.Upgrade)
                     facts.Add(T("upgrade", "등급 올리기") + (option.UpgradeCards is { } u ? F(T(" ({0} of my cards)", " (내 카드 {0}장 해당)"), N(u)) : string.Empty));
                 if (option.Enchant)

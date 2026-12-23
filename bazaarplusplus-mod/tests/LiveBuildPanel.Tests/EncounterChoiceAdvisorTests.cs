@@ -382,6 +382,50 @@ public sealed class EncounterChoiceAdvisorTests
         Assert.Equal(5, ShopRules.Current!.EncounterRules.Count);
     }
 
+    // Snack Time (max health + Level × 20) and Grandmaster (two of my Bronze-Gold skills, upgraded) from the data shapes.
+    private const string SnackTime = """
+        { "$type": "TCardEncounterEvent", "Type": "EventEncounter", "Abilities": { "0": { "Trigger": { "$type": "TTriggerOnCardSelected" },
+          "Action": { "$type": "TActionPlayerModifyAttribute", "AttributeType": "HealthMax", "Operation": "Add",
+            "Value": { "$type": "TReferenceValuePlayerAttributeUnscaled", "AttributeType": "Level", "Target": { "$type": "TTargetPlayerAbsolute", "TargetMode": "Player" },
+              "DefaultValue": 0.0, "Modifier": { "ModifyMode": "Multiply", "Value": { "$type": "TFixedValue", "Value": 20.0 }, "ShouldRound": true } } } } } }
+        """;
+    private const string Grandmaster = """
+        { "$type": "TCardEncounterEvent", "Type": "EventEncounter", "ExperienceAwardUponSelection": 1, "Abilities": {},
+          "SelectionContext": { "SpawnContext": { "$type": "TSpawnContextQuery", "Groups": [
+            { "$type": "TSpawnGroup", "Filters": [ { "$type": "TSpawnFilterQuery", "Constraints": { "$type": "ConstraintAnd", "Constraints": [
+                { "$type": "ConstraintCardType", "Types": ["Skill"] }, { "$type": "ConstraintTier", "Tiers": ["Bronze", "Silver", "Gold"] } ] } },
+              { "$type": "TSpawnFilterUpgrade", "UpgradeChance": 1.0, "CardType": "Skill" } ], "Limit": { "$type": "TFixedValue", "Value": 1.0 } },
+            { "$type": "TSpawnGroup", "Filters": [ { "$type": "TSpawnFilterQuery", "Constraints": { "$type": "ConstraintAnd", "Constraints": [
+                { "$type": "ConstraintCardType", "Types": ["Skill"] }, { "$type": "ConstraintTier", "Tiers": ["Bronze", "Silver", "Gold"] } ] } },
+              { "$type": "TSpawnFilterUpgrade", "UpgradeChance": 1.0, "CardType": "Skill" } ], "Limit": { "$type": "TFixedValue", "Value": 1.0 } } ] } } }
+        """;
+
+    [Fact]
+    public void EventFactsReadScaledHealthAndSkillUpgradeOffers()
+    {
+        var cards = PoolCards();
+        cards[G(95)] = JObject.Parse(SnackTime);
+        cards[G(96)] = JObject.Parse(Grandmaster);
+        var pool = new MerchantPool(cards);
+        EncounterChoice Run(IReadOnlyDictionary<string, int>? attrs, int[]? skillTiers) =>
+            EncounterChoiceAdvisor.Advise(pool, NoCards(95, 96) with { PlayerAttributes = attrs, SkillTiers = skillTiers });
+        var known = Run(new Dictionary<string, int> { ["Level"] = 13, ["HealthMax"] = 5580 }, new[] { 0, 1, 2, 3 });
+        var snack = known.Options.Single(o => o.Template == G(95));
+        Assert.Equal(260, snack.MaxHealth);
+        var line = EncounterChoiceAdvisor.Describe(known, id => id == G(95) ? "Snack Time" : "Grandmaster")[^1];
+        Assert.Contains("Snack Time: max health +260 (+4.7%)", line);
+        // Three skills are Bronze-Gold; two are shown, one can be bought.
+        Assert.Contains("Grandmaster: upgrade one of 2 of my skills, cost unknown", line);
+        Assert.Equal(3, known.Options.Single(o => o.Template == G(96)).UpgradeEligible);
+        // Level unknown: no guess.
+        var unknown = Run(null, null);
+        var text = EncounterChoiceAdvisor.Describe(unknown, id => id == G(95) ? "Snack Time" : "Grandmaster")[^1];
+        Assert.Contains("Snack Time: max health: value unknown", text);
+        Assert.Null(unknown.Options.Single(o => o.Template == G(95)).MaxHealth);
+        // No suggestion from these facts (numbers only until checked).
+        Assert.Null(known.Pick);
+    }
+
     // S42 pool: the same cards with experience 1 on the merchants and free picks, standard sell prices,
     // and a merchant that can also show skills.
     private static MerchantPool SellPool()

@@ -46,7 +46,38 @@ public sealed record EncounterFacts(string? Type, bool Free, int? Experience, in
 /// fixed gold, income and max health, and whether it upgrades or enchants cards. Amounts that are not
 /// a fixed number in the data are not read (left at 0, <see cref="Unread"/> set).
 /// </summary>
-public sealed record EncounterEffect(Guid Card, int Gold, int Income, int IncomeLoss, int MaxHealth, bool Upgrade, bool UpgradeAny, bool Enchant, bool Unread);
+public sealed record EncounterEffect(Guid Card, int Gold, int Income, int IncomeLoss, int MaxHealth, bool Upgrade, bool UpgradeAny, bool Enchant, bool Unread)
+{
+    /// <summary>Fixed experience from the card's abilities (not ExperienceAwardUponSelection).</summary>
+    public int Experience { get; init; }
+
+    /// <summary>Fixed health regeneration from the abilities (Regenerative Tincture).</summary>
+    public int HealthRegen { get; init; }
+
+    /// <summary>Amounts that scale with a player attribute (Snack Time: max health + Level × 20).</summary>
+    public IReadOnlyList<ScaledAmount> Scaled { get; init; } = Array.Empty<ScaledAmount>();
+
+    /// <summary>Action types in the abilities that are not read (for counting why an event shows no facts).</summary>
+    public IReadOnlyList<string> OtherActions { get; init; } = Array.Empty<string>();
+}
+
+/// <summary>
+/// Target attribute (Gold, Income, HealthMax, Experience) changes by Sign × round(Source attribute × Factor + Add).
+/// Resolved against the player's attributes when they are known; otherwise shown as "value unknown".
+/// </summary>
+public sealed record ScaledAmount(string Target, int Sign, string Source, double Factor, double Add, bool Round)
+{
+    public int? Resolve(IReadOnlyDictionary<string, int>? attributes)
+    {
+        if (attributes == null || !attributes.TryGetValue(Source, out var v))
+            return null;
+        var x = v * Factor + Add;
+        return Sign * (int)(Round ? Math.Round(x, MidpointRounding.AwayFromZero) : Math.Floor(x));
+    }
+}
+
+/// <summary>An encounter that offers upgraded copies of the player's own cards (Grandmaster: skills, Bronze-Gold, up to 2).</summary>
+public sealed record UpgradeOffer(string CardType, int MaxShown, IReadOnlyList<string> FromTiers);
 
 /// <summary>Cards an encounter hands out (Kind Shop = items), or its skills; Unknown with the rule it could not read.</summary>
 public sealed record GiftResult(MerchantPoolKind Kind, IReadOnlyList<MerchantCard> Cards, IReadOnlyList<Guid> Skills, string? Reason = null);
@@ -76,6 +107,7 @@ public sealed class MerchantPool
     private readonly Dictionary<Guid, EncounterFacts> _encounters = new();
     private readonly HashSet<Guid> _skills = new();
     private readonly Dictionary<Guid, EncounterEffect> _effects = new();
+    private readonly Dictionary<Guid, UpgradeOffer> _upgradeOffers = new();
     private readonly Dictionary<Guid, Guid[]> _steps = new();
     private readonly Dictionary<string, string> _strings = new(StringComparer.Ordinal);
     private readonly int?[,] _standard = new int?[3, 4];
@@ -191,6 +223,8 @@ public sealed class MerchantPool
                 Description = Str(Child(Child(Child(card, "Localization"), "Description"), "Text")),
             };
             _effects[id] = Effect(id, card);
+            if (ReadUpgradeOffer(card) is { } offer)
+                _upgradeOffers[id] = offer;
             _steps[id] = Objects(Child(Child(Child(card, "SelectionContext"), "SpawnContext"), "Groups"))
                 .SelectMany(g => Objects(Child(g, "Filters")))
                 .Where(f => Str(Child(f, "$type")) == "TSpawnFilterIdList")
@@ -438,25 +472,68 @@ public sealed class MerchantPool
                 yield return x;
     }
 
+    /// <summary>The encounter's upgraded copies of owned cards, or null (UpgradeOffer).</summary>
+    public UpgradeOffer? Upgrades(Guid encounter) => _upgradeOffers.TryGetValue(encounter, out var o) ? o : null;
+
+    // Groups with a TSpawnFilterUpgrade: the card type, the tiers they take, the sum of their limits.
+    private static UpgradeOffer? ReadUpgradeOffer(JObject card)
+    {
+        string? kind = null;
+        var shown = 0;
+        var tiers = new List<string>();
+        foreach (var g in Objects(Child(Child(Child(card, "SelectionContext"), "SpawnContext"), "Groups")))
+        {
+            var filters = Objects(Child(g, "Filters")).ToList();
+            var up = filters.FirstOrDefault(f => Str(Child(f, "$type")) == "TSpawnFilterUpgrade");
+            if (up == null)
+                continue;
+            kind ??= Str(Child(up, "CardType"));
+            shown += Int(Child(Child(g, "Limit"), "Value")) ?? 1;
+            foreach (var q in filters.Where(f => Str(Child(f, "$type")) == "TSpawnFilterQuery"))
+                foreach (var c in Objects(Child(Child(q, "Constraints"), "Constraints")).Where(c => Str(Child(c, "$type")) == "ConstraintTier"))
+                    tiers.AddRange(Strings(Child(c, "Tiers")).Where(t => !tiers.Contains(t)));
+        }
+        return kind == null ? null : new UpgradeOffer(kind, shown, tiers);
+    }
+
     private static EncounterEffect Effect(Guid id, JObject card)
     {
-        int gold = 0, income = 0, loss = 0, health = 0;
+        int gold = 0, income = 0, loss = 0, health = 0, xp = 0, regen = 0;
         bool upgrade = false, any = false, enchant = false, unread = false;
+        var scaled = new List<ScaledAmount>();
+        var other = new List<string>();
         var abilities = Child(card, "Abilities") as JObject;
         foreach (var ability in abilities?.Properties().Select(p => p.Value).OfType<JObject>() ?? Enumerable.Empty<JObject>())
             foreach (var action in Actions(Child(ability, "Action")))
             {
                 var type = Str(Child(action, "$type"));
-                if (type == "TActionPlayerModifyAttribute" && Str(Child(action, "AttributeType")) is "Gold" or "Income" or "HealthMax")
+                if (type == "TActionPlayerModifyAttribute" && Str(Child(action, "AttributeType")) is "Gold" or "Income" or "HealthMax" or "Experience" or "HealthRegen")
                 {
-                    var value = Str(Child(Child(action, "Value"), "$type")) == "TFixedValue" ? Int(Child(Child(action, "Value"), "Value")) : null;
-                    if (value is not { } v)
+                    var sign = Str(Child(action, "Operation")) == "Subtract" ? -1 : Str(Child(action, "Operation")) == "Add" ? 1 : 0;
+                    var valueNode = Child(action, "Value");
+                    if (sign != 0 && Str(Child(valueNode, "$type")) == "TReferenceValuePlayerAttributeUnscaled"
+                        && Str(Child(Child(valueNode, "Target"), "TargetMode")) == "Player" && Str(Child(valueNode, "AttributeType")) is { } source)
                     {
-                        unread = true;
+                        // Player attribute × fixed factor (Snack Time: Level × 20); any other modifier is not guessed.
+                        var mod = Child(valueNode, "Modifier");
+                        double factor = 1, add = 0;
+                        var round = true;
+                        if (mod is JObject m)
+                        {
+                            var fixedValue = Str(Child(Child(m, "Value"), "$type")) == "TFixedValue" ? Num(Child(Child(m, "Value"), "Value")) : null;
+                            if (fixedValue is not { } fv || Str(Child(m, "ModifyMode")) is not ("Multiply" or "Add"))
+                            {
+                                unread = true;
+                                continue;
+                            }
+                            if (Str(Child(m, "ModifyMode")) == "Multiply") factor = fv; else add = fv;
+                            round = Bool(Child(m, "ShouldRound"));
+                        }
+                        scaled.Add(new ScaledAmount(Str(Child(action, "AttributeType"))!, sign, source, factor, add, round));
                         continue;
                     }
-                    var sign = Str(Child(action, "Operation")) == "Subtract" ? -1 : Str(Child(action, "Operation")) == "Add" ? 1 : 0;
-                    if (sign == 0)
+                    var value = Str(Child(valueNode, "$type")) == "TFixedValue" ? Int(Child(valueNode, "Value")) : null;
+                    if (value is not { } v || sign == 0)
                     {
                         unread = true;
                         continue;
@@ -472,6 +549,12 @@ public sealed class MerchantPool
                             else
                                 income += v;
                             break;
+                        case "Experience":
+                            xp += sign * v;
+                            break;
+                        case "HealthRegen":
+                            regen += sign * v;
+                            break;
                         default:
                             health += sign * v;
                             break;
@@ -484,8 +567,10 @@ public sealed class MerchantPool
                 }
                 else if (type != null && type.StartsWith("TActionCardEnchant", StringComparison.Ordinal))
                     enchant = true;
+                else if (type != null && !other.Contains(type))
+                    other.Add(type == "TActionPlayerModifyAttribute" ? type + ":" + Str(Child(action, "AttributeType")) : type);
             }
-        return new EncounterEffect(id, gold, income, loss, health, upgrade, any, enchant, unread);
+        return new EncounterEffect(id, gold, income, loss, health, upgrade, any, enchant, unread) { Experience = xp, HealthRegen = regen, Scaled = scaled, OtherActions = other };
     }
 
     /// <summary>
