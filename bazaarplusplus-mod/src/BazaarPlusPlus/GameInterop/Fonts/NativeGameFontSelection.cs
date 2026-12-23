@@ -40,4 +40,55 @@ internal static class NativeGameFontSelection
 
         return -1;
     }
+
+    // The Chinese chain stays first and in its own order so Chinese glyphs keep their shape;
+    // Korean fonts only answer for characters the Chinese chain lacks. A missing Korean chain
+    // leaves the Chinese one as it is.
+    internal static T[] AppendOptionalChain<T>(T[] required, T[]? optional)
+    {
+        if (required == null)
+            throw new ArgumentNullException(nameof(required));
+        if (optional == null || optional.Length == 0)
+            return required;
+
+        var combined = new List<T>(required.Length + optional.Length);
+        combined.AddRange(required);
+        foreach (var candidate in optional)
+            if (candidate != null && !combined.Contains(candidate))
+                combined.Add(candidate);
+        return combined.ToArray();
+    }
+
+    // A panel is isolated when nothing but the fallbacks BPP put there can answer for a
+    // missing glyph: no default font, no emoji path and no operating-system fonts.
+    internal static bool IsPanelIsolated<T>(
+        bool hasDefaultFont,
+        IReadOnlyCollection<T>? installedFallbacks,
+        IReadOnlyCollection<T> ownedFallbacks,
+        bool? emojiSupport,
+        int? emojiFallbackCount,
+        int? osFallbackCount
+    )
+        where T : class
+    {
+        if (ownedFallbacks == null)
+            throw new ArgumentNullException(nameof(ownedFallbacks));
+        if (
+            hasDefaultFont
+            || emojiSupport != false
+            || emojiFallbackCount != 0
+            || osFallbackCount != 0
+        )
+            return false;
+
+        var installedCount = installedFallbacks?.Count ?? 0;
+        if (installedCount != ownedFallbacks.Count)
+            return false;
+        if (installedFallbacks == null)
+            return true;
+        foreach (var installed in installedFallbacks)
+            if (installed == null || !ownedFallbacks.Contains(installed))
+                return false;
+        return true;
+    }
 }
