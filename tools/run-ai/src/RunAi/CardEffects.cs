@@ -62,8 +62,126 @@ public sealed partial class Rules
     }
 
     /// <summary>가진 카드 중 trigger에 반응하는 능력을 실행한다. subject는 판매처럼 대상 카드가 있는 발동에 쓴다.</summary>
+    public const string CardPurchased = "TTriggerOnCardPurchased";
+
+    /// <summary>
+    /// 퀘스트 진행(2026-12-23): 가진 카드의 Quests 항목 중 판 밖 트리거(팔기·사기·만남 고르기)에 맞는 것의 진행값(Quest_n)을 올린다.
+    /// 목표에 닿으면 QuestCompletedCount +1, 보상 Attributes를 더하고, 보상 Tiers의 그 등급 Attributes로 값을 바꾼다(바꾸는지 더하는지는 추정).
+    /// 보상 능력·오라는 전투 엔진이 진행값을 보고 켠다(Engine.cs 퀘스트 처리). 판 밖 보상 능력은 FireOwned가 함께 돈다.
+    /// 전투 중 트리거(아이템 사용 등)의 진행은 엔진 안에서만 오르고 가상 판에 남지 않는다(모름).
+    /// </summary>
+    public const string FightEnded = "TTriggerOnFightEnded";
+
+    /// <summary>전투가 끝난 뒤의 퀘스트 진행(예: Safe는 몬스터를 3번 이기면 끝남).</summary>
+    public void QuestFightEnded(RunState s, bool pve, bool won)
+    {
+        _fight = (pve, won);
+        try { QuestProgress(s, FightEnded, null, default); }
+        finally { _fight = null; }
+    }
+
+    [ThreadStatic] private static (bool Pve, bool Won)? _fight;
+
+    public void QuestProgress(RunState s, string trigger, Card? subject, JsonElement encounter)
+    {
+        foreach (var card in s.Items.Concat(s.Skills).ToList())
+        {
+            if (!data.HasCard(card.Template) || !data.Card(card.Template).TryGetProperty("Quests", out var quests) || quests.ValueKind != JsonValueKind.Array)
+                continue;
+            foreach (var quest in quests.EnumerateArray())
+                foreach (var entry in quest.GetProperty("Entries").EnumerateArray())
+                {
+                    if (!entry.TryGetProperty("Target", out var tg) || tg.ValueKind != JsonValueKind.Number)
+                        continue;
+                    var attr = GameData.Str(entry, "AttributeType");
+                    var now = CardAttr(card, attr);
+                    if (now >= tg.GetDouble() || !QuestTrigger(entry.GetProperty("Trigger"), trigger, card, subject, encounter, s))
+                        continue;
+                    if (entry.TryGetProperty("Prerequisites", out var pre) && pre.ValueKind == JsonValueKind.Array && pre.GetArrayLength() > 0)
+                    {
+                        Estimated(s, "퀘스트 항목 조건");
+                        continue;
+                    }
+                    var add = entry.TryGetProperty("Update", out var up) && up.TryGetProperty("Value", out var uv) && GameData.Str(uv, "$type") == "TFixedValue"
+                        ? (int)uv.GetProperty("Value").GetDouble() : 0;
+                    if (add == 0)
+                    {
+                        Estimated(s, "퀘스트 진행값");
+                        continue;
+                    }
+                    card.AttrBonus[attr] = card.AttrBonus.GetValueOrDefault(attr) + add;
+                    if (now + add < tg.GetDouble() || !entry.TryGetProperty("Reward", out var reward) || reward.ValueKind != JsonValueKind.Object)
+                        continue;
+                    card.AttrBonus["QuestCompletedCount"] = card.AttrBonus.GetValueOrDefault("QuestCompletedCount") + 1;
+                    if (reward.TryGetProperty("Attributes", out var ra) && ra.ValueKind == JsonValueKind.Object)
+                        foreach (var p in ra.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Number))
+                            card.AttrBonus[p.Name] = card.AttrBonus.GetValueOrDefault(p.Name) + (int)p.Value.GetDouble();
+                    if (reward.TryGetProperty("Tiers", out var rt) && rt.ValueKind == JsonValueKind.Object
+                        && rt.TryGetProperty(GameData.Tiers[Math.Clamp(card.Tier, 0, GameData.Tiers.Length - 1)], out var level)
+                        && level.TryGetProperty("Attributes", out var la) && la.ValueKind == JsonValueKind.Object)
+                        foreach (var p in la.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Number))
+                            card.AttrBonus[p.Name] = card.AttrBonus.GetValueOrDefault(p.Name) + (int)p.Value.GetDouble() - CardAttr(card, p.Name);
+                }
+        }
+    }
+
+    private int CardAttr(Card card, string attr) =>
+        data.TierAttributes(card.Template, card.Tier).GetValueOrDefault(attr) + card.AttrBonus.GetValueOrDefault(attr);
+
+    private bool QuestTrigger(JsonElement t, string trigger, Card card, Card? subject, JsonElement encounter, RunState s)
+    {
+        var type = GameData.Str(t, "$type");
+        if (type == "TTriggerOr")
+            return t.TryGetProperty("Triggers", out var list) && list.ValueKind == JsonValueKind.Array
+                && list.EnumerateArray().Any(x => QuestTrigger(x, trigger, card, subject, encounter, s));
+        if (type != trigger)
+            return false;
+        if (trigger == EncounterSelected)
+            return Matches(t, trigger, card, subject, encounter);
+        if (trigger == FightEnded)
+            return _fight is { } f
+                && GameData.Str(t, "CombatType") is var ct && (ct == "" || ct == (f.Pve ? "PVE" : "PVP"))
+                && GameData.Str(t, "CombatOutcome") is var co && (co == "" || co == (f.Won ? "Win" : "Lose"));
+        if (subject == null || !t.TryGetProperty("Subject", out var subj))
+            return false;
+        switch (GameData.Str(subj, "$type"))
+        {
+            case "TTargetCardSelf":
+                return card == subject;
+            case "TTargetCardTriggerSource":
+                if (subj.TryGetProperty("ExcludeSelf", out var ex) && ex.ValueKind == JsonValueKind.True && card == subject)
+                    return false;
+                if (!subj.TryGetProperty("Conditions", out var c) || c.ValueKind != JsonValueKind.Object)
+                    return true;
+                if (Solvable(c))
+                    return TargetCondition(c, subject);
+                Estimated(s, "퀘스트 대상 조건");
+                return false;
+            default:
+                Estimated(s, "퀘스트 대상 " + GameData.Str(subj, "$type"));
+                return false;
+        }
+    }
+
+    /// <summary>끝난 퀘스트의 보상 능력(판 밖 발동에 쓰려고). 진행값이 목표 이상인 항목만.</summary>
+    private IEnumerable<JsonProperty> QuestRewardAbilities(JsonElement def, Card card)
+    {
+        if (!def.TryGetProperty("Quests", out var quests) || quests.ValueKind != JsonValueKind.Array)
+            yield break;
+        foreach (var quest in quests.EnumerateArray())
+            foreach (var entry in quest.GetProperty("Entries").EnumerateArray())
+                if (entry.TryGetProperty("Target", out var tg) && tg.ValueKind == JsonValueKind.Number
+                    && CardAttr(card, GameData.Str(entry, "AttributeType")) >= tg.GetDouble()
+                    && entry.TryGetProperty("Reward", out var r) && r.ValueKind == JsonValueKind.Object
+                    && r.TryGetProperty("Abilities", out var ab) && ab.ValueKind == JsonValueKind.Object)
+                    foreach (var p in ab.EnumerateObject())
+                        yield return p;
+    }
+
     public void FireOwned(RunState s, string trigger, Random rng, Card? subject = null, JsonElement encounter = default)
     {
+        if (trigger is CardSold or EncounterSelected or CardPurchased)
+            QuestProgress(s, trigger, subject, encounter);
         var cards = s.Items.Concat(s.Skills).ToList();
         if (subject != null && !cards.Contains(subject))
             cards.Add(subject);
@@ -74,13 +192,11 @@ public sealed partial class Rules
             if (!data.HasCard(card.Template))
                 continue;
             var def = data.Card(card.Template);
-            if (!def.TryGetProperty("Abilities", out var abilities) || abilities.ValueKind != JsonValueKind.Object)
-                continue;
             var active = ActiveAbilityIds(def, card.Tier);
-            foreach (var ab in abilities.EnumerateObject())
+            var own = def.TryGetProperty("Abilities", out var abilities) && abilities.ValueKind == JsonValueKind.Object
+                ? abilities.EnumerateObject().Where(ab => active.Contains(ab.Name)) : [];
+            foreach (var ab in own.Concat(QuestRewardAbilities(def, card)))
             {
-                if (!active.Contains(ab.Name))
-                    continue;
                 var a = ab.Value;
                 if (!Matches(a.GetProperty("Trigger"), trigger, card, subject, encounter))
                     continue;
@@ -130,13 +246,27 @@ public sealed partial class Rules
             case CardSold:
                 // 판매 발동은 「이 카드를 팔 때」(TTargetCardSelf)만 푼다.
                 return t.TryGetProperty("Subject", out var subj) && GameData.Str(subj, "$type") == "TTargetCardSelf" && card == subject;
+            case CardPurchased:
+                // 카드 능력의 사기 발동은 「이 카드를 살 때」만 푼다(퀘스트 진행은 QuestProgress가 따로 본다).
+                return t.TryGetProperty("Subject", out var bought) && GameData.Str(bought, "$type") == "TTargetCardSelf" && card == subject;
             case EncounterSelected:
                 if (!t.TryGetProperty("Conditions", out var cond) || cond.ValueKind != JsonValueKind.Object)
                     return true;
-                if (GameData.Str(cond, "$type") != "TCardConditionalTag" || encounter.ValueKind != JsonValueKind.Object)
+                if (encounter.ValueKind != JsonValueKind.Object)
                     return false;
-                var tags = GameData.Strs(encounter, "Tags");
-                return GameData.Strs(cond, "Tags").Any(tags.Contains);
+                // 만남 조건: 태그, Id, 등급(StartingTier). Id·등급은 2026-12-23 추가(Safe·Tour Schedule 퀘스트).
+                switch (GameData.Str(cond, "$type"))
+                {
+                    case "TCardConditionalTag":
+                        var tags = GameData.Strs(encounter, "Tags");
+                        return GameData.Strs(cond, "Tags").Any(tags.Contains);
+                    case "TCardConditionalId":
+                        return string.Equals(GameData.Str(cond, "Id"), GameData.Str(encounter, "Id"), StringComparison.OrdinalIgnoreCase) != IsNot(cond);
+                    case "TCardConditionalTier":
+                        return GameData.Strs(cond, "Tiers").Contains(GameData.Str(encounter, "StartingTier")) != IsNot(cond);
+                    default:
+                        return false;
+                }
             default:
                 return true;
         }

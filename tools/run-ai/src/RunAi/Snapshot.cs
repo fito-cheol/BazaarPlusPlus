@@ -46,6 +46,12 @@ public sealed partial class Rules
                     c.ValueBonus = sell.GetInt32() - SellPrice(c);
                 // 인챈트·태그는 기록 값을 그대로 쓴다(decisions-v2부터 있음, 2026-12-23). 능력치 영구 증가는 오라와 가릴 수 없어 되살리지 않는다.
                 c.Enchant = GameData.Str(it, "enchant") is { Length: > 0 } en ? en : null;
+                // 퀘스트 진행값(Quest_n, QuestCompletedCount)은 오라가 건드리지 않으므로 기록 값을 되살린다(2026-12-23).
+                if (it.TryGetProperty("attrs", out var at) && at.ValueKind == JsonValueKind.Object)
+                    foreach (var qa in at.EnumerateObject())
+                        if ((qa.Name.StartsWith("Quest_") || qa.Name == "QuestCompletedCount") && qa.Value.ValueKind == JsonValueKind.Number
+                            && qa.Value.GetInt32() - data.TierAttributes(template, tier).GetValueOrDefault(qa.Name) is var qd && qd != 0)
+                            c.AttrBonus[qa.Name] = qd;
                 if (it.TryGetProperty("tags", out var tg) && tg.ValueKind == JsonValueKind.Array)
                     c.Tags = [.. tg.EnumerateArray().Select(x => x.GetString()!)];
                 if (it.TryGetProperty("hidden_tags", out var htg) && htg.ValueKind == JsonValueKind.Array)

@@ -302,8 +302,12 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
             case "Item":
             {
                 var before = s.Items.Count;
+                var bought = s.Phase == Phase.Shop && !s.Free;
                 if (Gain(s, o.Template, o.Tier) && o.Enchant != null && s.Items.Count > before)
                     s.Items[^1].Enchant = o.Enchant;
+                // 산 아이템은 사기 트리거(퀘스트 진행 등)를 일으킨다. 무료로 받은 것은 사기가 아니라고 본다(추정).
+                if (bought && s.Items.Count > before)
+                    FireOwned(s, CardPurchased, rng, s.Items[^1]);
                 break;
             }
             case "Skill":
@@ -476,6 +480,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                 return;
             }
             log?.Add($"D{s.Day} PvP vs {opponent.Label}{(OpponentSpread > 0 ? $"(D{opponent.Day})" : "")}: {(won ? "승" : "패")}{(fight.Reason != null ? $" ({fight.Reason})" : "")}");
+            QuestFightEnded(s, pve: false, won);
             if (won)
                 s.Victories++;
             else
@@ -528,6 +533,7 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
                     return;
                 }
                 log?.Add($"D{s.Day} 몬스터 {o.Name}: {(mwon ? "승" : "패")}{(mfight.Reason != null ? $" ({mfight.Reason})" : "")}");
+                QuestFightEnded(s, pve: true, mwon);
                 if (mwon)
                 {
                     s.Gold += Int(def, "RewardCombatGold");
