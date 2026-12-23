@@ -136,7 +136,7 @@ public sealed class ShopActionAdvisorTests
         var action = ShopActionAdvisor.Recommend(builds, owned, new[] { new ShopOffer(Weak, 3) }, 10, 2, null, null);
         Assert.Equal(ShopActionKind.HeroFavored, action.Kind);
         Assert.Equal("S21", action.Rule);
-        Assert.StartsWith("Cannot judge · top pick Card is used more by the whole hero than by builds like mine", Text(action));
+        Assert.StartsWith("Cannot judge · top pick: Card (used more by the whole hero than by builds like mine)", Text(action));
     }
 
     [Fact]
@@ -417,7 +417,7 @@ public sealed class ShopActionAdvisorTests
         Assert.Equal(ShopActionKind.SaveGold, save.Kind);
         Assert.Equal("S26", save.Rule);
         Assert.Equal("Suggest: save gold · top pick: Card (used more by the whole hero); the next shops may show a fitting card", Text(save).Split('\n')[0]);
-        Assert.StartsWith("Cannot judge · top pick Card is used more by the whole hero", Text(R(builds5, owned5, shop, 0.05)));
+        Assert.StartsWith("Cannot judge · top pick: Card (used more by the whole hero", Text(R(builds5, owned5, shop, 0.05)));
     }
 
     // Five other owned kinds (20% band) plus M, an owned Silver card that sits in the 20 Good builds.

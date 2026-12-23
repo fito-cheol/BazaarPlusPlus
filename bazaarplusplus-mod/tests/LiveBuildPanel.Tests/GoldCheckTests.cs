@@ -41,7 +41,7 @@ public sealed class GoldCheckTests
         Assert.Contains("no need to save gold", Line(weak));
         var hero = ShopActionAdvisor.GoldCheck(Save("S26"), Next(0.12, 0.12, 80), 80);
         Assert.Equal(ShopActionKind.HeroFavored, hero.Kind);
-        Assert.StartsWith("Cannot judge · top pick Card is used more by the whole hero", Line(hero));
+        Assert.StartsWith("Cannot judge · top pick: Card (used more by the whole hero", Line(hero));
         Assert.DoesNotContain("Suggest", Line(weak) + Line(hero));
     }
 

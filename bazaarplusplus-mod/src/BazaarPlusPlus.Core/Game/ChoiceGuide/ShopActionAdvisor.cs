@@ -554,7 +554,7 @@ public static class ShopActionAdvisor
                 first.Add(T("Suggest", "추천") + ": " + EconomyValue.Describe(name, action.Price!.Value, action.Sell!.Value, action.Gain) + (slot == null ? string.Empty : " → " + F(T("slot {0}", "{0}번 칸"), slot)));
                 first.Add(F(T("{0} gold, {1} left", "{0}골드, {1}골드 남음"), N(action.Price!.Value), N(action.GoldLeft!.Value)));
                 break;
-            // The next-shops chance is not shown: predicted 31-39%, a fitting card came within 3 shops on 16 of 25.
+            // The next-shops chance is not shown: 50 shops, predicted 15%, a fitting card within 3 shops on 32% (95% 20-46%).
             case ShopActionKind.SaveGold:
                 first.Add(
                     T("Suggest", "추천") + ": "
@@ -585,7 +585,7 @@ public static class ShopActionAdvisor
                 );
                 break;
             case ShopActionKind.HeroFavored:
-                first.Add(F(T("Cannot judge · top pick {0} is used more by the whole hero than by builds like mine", "판단 불가 · 1순위 {0}는 내 빌드보다 영웅 전체에서 더 많이 쓰는 카드"), name));
+                first.Add(F(T("Cannot judge · top pick: {0} (used more by the whole hero than by builds like mine)", "판단 불가 · 1순위: {0}(내 빌드보다 영웅 전체에서 더 많이 쓰는 카드)"), name));
                 break;
             case ShopActionKind.FewCards:
                 first.Add(T("Cannot judge · more cards are needed to find similar builds", "판단 불가 · 카드가 더 모여야 비슷한 빌드를 찾을 수 있음"));

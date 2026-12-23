@@ -547,7 +547,7 @@ public static class EncounterChoiceAdvisor
         if (choice.HideNumbers)
             return OrderLines(choice, nameOf);
         var hero = choice.Basis == "Hero" ? " · " + T("whole-hero basis", "영웅 전체 기준") : string.Empty;
-        // The next-shops average is not shown (the save-gold chance from the same odds ran low: 16 of 25 against 31-39%).
+        // The next-shops average is not shown (the same odds ran low: 50 shops, predicted 15%, seen 32%, 95% 20-46%).
         var nextText = string.Empty;
         string first;
         switch (choice.Kind)
