@@ -692,6 +692,16 @@ public sealed partial class Rules(GameData data, OpponentPool opponents)
     /// 올리기(TPedestalBehaviorUpgrade)는 조건(예: B1&B2는 Bronze만)에 맞는 아이템 중 하나를 한 등급 올리는 고르기다.
     /// 인챈트 받침대는 인챈트를 아직 넣지 않아 아무것도 하지 않고 못 푼 효과로 센다(예전에는 등급 올림으로 바꿔 줬다).
     /// </summary>
+    /// <summary>상태 대조용(2026-12-23): 기록의 받침대 화면(Pedestal 상태)을 가상 판의 받침대 고르기 화면으로 연다. 열 수 없으면 거짓.</summary>
+    public bool OpenPedestal(RunState s, Random rng)
+    {
+        if (s.Encounter == null || !data.HasCard(s.Encounter) || Pedestal(s, data.Card(s.Encounter), rng) is not { } p)
+            return false;
+        s.Pending.Insert(0, p);
+        AfterSelection(s, rng);
+        return s.Offers.Count > 0;
+    }
+
     private PendingPick? Pedestal(RunState s, JsonElement def, Random rng)
     {
         var behavior = def.TryGetProperty("Behavior", out var b) && b.ValueKind == JsonValueKind.Object ? GameData.Str(b, "$type") : "";

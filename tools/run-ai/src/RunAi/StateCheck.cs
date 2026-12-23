@@ -215,6 +215,10 @@ public static class StateCheck
                     "SellCard" => s.Items.FindIndex(x => x.Id == chosen) is var k and >= 0 ? new GameAction("Sell", k) : null,
                     "ReRollSelection" => new GameAction("Reroll"),
                     "ExitCurrentState" => new GameAction("Exit"),
+                    // 옮기기(2026-12-23): 가상 판에서 그 카드를 기록의 구역·칸으로 옮긴다. 자료에 옮길 때 발동하는 트리거는 없다.
+                    "MoveItem" => s.Items.FindIndex(x => x.Id == chosen) is var mi and >= 0 ? new GameAction("Move", mi) : null,
+                    // 받침대(2026-12-23): 가상 판의 받침대 고르기 화면을 열고, 기록이 고른 카드(후보 이름 칸에 카드 id)를 고른다.
+                    "CommitToPedestal" => rules.OpenPedestal(s, new Random(1)) && s.Offers.FindIndex(o => o.Name == chosen) is var pi and >= 0 ? new GameAction("Pick", pi) : null,
                     _ => null,
                 };
                 if (act == null)
@@ -222,7 +226,8 @@ public static class StateCheck
                     skipped[$"명령을 가상 행동으로 못 바꿈: {cmd}"] = skipped.GetValueOrDefault($"명령을 가상 행동으로 못 바꿈: {cmd}") + 1;
                     continue;
                 }
-                if (act.Kind == "Encounter" && act.Index < s.Offers.Count
+                // 고르기 화면 안의 전투 단계(예: Epic Battle의 Anaconda)도 만남 첫 화면의 전투와 같이 비교하지 않는다(2026-12-23).
+                if (act.Kind is "Encounter" or "Pick" && act.Index < s.Offers.Count
                     && (s.Offers[act.Index].Template == "pvp" || data.HasCard(s.Offers[act.Index].Template) && GameData.Str(data.Card(s.Offers[act.Index].Template), "Type") == "CombatEncounter"))
                 {
                     skipped["전투(승패 무작위, 비교 안 함)"] = skipped.GetValueOrDefault("전투(승패 무작위, 비교 안 함)") + 1;
@@ -233,7 +238,14 @@ public static class StateCheck
                 var estBefore = v.EffectsEstimated;
                 try
                 {
-                    rules.Apply(v, act, LookaheadAgent.NoFight.Instance, new Random(1));
+                    if (act.Kind == "Move")
+                    {
+                        var moved = v.Items[act.Index];
+                        moved.Section = Str(args, "targetSection") ?? moved.Section;
+                        moved.Socket = args.GetProperty("desiredSockets").EnumerateArray().Select(x => int.Parse(x.GetString()![7..])).Min();
+                    }
+                    else
+                        rules.Apply(v, act, LookaheadAgent.NoFight.Instance, new Random(1));
                 }
                 catch (Exception e)
                 {

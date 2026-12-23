@@ -21,6 +21,18 @@ public sealed partial class Rules
         foreach (var id in GameData.Strs(data.Mode, "ExclusionSet"))
             s.Excluded.Add(id.ToLowerInvariant());
         var missing = 0;
+        // 칸 효과(Piano 음표·화덕·냉장고의 SocketEffect)도 기록 값으로 되살린다(2026-12-23). 전에는 빠져 있어 그 칸의 오라가 가상 전투에 없었다.
+        if (b.TryGetProperty("effects", out var effects) && effects.ValueKind == JsonValueKind.Array)
+            foreach (var ef in effects.EnumerateArray())
+            {
+                var et = GameData.Str(ef, "template").ToLowerInvariant();
+                if (!data.HasCard(et) || (GameData.Str(ef, "owner") ?? "Player") != "Player" || GameData.Str(ef, "section") != "Hand"
+                    || GameData.Str(ef, "socket") is not { Length: > 7 } es || !es.StartsWith("Socket_"))
+                    continue;
+                var ec = NewCard(s, et, Math.Max(0, Array.IndexOf(GameData.Tiers, GameData.Str(ef, "tier"))), "Hand", int.Parse(es[7..]));
+                ec.Id = GameData.Str(ef, "id");
+                s.SocketEffects.Add(ec);
+            }
         foreach (var (list, isSkill) in new[] { ("items", false), ("skills", true) })
         {
             if (!b.TryGetProperty(list, out var arr) || arr.ValueKind != JsonValueKind.Array)
