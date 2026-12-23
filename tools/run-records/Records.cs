@@ -10,8 +10,10 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 /// <summary>
-/// Finished runs of bazaarplusplus.db, one gzip JSON file each, with names blanked and account ids
-/// replaced by a salted one-way value. Restore turns those files back into SQLite files with the same tables.
+/// Finished runs of bazaarplusplus.db, one gzip JSON file each, for a public repository. Names become fake names
+/// (the player "Me", others "Foe-xxxxxx"); account ids, server ids, run ids and battle ids become fake values of the
+/// same format from a salted one-way hash (same value in, same fake out; no mapping table is kept or uploaded).
+/// Heroes, cards, gold, days, results and times are left as they are. Restore turns the files back into SQLite.
 /// The game database is opened read-only; nothing here talks to a server.
 /// </summary>
 public static class Records
@@ -19,8 +21,12 @@ public static class Records
     public const int Schema = 1;
     static readonly string[] Sealed = { "795557ca", "8d016806", "c678065a", "81be19e1" };
     static readonly string[] Tables = { "runs", "run_events", "battles", "battle_snapshots" };
-    static readonly string[] NameColumns = { "player_name", "opponent_name", "hero_name_owner" };
-    static readonly string[] AccountColumns = { "player_account_id", "opponent_account_id", "uploader_account_id", "local_player_account_id" };
+    // player_name is this PC's player: "Me". opponent_name: "Foe-" + 6 hex.
+    static readonly string[] MeColumns = { "player_name" };
+    static readonly string[] FoeColumns = { "opponent_name" };
+    // Account ids and ids a server can look up: fake values of the same format.
+    static readonly string[] FakeColumns = { "player_account_id", "opponent_account_id", "uploader_account_id", "local_player_account_id", "remote_battle_id", "bundle_id" };
+    static readonly string[] FakeKeys = { "tournamentsessionid", "remote_battle_id", "server_request_id", "bundle_id", "request_id" };
     // Signed download links can carry tokens; not needed offline.
     static readonly string[] NullColumns = { "download_url", "download_url_expires_at_ms" };
 
@@ -28,21 +34,55 @@ public static class Records
     {
         readonly byte[] _salt;
         public readonly HashSet<string> Originals = new(StringComparer.Ordinal);
+        // run_id and battle_id of this run -> fake: replaced wherever the exact value appears.
+        public readonly Dictionary<string, string> Ids = new(StringComparer.Ordinal);
         public Anon(byte[] salt) => _salt = salt;
 
-        public string Account(string id)
+        byte[] Hash(string kind, string value) => HMACSHA256.HashData(_salt, Encoding.UTF8.GetBytes(kind + "\n" + value));
+
+        /// <summary>Same length and character classes (hex stays hex, case kept, separators kept).</summary>
+        public string Fake(string kind, string value)
         {
-            if (id.Length == 0) return id;
-            Originals.Add(id);
-            var h = HMACSHA256.HashData(_salt, Encoding.UTF8.GetBytes(id));
-            return new Guid(h.AsSpan(0, 16)).ToString();
+            if (value.Length == 0) return value;
+            if (Ids.TryGetValue(value, out var known)) return known;
+            Originals.Add(value);
+            var h = Hash(kind, value);
+            var sb = new StringBuilder(value.Length);
+            for (var i = 0; i < value.Length; i++)
+            {
+                var b = h[i % h.Length] ^ (i / h.Length * 31);
+                var c = value[i];
+                sb.Append(c switch
+                {
+                    >= '0' and <= '9' => (char)('0' + b % 10),
+                    >= 'a' and <= 'f' => "0123456789abcdef"[b % 16],
+                    >= 'A' and <= 'F' => "0123456789ABCDEF"[b % 16],
+                    >= 'g' and <= 'z' => (char)('a' + b % 26),
+                    >= 'G' and <= 'Z' => (char)('A' + b % 26),
+                    _ => c,
+                });
+            }
+            var fake = sb.ToString();
+            return fake == value ? fake + "0" : fake;
         }
 
-        public string Name(string name)
+        public string Id(string value) => Ids.TryGetValue(value, out var f) ? f : Ids[value] = Fake("id", value);
+
+        public string Me(string name)
         {
-            if (name.Length > 0) Originals.Add(name);
-            return "";
+            if (name.Length == 0) return name;
+            Originals.Add(name);
+            return "Me";
         }
+
+        public string Foe(string name)
+        {
+            if (name.Length == 0) return name;
+            Originals.Add(name);
+            return "Foe-" + Convert.ToHexString(Hash("name", name), 0, 3).ToLowerInvariant();
+        }
+
+        public string Account(string id) => Fake("account", id);
     }
 
     public static int Export(string dbPath, string adviceDir, string outDir, string saltFile, string? only, ISet<string> skip, TextWriter log)
@@ -68,9 +108,12 @@ public static class Records
             var id8 = run[..8];
             if (Sealed.Contains(id8) || (only != null && !run.StartsWith(only, StringComparison.Ordinal)) || skip.Contains(run))
                 continue;
-            var target = Path.Combine(outDir, run + ".json.gz");
-            if (File.Exists(target)) continue;
             var anon = new Anon(salt);
+            var fakeRun = anon.Id(run);
+            foreach (var b in Column(db, "select battle_id from battles where run_id = $r", run))
+                anon.Id(b);
+            var target = Path.Combine(outDir, fakeRun + ".json.gz");
+            if (File.Exists(target)) continue;
             var tables = new JObject();
             foreach (var t in Tables)
             {
@@ -81,7 +124,12 @@ public static class Records
             }
             var advicePath = Path.Combine(adviceDir, run + ".jsonl");
             var advice = File.Exists(advicePath) ? ReadShared(advicePath) : null;
-            var doc = new JObject { ["schema"] = Schema, ["run_id"] = run, ["ddl"] = JObject.FromObject(ddl), ["tables"] = tables, ["advice_log"] = advice };
+            if (advice != null)
+                foreach (var (orig, fake) in anon.Ids)
+                    advice = advice.Replace(orig, fake, StringComparison.Ordinal);
+            var user = Environment.UserName;
+            if (user.Length >= 3) anon.Originals.Add(user);
+            var doc = new JObject { ["schema"] = Schema, ["run_id"] = fakeRun, ["ddl"] = JObject.FromObject(ddl), ["tables"] = tables, ["advice_log"] = advice };
             var text = doc.ToString(Formatting.None);
             var found = Leaks(text, tables, anon.Originals);
             if (found > 0)
@@ -96,7 +144,9 @@ public static class Records
             using (var gz = new GZipStream(fs, CompressionLevel.SmallestSize))
                 gz.Write(Encoding.UTF8.GetBytes(text));
             File.Move(tmp, target);
-            log.WriteLine($"EXPORTED {id8} {new FileInfo(target).Length} bytes");
+            // This PC only: which original run the file is (never uploaded).
+            File.WriteAllText(Path.ChangeExtension(Path.ChangeExtension(target, null), ".src"), run);
+            log.WriteLine($"EXPORTED {id8} as {fakeRun[..8]} {new FileInfo(target).Length} bytes");
             written++;
         }
         log.WriteLine($"exported {written}, stopped by leak check {leaks}");
@@ -108,6 +158,17 @@ public static class Records
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var sr = new StreamReader(fs, Encoding.UTF8);
         return sr.ReadToEnd();
+    }
+
+    static List<string> Column(SqliteConnection db, string sql, string run)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.Parameters.AddWithValue("$r", run);
+        using var r = cmd.ExecuteReader();
+        var list = new List<string>();
+        while (r.Read()) if (!r.IsDBNull(0)) list.Add(r.GetString(0));
+        return list;
     }
 
     static object? Scalar(SqliteConnection db, string sql, params (string, object)[] ps)
@@ -135,8 +196,10 @@ public static class Records
                 if (v is byte[]) throw new InvalidOperationException($"blob column {cols[i]} not supported");
                 if (v is string s)
                 {
-                    if (NameColumns.Contains(cols[i])) v = anon.Name(s);
-                    else if (AccountColumns.Contains(cols[i])) v = anon.Account(s);
+                    if (anon.Ids.TryGetValue(s, out var fakeId)) v = fakeId;
+                    else if (MeColumns.Contains(cols[i])) v = anon.Me(s);
+                    else if (FoeColumns.Contains(cols[i])) v = anon.Foe(s);
+                    else if (FakeColumns.Contains(cols[i])) v = anon.Fake(cols[i], s);
                     else if (cols[i] == "payload_json") v = Payload(s, anon);
                 }
                 if (NullColumns.Contains(cols[i])) v = null;
@@ -156,10 +219,13 @@ public static class Records
         {
             if (prop.Value.Type != JTokenType.String) continue;
             var key = prop.Name.ToLowerInvariant();
-            if (key.EndsWith("_name") && key != "hero_name" || key is "playername" or "username" or "displayname")
-            { prop.Value = anon.Name((string)prop.Value!); changed = true; }
-            else if (key.Contains("account"))
-            { prop.Value = anon.Account((string)prop.Value!); changed = true; }
+            var v = (string)prop.Value!;
+            if (anon.Ids.TryGetValue(v, out var fakeId)) { prop.Value = fakeId; changed = true; }
+            else if (key is "player_name" or "playername" or "username" or "displayname") { prop.Value = anon.Me(v); changed = true; }
+            else if (key.EndsWith("_name") && key != "hero_name" && key != "state_name") { prop.Value = anon.Foe(v); changed = true; }
+            else if (key.Contains("account") || FakeKeys.Contains(key)) { prop.Value = anon.Fake(key, v); changed = true; }
+            // A file path can carry the PC's user name: leave it out.
+            else if (System.Text.RegularExpressions.Regex.IsMatch(v, @"^[A-Za-z]:[\\/]|[\\/]Users[\\/]|^/home/")) { prop.Remove(); changed = true; }
         }
         if ((string?)p["kind"] == "stream_message" && p["message"]?.Type == JTokenType.String)
         {
@@ -191,9 +257,14 @@ public static class Records
             if (f.FieldType == typeof(string))
             {
                 if (f.GetValue(o) is not string s || s.Length == 0) continue;
-                if (n.Contains("account") || n is "userid" or "playerid") { f.SetValue(o, anon.Account(s)); changed = true; }
-                else if (n is "name" or "playername" or "username" or "displayname" && t.Name.Contains("Opponent", StringComparison.Ordinal)
-                         || n is "playername" or "username" or "displayname") { f.SetValue(o, anon.Name(s)); changed = true; }
+                if (anon.Ids.TryGetValue(s, out var fakeId)) { f.SetValue(o, fakeId); changed = true; }
+                else if (n.Contains("account") || n is "userid" or "playerid" or "tournamentsessionid") { f.SetValue(o, anon.Account(s)); changed = true; }
+                else if (n is "name" && t.Name.Contains("Opponent", StringComparison.Ordinal)) { f.SetValue(o, anon.Foe(s)); changed = true; }
+                else if (n is "playername" or "username" or "displayname") { f.SetValue(o, anon.Me(s)); changed = true; }
+            }
+            else if ((f.FieldType == typeof(Guid) || f.FieldType == typeof(Guid?)) && (n.Contains("account") || n.Contains("session")))
+            {
+                if (f.GetValue(o) is Guid g && g != Guid.Empty) { f.SetValue(o, Guid.Parse(anon.Account(g.ToString()))); changed = true; }
             }
             else if (!f.FieldType.IsValueType || !f.FieldType.IsPrimitive)
             {
@@ -218,6 +289,8 @@ public static class Records
         var found = 0;
         foreach (var o in originals)
         {
+            // One- or two-letter values ("Me") cannot be told apart from ordinary text; they are replaced, not searched.
+            if (o.Length < 3) continue;
             var b = Encoding.UTF8.GetBytes(o);
             var u = Encoding.Unicode.GetBytes(o);
             if (text.Contains(o, StringComparison.Ordinal) || text.Contains(JsonConvert.ToString(o)[1..^1], StringComparison.Ordinal)

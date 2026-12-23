@@ -129,18 +129,22 @@ powershell -ExecutionPolicy Bypass -File .\uninstall-overlay.ps1
 
 ## 전투 기록 자동 올리기 (run-records)
 
-게임을 하는 다른 PC의 끝난 판 기록을 비공개 저장소 `fito-cheol/bpp-run-records`에 올리고, 분석하는 PC에서 받아 되돌립니다. 기본은 꺼져 있고, 켜는 명령을 실행한 PC에서만 돕니다. 게임 서버·BPP 서버와는 통신하지 않고, 모드 DLL과 BPP의 업로드 기능(BundleOutbox)은 그대로입니다.
+게임을 하는 다른 PC의 끝난 판 기록을 공개 저장소 `fito-cheol/bpp-run-records`(main)에 올리고, 분석하는 PC에서 받아 되돌립니다. 기본은 꺼져 있고, 켜는 명령을 실행한 PC에서만 돕니다. 게임 서버·BPP 서버와는 통신하지 않고, 모드 DLL과 BPP의 업로드 기능(BundleOutbox)은 그대로입니다.
 
 - 켜기(게임 하는 PC, 저장소 클론에서): `powershell -ExecutionPolicy Bypass -File .\scripts\personal\run-records.ps1 -Enable`
   - 현재 사용자 권한의 예약 작업 `BppRunRecords`가 15분마다 창 없이 돕니다. 관리자 권한은 쓰지 않습니다.
-  - 필요: 이 저장소 클론, .NET 10 SDK, 그 PC의 git 로그인(저장소에 push할 수 있어야 함). 로그인 창은 띄우지 않고, 로그인이 없으면 상태 파일에 오류만 적습니다.
+  - 필요: 이 저장소 클론, .NET 10 SDK, 그 저장소에 push할 수 있는 git 로그인. 로그인 창은 띄우지 않고, 로그인이 없으면 상태 파일에 오류만 적습니다.
 - 끄기: `-Disable`(예약 작업만 지움, 파일은 남김). 상태: `-Status`(마지막으로 올린 시각, 올린 판 수, 기다리는 판, 마지막 오류). 지금 한 번: 인자 없이 실행.
-- 올리는 것: `runs/<PC 구분 이름>/<run_id>.json.gz`. 끝난 판(completed·abandoned)마다 하나, 판 하나 약 200KB입니다.
+- 올리는 것: `runs/<PC 구분 이름>/<가짜 run_id>.json.gz`. 끝난 판(completed·abandoned)마다 하나, 판 하나 약 200KB입니다.
   - 들어가는 것: runs, run_events, battles, battle_snapshots와 그 판의 AdviceLog. 화면 캡처·영상·업로드 대기열은 넣지 않습니다.
   - PC 구분 이름은 임의 값(`pc-` + 8자리)이고 컴퓨터 이름이 아닙니다.
-- 개인 정보: 사용자·상대 이름은 비우고, 계정 번호는 그 PC에만 있는 소금(`%LOCALAPPDATA%\BppRunRecords\salt.bin`)으로 바꾼 되돌릴 수 없는 값으로 둡니다(같은 사람은 같은 값). 게임 메시지 안의 상대 이름과 계정 번호도 같습니다. 내보낸 파일에 원래 값이 하나라도 남으면 그 판은 올리지 않습니다.
-- 저장소 확인: 올리기 전에 로그인 없이 저장소를 조회해 보이면(공개) 멈추고, 판단할 수 없을 때도 멈춥니다. force push는 쓰지 않고, 거절되면 받아서 다시 올립니다. 실패한 판은 `outbox`에 남아 다음에 다시 올립니다.
-- 받기(분석하는 PC): `powershell -ExecutionPolicy Bypass -File .\scripts\personal\run-records.ps1 -Pull -OutDir <폴더>`
+- 가짜 값: 누구나 볼 수 있으므로 아래를 바꿉니다. 영웅·카드·골드·날짜·승패·시각은 그대로입니다.
+  - 이름: 사용자는 `Me`, 상대는 `Foe-` + 6자리(같은 사람은 늘 같은 값). 게임 메시지 안의 상대 이름도 같습니다.
+  - 계정 번호, 서버 번호(remote_battle_id, bundle_id 등), run_id, battle_id: 형식이 같은 가짜 값. 표와 AdviceLog 안에서 같은 번호는 같은 가짜 번호입니다.
+  - 가짜 값은 그 PC에만 있는 소금(`%LOCALAPPDATA%\BppRunRecords\salt.bin`)으로 만들고, 대응표는 만들지 않습니다. 어떤 판을 올렸는지는 그 PC의 `uploaded.txt`에만 원래 번호로 남습니다.
+  - payload 안의 파일 경로는 뺍니다. 원래 이름·계정·번호가 하나라도 남으면 올리지 않고 멈춥니다.
+- force push는 쓰지 않고, 거절되면 받아서 다시 올립니다. 실패한 판은 `outbox`에 남아 다음에 다시 올립니다. 커밋 작성자는 `bpp-run-records <bpp-run-records@users.noreply.github.com>`입니다.
+- 받기(분석하는 PC, 로그인 필요 없음): `powershell -ExecutionPolicy Bypass -File .\scripts\personal\run-records.ps1 -Pull -OutDir <폴더>`
   - `<폴더>\db\<run_id>.db`(판마다), `<폴더>\all.db`(모두), `<폴더>\AdviceLog\`가 생깁니다. 표 구조는 게임 DB와 같습니다.
   - 상점 재생에는 `all.db`를 run-ai의 Decode와 `decode/decisions.py`로 결정 기록으로 바꾼 뒤 `tools/shop-replay`에 넣습니다.
 - 시험: `powershell -ExecutionPolicy Bypass -File .\tools\run-records\test.ps1`(로컬 bare 저장소만 씀, 예약 작업은 시험 이름으로 만들고 바로 지움).

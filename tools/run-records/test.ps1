@@ -12,6 +12,7 @@ New-Item -ItemType Directory -Path $T | Out-Null
 $fails = 0
 function Check([string]$name, [bool]$ok) { if ($ok) { Write-Host "PASS $name" } else { Write-Host "FAIL $name"; $script:fails++ } }
 function RR([string[]]$a) { & powershell -NoProfile -ExecutionPolicy Bypass -File $script @a *>&1 | Out-String }
+function Hash([string]$p) { $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite, Delete'); try { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($fs)) } finally { $fs.Dispose() } }
 function Commits([string]$bare) { $ErrorActionPreference = 'Continue'; $n = & git -C $bare rev-list --count main 2>$null; if ($LASTEXITCODE -ne 0) { 0 } else { [int]$n } }
 $common = @()
 if ($GamePath) { $common += @('-GamePath', $GamePath) }
@@ -19,30 +20,45 @@ if ($GamePath) { $common += @('-GamePath', $GamePath) }
 # Real data: export the run once to a bare repo, read-only on the game database.
 $gameData = if ($GamePath) { Join-Path (Split-Path $GamePath -Parent) 'BazaarPlusPlusV6' } else { Join-Path $env:APPDATA 'Tempo Launcher - Beta\game\BazaarPlusPlusV6' }
 $db = Join-Path $gameData 'bazaarplusplus.db'
-$h0 = (Get-FileHash -LiteralPath $db).Hash
+$h0 = (Hash $db)
 $bare = Join-Path $T 'remote.git'
 & git init -q --bare -b main $bare
 $state = Join-Path $T 'state'
-$o1 = RR (@('-Remote', $bare, '-StateDir', $state, '-OnlyRun', $Run, '-AllowLocalRemote') + $common)
+$o1 = RR (@('-Remote', $bare, '-StateDir', $state, '-OnlyRun', $Run) + $common)
 Check 'real run uploaded once' ((Commits $bare) -eq 1 -and $o1 -match 'uploaded 1')
-Check 'game database unchanged (hash)' ((Get-FileHash -LiteralPath $db).Hash -eq $h0)
-$o2 = RR (@('-Remote', $bare, '-StateDir', $state, '-OnlyRun', $Run, '-AllowLocalRemote') + $common)
+Check 'game database unchanged (hash)' ((Hash $db) -eq $h0)
+$o2 = RR (@('-Remote', $bare, '-StateDir', $state, '-OnlyRun', $Run) + $common)
 Check 'second run uploads nothing' ((Commits $bare) -eq 1 -and $o2 -match 'nothing new')
 $file = Get-ChildItem -Recurse (Join-Path $state 'repo\runs') -Filter '*.json.gz' | Select-Object -First 1
 Write-Host "file size: $($file.Length) bytes"
 Check 'pc tag is not the computer name' ($file.Directory.Name -ne $env:COMPUTERNAME -and $file.Directory.Name -match '^pc-[0-9a-f]{8}$')
+Check 'file name is a fake run id' (-not $file.Name.StartsWith($Run))
+Check 'original run id kept locally only' ((Get-Content (Join-Path $state 'uploaded.txt')) -match "^$Run")
+$author = & git -C $bare log -1 --format='%an <%ae>' main
+Check 'commit author is the fixed noreply value' ($author -eq 'bpp-run-records <bpp-run-records@users.noreply.github.com>')
+
+# Independent check: no original run id, battle id, name or account id in the uploaded file (values not printed).
+$chk = @'
+import gzip, sqlite3, sys
+text = gzip.open(sys.argv[2], "rt", encoding="utf-8").read()
+c = sqlite3.connect("file:" + sys.argv[1].replace("\\", "/") + "?mode=ro", uri=True)
+run = c.execute("select run_id from runs where run_id like ?", (sys.argv[3] + "%",)).fetchone()[0]
+vals = {run} | {r[0] for r in c.execute("select battle_id from battles where run_id=?", (run,))}
+for col in ("player_name", "opponent_name", "player_account_id", "opponent_account_id", "uploader_account_id", "local_player_account_id", "remote_battle_id", "bundle_id"):
+    vals |= {r[0] for r in c.execute(f"select {col} from battles where run_id=?", (run,)) if r[0] and len(r[0]) >= 3}
+vals |= {r[0] for r in c.execute("select player_account_id from runs where run_id=?", (run,)) if r[0]}
+print("left", sum(1 for v in vals if v in text), "of", len(vals))
+'@
+$chkFile = Join-Path $T 'chk.py'; Set-Content $chkFile $chk
+$left = & python -I $chkFile $db $file.FullName $Run
+Write-Host $left
+Check 'no original id, name or account in the file' ($left -match '^left 0 of')
 
 # Pull back on "the analysis PC".
 $pullState = Join-Path $T 'pull'
 $out = Join-Path $T 'restored'
-$o3 = RR (@('-Pull', '-Remote', $bare, '-StateDir', $pullState, '-OutDir', $out, '-AllowLocalRemote') + $common)
+$o3 = RR (@('-Pull', '-Remote', $bare, '-StateDir', $pullState, '-OutDir', $out) + $common)
 Check 'restore wrote SQLite files' ((Test-Path (Join-Path $out 'all.db')) -and @(Get-ChildItem (Join-Path $out 'db') -Filter '*.db').Count -eq 1)
-
-# Public repository (readable without sign-in): stop, push nothing.
-$pubState = Join-Path $T 'pub'
-$o4 = RR (@('-Remote', $bare, '-StateDir', $pubState, '-OnlyRun', $Run) + $common)
-$st = Get-Content (Join-Path $pubState 'state.json') -Raw | ConvertFrom-Json
-Check 'public repository stops the upload' ((Commits $bare) -eq 1 -and $st.last_error -match 'readable without sign-in')
 
 # Synthetic data root from the restored run: an unfinished run and a run with a name the scrubbing misses.
 $fake = Join-Path $T 'fake'
@@ -71,10 +87,12 @@ $pyFile = Join-Path $T 'make.py'; Set-Content $pyFile $py
 $bare2 = Join-Path $T 'remote2.git'
 & git init -q --bare -b main $bare2
 $fs = Join-Path $T 'fstate'
-$o5 = RR (@('-Remote', $bare2, '-StateDir', $fs, '-DataRoot', $fake, '-AllowLocalRemote') + $common)
+$o5 = RR (@('-Remote', $bare2, '-StateDir', $fs, '-DataRoot', $fake) + $common)
 $names = @(Get-ChildItem -Recurse (Join-Path $fs 'repo\runs') -Filter '*.json.gz' -ErrorAction SilentlyContinue | ForEach-Object Name)
-Check 'leftover name stops that run' ($o5 -match 'LEAK bbbbbbbb' -and -not ($names -match '^bbbbbbbb'))
-Check 'unfinished run left out' (-not ($names -match '^aaaaaaaa') -and -not (Test-Path (Join-Path $fs 'outbox\aaaaaaaa-0000-0000-0000-000000000001.json.gz')))
+$st5 = Get-Content (Join-Path $fs 'state.json') -Raw | ConvertFrom-Json
+Check 'leftover name stops the upload' ($o5 -match 'LEAK bbbbbbbb' -and @($names).Count -eq 0 -and $st5.last_error -match 'name or account')
+$srcs = @(Get-ChildItem (Join-Path $fs 'outbox') -Filter '*.src' | ForEach-Object { Get-Content $_.FullName -Raw })
+Check 'unfinished run left out' ($srcs.Count -eq 1 -and -not ($srcs -match '^aaaaaaaa') -and -not ($srcs -match '^bbbbbbbb'))
 Check 'log does not show the name' ($o5 -notmatch 'Zyqxwvut')
 
 # Push refused, then accepted on the next try; the file waits in the outbox meanwhile.
@@ -83,11 +101,11 @@ $bare3 = Join-Path $T 'remote3.git'
 $hook = Join-Path $bare3 'hooks\pre-receive'
 Set-Content $hook "#!/bin/sh`nexit 1`n" -NoNewline
 $ps = Join-Path $T 'pstate'
-$o6 = RR (@('-Remote', $bare3, '-StateDir', $ps, '-OnlyRun', $Run, '-AllowLocalRemote') + $common)
+$o6 = RR (@('-Remote', $bare3, '-StateDir', $ps, '-OnlyRun', $Run) + $common)
 $waiting = @(Get-ChildItem (Join-Path $ps 'outbox') -Filter '*.json.gz').Count
 Check 'refused push keeps the file' ((Commits $bare3) -eq 0 -and $waiting -eq 1)
 Remove-Item $hook
-$o7 = RR (@('-Remote', $bare3, '-StateDir', $ps, '-OnlyRun', $Run, '-AllowLocalRemote') + $common)
+$o7 = RR (@('-Remote', $bare3, '-StateDir', $ps, '-OnlyRun', $Run) + $common)
 Check 'next try uploads it' ((Commits $bare3) -eq 1 -and @(Get-ChildItem (Join-Path $ps 'outbox') -Filter '*.json.gz').Count -eq 0)
 $o8 = RR (@('-Status', '-StateDir', $ps) + $common)
 Check 'status shows the upload' ($o8 -match 'runs uploaded  : 1' -and $o8 -match 'last error     : \s*$' -or $o8 -match 'last error     : \r?\n')
@@ -100,7 +118,7 @@ Check 'enable registers a limited task every 15 minutes' ($t1 -and $t1.Principal
 $null = RR (@('-Disable', '-TaskName', $task, '-StateDir', $ps) + $common)
 Check 'disable removes it and keeps the files' (-not (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) -and (Test-Path (Join-Path $ps 'state.json')))
 
-Check 'game database unchanged at the end (hash)' ((Get-FileHash -LiteralPath $db).Hash -eq $h0)
+Check 'game database unchanged at the end (hash)' ((Hash $db) -eq $h0)
 Write-Host "restored records for comparison: $out"
 Write-Host "failures: $fails"
 exit $fails

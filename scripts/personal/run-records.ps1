@@ -11,12 +11,13 @@
   (none)    Uploads once now (what the scheduled task runs).
   -Pull     On the analysis PC: fetches the repository and restores every run to SQLite files and AdviceLog.
 
-  Each finished run becomes runs/<pc tag>/<run_id>.json.gz. Names are blanked and account ids are replaced
-  by a salted one-way value; the salt stays in the state folder of this PC. A file that still holds an
-  original name or account id is not uploaded. The pc tag is random, not the computer name.
-  It uses this PC's own git sign-in, stores no credentials and never opens a sign-in window.
-  Before pushing it checks the repository is not readable without signing in; if it is, or that cannot be
-  told, it stops. It never force-pushes. It does not talk to the game server or BazaarPlusPlus servers.
+  The repository is public. Each finished run becomes runs/<pc tag>/<fake run_id>.json.gz with fake values:
+  names ("Me", "Foe-xxxxxx"), account ids, server ids, run ids and battle ids (same format, salted one-way hash;
+  the salt stays in the state folder of this PC, no mapping table is made). Heroes, cards, gold, days, results
+  and times stay. A file that still holds any original value is not uploaded. Which runs were sent is kept
+  only in uploaded.txt on this PC. The pc tag is random, not the computer name.
+  Pushing uses this PC's own git sign-in; nothing is stored and no sign-in window opens. Pulling needs no
+  sign-in. It never force-pushes. It does not talk to the game server or BazaarPlusPlus servers.
 #>
 [CmdletBinding()]
 param(
@@ -31,9 +32,7 @@ param(
     [string]$StateDir = (Join-Path $env:LOCALAPPDATA 'BppRunRecords'),
     [string]$OutDir,
     [string]$TaskName = 'BppRunRecords',
-    [string]$OnlyRun,
-    # Tests only: a local bare repository has no sign-in, so the visibility check cannot apply to it.
-    [switch]$AllowLocalRemote
+    [string]$OnlyRun
 )
 
 $ErrorActionPreference = 'Stop'
@@ -101,29 +100,6 @@ function Invoke-Git([string[]]$gitArgs) {
     return [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($out | Out-String) }
 }
 
-function Test-LocalRemote([string]$url) {
-    return -not ($url -match '^[a-z][a-z0-9+.-]*://' -or $url -match '^[^/\\]+@[^:]+:')
-}
-
-# Readable without signing in means public: stop. Anything other than "sign-in needed" also stops.
-function Assert-Private([string]$url) {
-    if (Test-LocalRemote $url) {
-        if ($AllowLocalRemote) { return }
-        throw 'repository is readable without sign-in (local path); not uploading'
-    }
-    $saved = @{}
-    foreach ($k in 'GIT_ASKPASS', 'SSH_ASKPASS', 'GCM_INTERACTIVE') { $saved[$k] = [Environment]::GetEnvironmentVariable($k) }
-    try {
-        $env:GIT_ASKPASS = 'echo'
-        $r = Invoke-Git @('-c', 'credential.helper=', '-c', 'core.askPass=', 'ls-remote', '--heads', $url)
-    }
-    finally { foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) } }
-    if ($r.Code -eq 0) { throw 'repository is readable without sign-in (public?); not uploading' }
-    if ($r.Text -notmatch 'Authentication failed|could not read Username|terminal prompts disabled|Repository not found|403|401') {
-        throw 'could not tell whether the repository is private; not uploading'
-    }
-}
-
 function Get-Ids {
     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
     $tagFile = Join-Path $StateDir 'pc-tag.txt'
@@ -153,13 +129,12 @@ function Sync-Once {
     $files = @(Get-ChildItem -LiteralPath $outbox -Filter '*.json.gz' -ErrorAction SilentlyContinue)
     if ($files.Count -eq 0) { $s = Read-State; $s.last_try = (Get-Date -Format o); $s.last_error = $null; Save-State $s; Write-Host 'run-records: nothing new'; return }
 
-    Assert-Private $Remote
     if (-not (Test-Path -LiteralPath (Join-Path $repo '.git'))) {
         $r = Invoke-Git @('clone', '-q', $Remote, $repo)
         if ($r.Code -ne 0) { throw "clone failed: $($r.Text.Trim())" }
     }
     $null = Invoke-Git @('-C', $repo, 'config', 'user.name', 'bpp-run-records')
-    $null = Invoke-Git @('-C', $repo, 'config', 'user.email', 'bpp-run-records@localhost')
+    $null = Invoke-Git @('-C', $repo, 'config', 'user.email', 'bpp-run-records@users.noreply.github.com')
     $branch = 'main'
     $r = Invoke-Git @('-C', $repo, 'fetch', '-q', 'origin')
     if ($r.Code -ne 0) { throw "fetch failed: $($r.Text.Trim())" }
@@ -192,7 +167,9 @@ function Sync-Once {
     if (-not $pushed) { throw "push failed, kept for next time: $($r.Text.Trim())" }
 
     foreach ($f in $files) {
-        Add-Content -LiteralPath $uploadedList -Value ($f.Name -replace '\.json\.gz$', '')
+        # The original run id stays on this PC only.
+        $src = $f.FullName -replace '\.json\.gz$', '.src'
+        if (Test-Path -LiteralPath $src) { Add-Content -LiteralPath $uploadedList -Value (Get-Content -LiteralPath $src -Raw).Trim(); Remove-Item -LiteralPath $src }
         Remove-Item -LiteralPath $f.FullName
     }
     $s = Read-State
@@ -233,7 +210,6 @@ if ($Status) {
 if ($Pull) {
     if (-not $OutDir) { throw 'give -OutDir for the restored records' }
     $repo = Join-Path $StateDir 'repo'
-    if ((Test-LocalRemote $Remote) -and -not $AllowLocalRemote) { throw 'local path remote needs -AllowLocalRemote' }
     if (-not (Test-Path -LiteralPath (Join-Path $repo '.git'))) {
         $r = Invoke-Git @('clone', '-q', $Remote, $repo)
         if ($r.Code -ne 0) { throw "clone failed: $($r.Text.Trim())" }
