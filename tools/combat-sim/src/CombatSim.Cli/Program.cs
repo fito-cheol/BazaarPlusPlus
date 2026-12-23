@@ -42,11 +42,21 @@ switch (args.FirstOrDefault())
     {
         // 기록 전투 하나를 엔진으로 돌려 양쪽이 받은 피해 종류와, 상대가 내 카드에 건 감속·빙결·파괴를 카드별로 센다.
         var (bt, _) = Load(args[1]);
-        var en = new Engine(bt, CardsAt(bt.RecordedAtMs), 1);
+        if (args.Length > 2)
+        {
+            // 세 번째 인자: 내 쪽 그 이름의 스킬을 빈 스킬로 바꾼다(기본값 보드 위에서).
+            var cardsJson = new PowerMeter(CardsAt(bt.RecordedAtMs)).Cards;
+            bt = BaseBoard.From(bt, cardsJson);
+            foreach (var c in bt.Cards.Where(c => c.IsPlayer && c.Name == args[2]))
+            { c.Template = PowerMeter.BlankSkillTemplate; c.Name = "[blank]"; c.Enchant = null; c.Tags = []; c.HiddenTags = []; c.Attrs = []; }
+            var enb = new Engine(bt, cardsJson, 1);
+        }
+        var cj0 = args.Length > 2 ? new PowerMeter(CardsAt(bt.RecordedAtMs)).Cards : CardsAt(bt.RecordedAtMs);
+        var en = new Engine(bt, cj0, 1);
         var got = new Dictionary<string, double>();
         var hit = new Dictionary<string, int>();
         var fired = new Dictionary<string, int>();
-        en = new Engine(bt, CardsAt(bt.RecordedAtMs), 1)
+        en = new Engine(bt, cj0, 1)
         {
             Measured = (pl, kind, amount) => { var k = (pl.IsPlayer ? "나" : "상대") + " 받음 " + kind; got[k] = got.GetValueOrDefault(k) + amount; },
             Observed = ev =>
