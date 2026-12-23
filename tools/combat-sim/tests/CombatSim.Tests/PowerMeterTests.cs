@@ -13,9 +13,12 @@ public class PowerMeterTests
     // 2초마다 피해, 전투 시작 때 3초 동안 자기 피해 +20(TCombatDuration).
     private const string Buffed = """{"Tiers":{"Bronze":{"AbilityIds":["0","1"],"AuraIds":[],"Attributes":{}}},"Abilities":{"0":{"Trigger":{"$type":"TTriggerOnCardFired"},"ActiveIn":"HandOnly","Action":{"$type":"TActionPlayerDamage","Target":{"$type":"TTargetPlayerRelative","TargetMode":"Opponent"}},"Priority":"Medium","Prerequisites":null},"1":{"Trigger":{"$type":"TTriggerOnFightStarted"},"ActiveIn":"HandOnly","Action":{"$type":"TActionCardModifyAttribute","AttributeType":"DamageAmount","Operation":"Add","Value":{"$type":"TFixedValue","Value":20.0},"Duration":{"$type":"TCombatDuration","DurationInMs":3000},"Target":{"$type":"TTargetCardSelf"}},"Priority":"Medium","Prerequisites":null}},"Auras":{}}""";
 
+    // 아무것도 하지 않는 스킬(무기가 없어 쓸모없는 Left-Handed 같은 경우).
+    private const string Inert = """{"Type":"Skill","Tiers":{"Bronze":{"AbilityIds":[],"AuraIds":[],"Attributes":{}}},"Abilities":{},"Auras":{}}""";
+
     private static PowerMeter Meter()
     {
-        using var json = JsonDocument.Parse("{\"w\":" + Weapon + ",\"s\":" + Slower + ",\"b\":" + Buffed + "}");
+        using var json = JsonDocument.Parse("{\"w\":" + Weapon + ",\"s\":" + Slower + ",\"b\":" + Buffed + ",\"n\":" + Inert + "}");
         return new PowerMeter(json.RootElement);
     }
 
@@ -83,5 +86,17 @@ public class PowerMeterTests
         var r = Meter().Measure(Board(1000, Card("b1", "b", 0, ("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 10))), Pressure(), runs: 1);
         Assert.Null(r.Error);
         Assert.Equal(60, r.Damage[10], 0);
+    }
+
+    [Fact]
+    public void 아무것도_안_하는_스킬은_빈_스킬로_바꿔도_시드마다_똑같다()
+    {
+        var skill = Card("k1", "n", 0);
+        skill.Type = "Skill";
+        skill.Section = "Skills";
+        var board = Board(1000, Card("w1", "w", 0, ("CooldownMax", 2000), ("Cooldown", 2000), ("DamageAmount", 10), ("CritChance", 50)), skill);
+        var c = Meter().Contributions(board, Pressure(), runs: 5).Single(x => x.Id == "k1");
+        Assert.Null(c.Error);
+        Assert.True(c.Damage20.AllZero && c.Health30.AllZero && c.FireReduction.AllZero);
     }
 }

@@ -57,7 +57,7 @@ public sealed record PowerContribution(string Id, string Name, string Template, 
     Paired Damage20, Paired Health30, Paired Survive60, Paired FireReduction, string? Error);
 
 /// <summary>시드별 짝 차이(뺀 보드 − 원래 보드)의 평균과 99.9% 구간(t). 한 화면에서 카드 17장 × 세 값을 함께 가르므로 넓게 잡는다. Known은 구간이 0을 지나지 않을 때 참.</summary>
-public sealed record Paired(double Mean, double Low, double High, int N)
+public sealed record Paired(double Mean, double Low, double High, int N, bool AllZero = false)
 {
     public static readonly Paired Empty = new(double.NaN, double.NaN, double.NaN, 0);
     public bool Known => N > 1 && (Low > 0 || High < 0);
@@ -70,7 +70,7 @@ public sealed record Paired(double Mean, double Low, double High, int N)
         var m = d.Average();
         var sd = Math.Sqrt(d.Sum(x => (x - m) * (x - m)) / (n - 1));
         var h = T9995[Math.Min(n - 2, T9995.Length - 1)] * sd / Math.Sqrt(n);
-        return new(m, m - h, m + h, n);
+        return new(m, m - h, m + h, n, d.All(x => x == 0));
     }
 }
 
@@ -85,6 +85,8 @@ public sealed record Paired(double Mean, double Low, double High, int N)
 public sealed class PowerMeter
 {
     public const string DummyTemplate = "__power_dummy";
+    /// <summary>능력·오라가 모두 빈 스킬. 스킬 기여를 잴 때 스킬을 없애지 않고 이것으로 바꿔 자리와 난수 차례를 지킨다.</summary>
+    public const string BlankSkillTemplate = "__power_blank_skill";
     private const int Fps = 20;
     private readonly JsonDocument _cards;
     private readonly HashSet<string> _approxTemplates;
@@ -95,6 +97,8 @@ public sealed class PowerMeter
         var node = JsonNode.Parse(cards.GetRawText())!.AsObject();
         // 이름이 「[」로 시작하면 엔진이 변신·생성 후보에서 뺀다(허수아비 카드가 후보에 끼지 않게).
         node[DummyTemplate] = JsonNode.Parse("{\"Type\":\"Item\",\"InternalName\":\"[power dummy]\",\"Size\":\"Small\",\"Tags\":[],\"HiddenTags\":[],\"Heroes\":[],\"Tiers\":{\"Bronze\":{\"AbilityIds\":[],\"AuraIds\":[],\"Attributes\":{}}},\"Abilities\":{},\"Auras\":{}}");
+        var tiers = string.Join(",", new[] { "Bronze", "Silver", "Gold", "Diamond", "Legendary" }.Select(t => $"\"{t}\":{{\"AbilityIds\":[],\"AuraIds\":[],\"Attributes\":{{}}}}"));
+        node[BlankSkillTemplate] = JsonNode.Parse("{\"Type\":\"Skill\",\"InternalName\":\"[power blank skill]\",\"Size\":\"Medium\",\"Tags\":[],\"HiddenTags\":[],\"Heroes\":[],\"Tiers\":{" + tiers + "},\"Abilities\":{},\"Auras\":{}}");
         _cards = JsonDocument.Parse(node.ToJsonString());
         _approxTemplates = [.. _cards.RootElement.EnumerateObject()
             .Where(p => p.Value.ValueKind == JsonValueKind.Object && p.Value.GetRawText().Contains("\"TCombatDuration\""))
@@ -115,6 +119,18 @@ public sealed class PowerMeter
             Player = new Dictionary<string, int>(mine), PlayerAttrsAreBase = true,
             Cards = [.. based.Cards.Where(c => c.IsPlayer == playerSide).Select(c => CopyCard(c, true))],
         };
+    }
+
+    private static CardData Blank(CardData c)
+    {
+        var copy = CopyCard(c, true);
+        copy.Template = BlankSkillTemplate;
+        copy.Name = "[blank]";
+        copy.Enchant = null;
+        copy.Tags = [];
+        copy.HiddenTags = [];
+        copy.Attrs = [];
+        return copy;
     }
 
     private static CardData CopyCard(CardData c, bool player) => new()
@@ -174,7 +190,10 @@ public sealed class PowerMeter
             {
                 Id = board.Id, Day = board.Day, RecordedAtMs = board.RecordedAtMs, PlayerHero = board.PlayerHero,
                 Player = new Dictionary<string, int>(board.Player), PlayerAttrsAreBase = board.PlayerAttrsAreBase,
-                Cards = [.. board.Cards.Where(c => c != card).Select(c => CopyCard(c, true))],
+                // 스킬은 빈 스킬로 바꿔 자리와 난수 차례를 지키고, 아이템은 뺀다(아이템은 자리가 보드 모양을 바꾼다).
+                Cards = card.Type == "Skill"
+                    ? [.. board.Cards.Select(c => c == card ? Blank(c) : CopyCard(c, true))]
+                    : [.. board.Cards.Where(c => c != card).Select(c => CopyCard(c, true))],
             };
             var rs = Enumerable.Range(1, runs).Select(k => Measure(less, p, 1, seed0: k)).ToList();
             var error = rs.Concat(full).FirstOrDefault(r => r.Error != null)?.Error;

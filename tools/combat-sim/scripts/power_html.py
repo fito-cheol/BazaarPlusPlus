@@ -54,7 +54,32 @@ def clean(o):
         return [clean(v) for v in o]
     return o
 
-payload = json.dumps(clean({'data': data, 'art': art, 'tenwin': tenwin, 'runs': runs}), ensure_ascii=False, allow_nan=False)
+# 카드 정의(가장 최근 local/cards)에서 대상이 상대 쪽인지 본다.
+reach = {}
+cards_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'local', 'cards')
+if os.path.isdir(cards_dir):
+    latest = max((f for f in os.listdir(cards_dir) if f.endswith('.json')), key=lambda f: int(f.split('.')[0]))
+    defs = json.load(open(os.path.join(cards_dir, latest), encoding='utf-8'))
+    by_name = {v.get('InternalName'): v for v in defs.values() if isinstance(v, dict)}
+    def targets(o, out):
+        if isinstance(o, dict):
+            for k in ('TargetSection',):  # 카드 구역만 본다(상대 플레이어에게 주는 피해·화상은 허수아비로 잼)
+                if isinstance(o.get(k), str): out.add(o[k])
+            for v in o.values(): targets(v, out)
+        elif isinstance(o, list):
+            for v in o: targets(v, out)
+        return out
+    skill_names = {c['Name'] for b in data['battles'] for sd in b['sides'].values() for c in sd['cards'] if c.get('Type') == 'Skill'}
+    for n in skill_names:
+        v = by_name.get(n)
+        if not v: continue
+        t = targets({'a': v.get('Abilities'), 'b': v.get('Auras')}, set())
+        foe = {x for x in t if x.startswith('Opponent') or x.startswith('All')}
+        own = t - foe
+        if foe:
+            reach[n] = 'both' if own or any(x.startswith('All') for x in foe) else 'foe'
+
+payload = json.dumps(clean({'data': data, 'art': art, 'tenwin': tenwin, 'runs': runs, 'reach': reach}), ensure_ascii=False, allow_nan=False)
 payload = payload.replace('</', '<\\/')
 
 page = r'''<!DOCTYPE html>
@@ -96,7 +121,8 @@ table.pm th:first-child,table.pm td:first-child{text-align:left}
 <b>방해력</b> = 효과 없는 카드만 가진 허수아비의 카드 발동이 줄어든 비율. 세 값 모두 클수록 강합니다.</p>
 <section class="uk-section"><h2 class="uk-section-title">① 날짜별로 달성해야 하는 수치 <small id="dayNote"></small></h2>
 <div class="pm-days" id="days"></div>
-<div class="pm-legend">파란 선 = 이 판의 내 보드 · 회색 선 = 그날 기록 상대 중앙값(그날 5건 미만이면 점선, 앞뒤 날을 넓혀 셈) · 초록 선 = 기록 상대 위 25% · ● 이김 ✕ 짐 · 지금 고른 날은 세로 선</div></section>
+<p class="uk-small" id="lossNote"></p>
+<div class="pm-legend">파란 선 = 이 판의 내 보드 · 회색 선 = 그날 기록 상대 중앙값(그날 5건 미만이면 점선, 앞뒤 날을 넓혀 셈) · 초록 선 = 기록 상대 위 25% · ● 이김 ✕ 짐 · 주황 네모 = 그날 실제로 만난 상대 · 지금 고른 날은 세로 선</div></section>
 <section class="uk-section"><h2 class="uk-section-title">② 고른 날의 값과 그날 기준 <small id="basis"></small></h2>
 <div class="uk-grid" id="meters"></div><div id="approx"></div></section>
 <section class="uk-section"><h2 class="uk-section-title">③ 초별 누적 피해 <small>내 보드가 허수아비에게 준 피해(30초)와 그날 기록 상대의 보통 값</small></h2>
@@ -109,7 +135,7 @@ table.pm th:first-child,table.pm td:first-child{text-align:left}
 <script id="payload" type="application/json">''' + payload + r'''</script>
 <script>
 const P = JSON.parse(document.getElementById('payload').textContent);
-const D = P.data, ART = P.art, RUNS = P.runs || {};
+const D = P.data, ART = P.art, RUNS = P.runs || {}, REACH = P.reach || {};
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt = (x, d=1) => x == null || isNaN(x) ? '-' : (+x).toLocaleString('ko-KR', {minimumFractionDigits:d, maximumFractionDigits:d});
@@ -143,6 +169,7 @@ function fillDays(){ const bs = D.battles.filter(b => b.Run === $('run').value).
 function scaled(p, k){ return p ? {...p, Mean:p.Mean*k, Low:p.Low*k, High:p.High*k} : p; }
 function contribText(p, unit, d){ // p: {Mean, Low, High, N} = 뺀 보드 − 원래 보드
   if (!p || p.N < 2 || p.Mean == null) return '<span class="pm-unk">잴 수 없음</span>';
+  if (p.AllZero) return '<span class="pm-unk">이 덱에서는 효과 없음</span>';
   if (p.Low == null || (p.Low <= 0 && p.High >= 0)) return `<span class="pm-unk">차이를 알 수 없음</span>`;
   return `빼면 ${p.Mean > 0 ? '+' : '−'}${fmt(Math.abs(p.Mean), d)}${unit}`;
 }
@@ -167,12 +194,16 @@ function dayCharts(b){
       if (top[i]!=null && top[i+1]!=null) s += seg([[days[i],top[i]],[days[i+1],top[i+1]]], '#3f8f6b', 1.5, med[i].thin || med[i+1].thin);
     }
     s += seg(days.map((d,i)=>[d,mine[i]]).filter(p=>p[1]!=null), '#244f7d', 3, false);
+    bs.forEach(x => { const v = metricOf(m, x, 'foe'); if (v == null) return; const cx = X(x.Day), cy = Y(Math.min(v, ymax));
+      s += `<rect x="${cx-4}" y="${cy-4}" width="8" height="8" fill="none" stroke="#c0581f" stroke-width="2"><title>${x.Day}일 실제로 만난 상대 ${fmt(v,m.d)}${m.unit}${v>ymax?' (위로 넘침)':''}</title></rect>`; });
     bs.forEach((x,i) => { if (mine[i]==null) return; const cx=X(x.Day), cy=Y(mine[i]);
       s += x.won ? `<circle cx="${cx}" cy="${cy}" r="5" fill="#244f7d"><title>${x.Day}일 이김 ${fmt(mine[i],m.d)}${m.unit}</title></circle>`
                  : `<g stroke="#a73636" stroke-width="2.5"><line x1="${cx-5}" y1="${cy-5}" x2="${cx+5}" y2="${cy+5}"/><line x1="${cx-5}" y1="${cy+5}" x2="${cx+5}" y2="${cy-5}"/><title>${x.Day}일 짐 ${fmt(mine[i],m.d)}${m.unit}</title></g>`; });
     return `<div class="uk-card"><div class="uk-card-title">${m.name} <span class="uk-muted uk-small">(${m.desc}, ${m.unit})</span></div>${s}</svg></div>`;
   }).join('');
   $('dayNote').textContent = '가로 = 날짜, 세로 = 클수록 강함';
+  const lost = bs.filter(x => !x.won).map(x => x.Day + '일');
+  $('lossNote').textContent = lost.length ? `진 날(${lost.join(', ')})은 「보통 상대」 기준 값으로는 설명되지 않을 수 있습니다. 주황 네모(그날 실제로 만난 상대)가 파란 선보다 위에 있으면 그날 상대가 유난히 셌던 것입니다.` : '';
 }
 function draw(){
   const b = D.battles.find(x => x.Id === $('day').value); const me = b.sides.me, r = me.result, p = pr(b.Day);
@@ -195,7 +226,7 @@ function draw(){
     const max = Math.max(mine, ...arr, 1e-9) * 1.1, pos = v => Math.min(100, v / max * 100);
     let extra = '';
     if (m.key==='atk') extra = `직접 ${fmt(r.direct[20],0)} · 화상 ${fmt(r.burn[20],0)} · 독 ${fmt(r.poison[20],0)} (20초 누적) · 그날 상대 체력 ${fmt(p.OpponentHealth,0)}을 다 깎는 데 ${fmt(r.kill)}초 · 앞 5초보다 15~20초에 초당 ${fmt(r.growth,0)}배 강함`;
-    if (m.key==='def') extra = `위 25% 세기(그날 기록 상대 중 센 쪽 4분의 1)로 맞을 때 30초에 남은 체력 ${me.health30Top==null?'-':fmt(me.health30Top*100,0)+'%'} (기록 상대 중앙 ${fmt(median(base.pool.map(x=>x.sides.foe.health30Top*100)),0)}%) · 참고: 모래폭풍까지 넣고 쓰러질 때까지 ${r.survive>=120?'120초 이상(실제 전투에서는 거의 없는 길이)':fmt(r.survive)+'초'} · 방어가 전혀 없는 같은 체력이면 ${fmt(r.surviveNoDefense)}초 · 방어막이 막은 양 ${fmt(r.shielded,0)} · 회복 ${fmt(r.healed,0)} · 재생 ${fmt(r.regen,0)}`;
+    if (m.key==='def') extra = `센 상대(그날 기록 상대 중 센 쪽 4분의 1 세기)에게 맞을 때 버틴 시간 ${me.surviveTop==null?'-':fmt(me.surviveTop)+'초'} (기록 상대 중앙 ${fmt(median(base.pool.map(x=>x.sides.foe.surviveTop)))}초) · 참고: 모래폭풍까지 넣고 쓰러질 때까지 ${r.survive>=120?'120초 이상(실제 전투에서는 거의 없는 길이)':fmt(r.survive)+'초'} · 방어가 전혀 없는 같은 체력이면 ${fmt(r.surviveNoDefense)}초 · 방어막이 막은 양 ${fmt(r.shielded,0)} · 회복 ${fmt(r.healed,0)} · 재생 ${fmt(r.regen,0)}`;
     if (m.key==='dis') extra = `감속 ${fmt(r.bySlow*100)}% · 빙결 ${fmt(r.byFreeze*100)}% · 파괴 ${fmt(r.byDestroy*100)}% · 그 밖 ${fmt(r.byOther*100)}% (허수아비 카드 ${p.DummyCards}장, 쿨다운 ${p.DummyCooldownMs/1000}초: 그날 기록 상대 손 아이템 수·쿨다운 중앙값)`;
     return `<div class="uk-card"><div class="uk-card-title">${m.name}: ${fmt(mine, m.d)}${m.unit}</div><div class="uk-muted uk-small">${m.desc}</div>
       <div class="pm-track"><div class="pm-fill" style="width:${pos(mine)}%"></div>${med!=null?`<div class="pm-tick" style="left:${pos(med)}%"></div>`:''}${top!=null?`<div class="pm-tick q" style="left:${pos(top)}%"></div>`:''}</div>
@@ -234,12 +265,14 @@ function draw(){
   const card = (c) => {
     const img = ART[c.Name] ? `<img src="${ART[c.Name]}" alt="${esc(c.Name)}" onerror="this.outerHTML=\x27<div class=noimg>\x27+this.alt+\x27</div>\x27">` : `<div class="noimg">${esc(c.Name)}</div>`;
     if (c.Error) return `<div class="pm-card">${img}<div><b>${esc(c.Name)}</b><div class="pm-warn">뺀 보드를 계산할 수 없음</div></div></div>`;
+    if (REACH[c.Name] === 'foe') return `<div class="pm-card">${img}<div><b>${esc(c.Name)}</b><div class="uk-small pm-unk">허수아비로는 잴 수 없음(상대에게만 걸리는 효과)</div></div></div>`;
+    const reachNote = REACH[c.Name] === 'both' ? '<div class="uk-small pm-warn">상대에게도 걸리는 효과: 내 쪽에 주는 변화만 쟀고, 상대 것을 줄이거나 바꾸는 이득은 재지 않음</div>' : '';
     return `<div class="pm-card">${img}<div style="flex:1"><b>${esc(c.Name)}</b>
       <div class="uk-small">공격(20초 피해) ${contribText(c.Damage20, '', 0)}</div><div class="pm-bar" style="width:${w(c.Damage20, maxA)}%"></div>
       <div class="uk-small">방어(30초 남은 체력) ${contribText(scaled(c.Health30,100), '%p', 0)}</div><div class="pm-bar def" style="width:${w(c.Health30, maxH)}%"></div>
-      <div class="uk-small">방해 ${contribText(scaled(c.FireReduction,100), '%p', 1)}</div><div class="pm-bar dis" style="width:${w(c.FireReduction, maxF)}%"></div></div></div>`; };
+      <div class="uk-small">방해 ${contribText(scaled(c.FireReduction,100), '%p', 1)}</div><div class="pm-bar dis" style="width:${w(c.FireReduction, maxF)}%"></div>${reachNote}</div></div>`; };
   const order = list => list.sort((x,y) => (x.Damage20?.Mean ?? 0) - (y.Damage20?.Mean ?? 0));
-  const note = '<p class="uk-small uk-muted">막대가 길수록 그 카드가 많이 보탭니다(빼면 줄어드는 양). 시드 30개를 같은 시드끼리 짝지어 잰 차이의 99.9% 구간이 0을 지나면 숫자 대신 「차이를 알 수 없음」으로 적습니다(카드를 빼면 난수 순서가 바뀌어 생기는 잡음).</p>';
+  const note = '<p class="uk-small uk-muted">막대가 길수록 그 카드가 많이 보탭니다(빼면 줄어드는 양). 시드 30개를 같은 시드끼리 짝지어 잰 차이의 99.9% 구간이 0을 지나면 숫자 대신 「차이를 알 수 없음」으로 적습니다. 스킬은 빼지 않고 아무 일도 안 하는 빈 스킬로 바꿔 재므로, 시드 30개가 모두 똑같으면 「이 덱에서는 효과 없음」입니다.</p>';
   if (!me.contributions){ $('skills').innerHTML = $('items').innerHTML = '<div class="uk-empty">이 판은 카드별 기여를 재지 않았습니다.</div>'; }
   else {
     $('skills').innerHTML = note + '<div class="pm-cards">' + order(cs.filter(c => c.Type === 'Skill')).map(card).join('') + '</div>';
@@ -247,9 +280,9 @@ function draw(){
   }
   // 표
   const bs = D.battles.filter(x => x.Run === b.Run).sort((a,c)=>a.Day-c.Day);
-  $('table').innerHTML = `<table class="pm"><tr><th>날짜</th><th>결과</th><th>공격력(배)</th><th>방어력(%)</th><th>방해력(%)</th><th>방어력, 위 25% 세기(%)</th><th>20초 피해</th><th>다 깎는 시간(초)</th><th>참고: 쓰러질 때까지(초, 모래폭풍 포함)</th><th>정확하지 않은 카드</th></tr>` +
+  $('table').innerHTML = `<table class="pm"><tr><th>날짜</th><th>결과</th><th>공격력(배)</th><th>방어력(%)</th><th>방해력(%)</th><th>센 상대에게 버틴 시간(초)</th><th>20초 피해</th><th>다 깎는 시간(초)</th><th>참고: 쓰러질 때까지(초, 모래폭풍 포함)</th><th>정확하지 않은 카드</th></tr>` +
     bs.map(x => { const q = x.sides.me.result; return q.Error ? `<tr><td>${x.Day}일</td><td>${x.won?'이김':'짐'}</td><td colspan="8">계산 불가: ${esc(q.Error)}</td></tr>` :
-    `<tr><td>${x.Day}일</td><td>${x.won?'이김':'짐'}</td>${METRICS.map(m=>`<td>${fmt(m.get(q,x),m.d)}</td>`).join('')}<td>${x.sides.me.health30Top==null?'-':fmt(x.sides.me.health30Top*100,0)}</td><td>${fmt(q.damage[20],0)}</td><td>${fmt(q.kill)}</td><td>${q.survive>=120?'120 이상':fmt(q.survive)}</td><td>${(q.Approximate||[]).map(esc).join(', ')}</td></tr>`; }).join('') + '</table>';
+    `<tr><td>${x.Day}일</td><td>${x.won?'이김':'짐'}</td>${METRICS.map(m=>`<td>${fmt(m.get(q,x),m.d)}</td>`).join('')}<td>${x.sides.me.surviveTop==null?'-':fmt(x.sides.me.surviveTop)}</td><td>${fmt(q.damage[20],0)}</td><td>${fmt(q.kill)}</td><td>${q.survive>=120?'120 이상':fmt(q.survive)}</td><td>${(q.Approximate||[]).map(esc).join(', ')}</td></tr>`; }).join('') + '</table>';
   // 10승(접힘, 목표 아님)
   if (!P.tenwin) $('tenwinSec').style.display='none';
   else { const h = P.tenwin.heroes[me.hero];

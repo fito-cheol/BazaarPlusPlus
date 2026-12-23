@@ -38,6 +38,8 @@ switch (args.FirstOrDefault())
         return Fresh();
     case "tenwin":
         return RunTenWin(args[1], args[2], args[3], int.Parse(args[4]));
+    case "powerwhy":
+        return PowerWhy(args[1], args[2], args[3]);
     case "foestrip":
         return FoeStrip(args[1], args[2], args[3]);
     case "expirecount":
@@ -757,5 +759,52 @@ int FoeStrip(string listPath, string powerJson, string outPath)
         Console.WriteLine($"{line.Id[..4]} 끝");
     });
     File.WriteAllText(outPath, JsonSerializer.Serialize(new { rows }, new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals }));
+    return 0;
+}
+
+
+// 스킬 하나가 방어를 바꾸는 까닭을 본다: 원래 / 그 스킬을 빈 스킬로 / 맨 왼쪽 두 아이템 자리 바꿈 / 둘 다.
+// 시드 30개마다 30초 남은 체력·방어막·회복·재생과 아이템별 발동 수(공격 측정, 20초)를 평균한다.
+int PowerWhy(string id, string powerJson, string skillName)
+{
+    using var pj = JsonDocument.Parse(File.ReadAllText(powerJson));
+    var (battle, _) = Load(id);
+    var pe = pj.RootElement.GetProperty("pressures").EnumerateArray().First(p => p.GetProperty("Day").GetInt32() == battle.Day);
+    var p = new PowerPressure(battle.Day, pe.GetProperty("OpponentHealth").GetInt32(), [.. pe.GetProperty("curve").EnumerateArray().Select(x => x.GetDouble())],
+        pe.GetProperty("DummyCards").GetInt32(), pe.GetProperty("DummyCooldownMs").GetInt32(), "");
+    var meter = new PowerMeter(CardsAt(battle.RecordedAtMs));
+    var board = PowerMeter.FromBattle(battle, meter.Cards, true);
+    BattleData Variant(bool blank, bool swap)
+    {
+        var b = JsonSerializer.Deserialize<BattleData>(JsonSerializer.Serialize(board))!;
+        if (blank)
+            foreach (var c in b.Cards.Where(c => c.Name == skillName))
+            {
+                c.Template = PowerMeter.BlankSkillTemplate; c.Name = "[blank]"; c.Enchant = null; c.Tags = []; c.HiddenTags = []; c.Attrs = [];
+            }
+        if (swap)
+        {
+            var items = b.Cards.Where(c => c.Type == "Item" && c.Section != "Stash").OrderBy(c => c.Socket).ToList();
+            if (items.Count >= 2)
+            {
+                // 맨 왼쪽 아이템을 오른쪽 끝으로 옮기고 나머지를 그 크기만큼 왼쪽으로 당긴다.
+                var first = items[0];
+                int W(CardData c) => c.Size switch { "Small" => 1, "Medium" => 2, "Large" => 3, _ => 1 };
+                var shift = W(first);
+                foreach (var c in items.Skip(1)) c.Socket -= shift;
+                first.Socket = items.Skip(1).Max(c => c.Socket + W(c));
+            }
+        }
+        return b;
+    }
+    Console.WriteLine($"{battle.Day}일, 스킬 {skillName}, 맨 왼쪽 {board.Cards.Where(c => c.Type == "Item" && c.Section != "Stash").OrderBy(c => c.Socket).First().Name}");
+    foreach (var (label, blank, swap) in new[] { ("원래", false, false), ("스킬 빈 것", true, false), ("맨 왼쪽 옮김", false, true), ("둘 다", true, true) })
+    {
+        var b = Variant(blank, swap);
+        var rs = Enumerable.Range(1, 30).Select(k => meter.Measure(b, p, 1, seed0: k)).ToList();
+        var err = rs.FirstOrDefault(r => r.Error != null)?.Error;
+        if (err != null) { Console.WriteLine($"{label}: 계산 불가 {err}"); continue; }
+        Console.WriteLine($"{label}: 30초 체력 {rs.Average(r => r.Health30) * 100:0.0}% · 방어막 {rs.Average(r => r.Shielded):0} · 회복 {rs.Average(r => r.Healed):0} · 재생 {rs.Average(r => r.Regenerated):0} · 20초 피해 {rs.Average(r => r.Damage[20]):0} · 쓰러진 시간 {rs.Average(r => r.SurviveSeconds):0.0}초");
+    }
     return 0;
 }
